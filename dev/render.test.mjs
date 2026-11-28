@@ -211,25 +211,13 @@ if (panel) {
   )
   const back = collect(panel, (node) => node.type === 'button' && node.props.className === 'dbmcp-back')
   check('main panel: back-to-chat button', back.length === 1, String(back.length))
+  /* The masthead used to carry a Star link out to the repository. It read as a
+     third status pill next to the connection and version ones, so it moved out:
+     the masthead states the panel's state and nothing else. */
   const star = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-star'))
-  check('main panel: star link next to the status pill', star.length === 1, String(star.length))
-  check(
-    'main panel: the star link points at the repository',
-    star.length === 1 && star[0].props.href === 'https://github.com/halcyon6669/dsh-db-mcp',
-    JSON.stringify(star.length === 1 ? star[0].props.href : null),
-  )
-  check(
-    'main panel: the star link opens in a new tab without handing over the referrer',
-    star.length === 1 && star[0].props.target === '_blank' && String(star[0].props.rel).includes('noopener'),
-    JSON.stringify(star.length === 1 ? star[0].props.rel : null),
-  )
-  check(
-    'main panel: the star link shows the star glyph beside the word',
-    star.length === 1 &&
-      collect(star[0], (node) => node.props.className === 'dbmcp-star-mark').length === 1 &&
-      texts(collect(star[0], (node) => node.props.className === 'dbmcp-star-mark')[0]).join('') === '★',
-    JSON.stringify(star.length === 1 ? texts(star[0]).join('') : null),
-  )
+  check('main panel: no star link in the masthead', star.length === 0, String(star.length))
+  const mastheadLinks = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-pill'))
+  check('main panel: the masthead carries no links at all', mastheadLinks.length === 0, String(mastheadLinks.length))
   const crumbs = collect(panel, (node) => node.props.className === 'dbmcp-crumbs')
   check('main panel: tabs replace the breadcrumb trail', crumbs.length === 0, String(crumbs.length))
   const toolbar = collect(panel, (node) => node.props.className === 'dbmcp-toolbar')
@@ -802,6 +790,19 @@ check(
 )
 check('share: the preview names the schema it was checked against', /sharePreview\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
 check('runtime: a catalog write failure is shown, not swallowed', /t\('diag\.catalogFailures'\)/.test(source) && /catalogHealth/.test(source) && /t\('diag\.catalogLastFailure'\)/.test(source))
+/* "Read the docs" is a better answer when it lands on a folder: the row names
+   the docs directory the package ships and the button opens it. */
+check(
+  'runtime: the docs folder is named and can be opened',
+  /t\('diag\.docsDir'\)/.test(source) &&
+    /data\.runtime\.docsDir/.test(source) &&
+    /revealFolder\('docs'\)/.test(source) &&
+    /apiPost\('\/reveal', \{ which \}\)/.test(source),
+)
+check(
+  'runtime: a docs folder that is missing says so instead of pretending',
+  /data\.runtime\.docsPresent === false/.test(source) && /t\('diag\.docsMissing'\)/.test(source),
+)
 
 // Every outside client can be wired up either way: one button writes a stdio
 // command entry, the other writes the shared HTTP endpoint. The chosen form is
@@ -1523,6 +1524,28 @@ check('graph page: four filters, each with a count', /graph\.filterAll/.test(gra
 check(
   'graph page: a filter button shows its count',
   /\$\{filter\.label\} \$\{filter\.count\}/.test(graphCard),
+)
+/* Forty joins are read by looking for one. The search box narrows the rows and
+   leaves the counts alone, because the counts are the graph's own totals. */
+check(
+  'graph page: the toolbar carries a search box',
+  /t\('graph\.searchEdges'\)/.test(graphCard) &&
+    /dbmcp-graph-search/.test(graphCard) &&
+    /remember\('graphQuery', setGraphQuery\)/.test(graphCard),
+)
+check(
+  'graph page: the search reads the join and the evidence around it',
+  /edge\.from && `\$\{edge\.from\.table\}\.\$\{edge\.from\.column\}`/.test(graphCard) &&
+    /edge\.condition/.test(graphCard) &&
+    /edge\.places/.test(graphCard),
+)
+check(
+  'graph page: a search that matches nothing says so',
+  /t\('graph\.emptySearch'\)/.test(graphCard),
+)
+check(
+  'graph page: two edges to a row, one when the panel is narrow',
+  /grid-template-columns: repeat\(auto-fill, minmax\(340px, 1fr\)\)/.test(source),
 )
 check('graph page: a pending edge offers confirm and reject', /status === 'pending'/.test(graphCard) && /sendFeedback\(edge, 'ok'\)/.test(graphCard) && /setGraphReason\(edge\.id\)/.test(graphCard))
 check('graph page: rejecting asks for the reason', /graph\.rejectHint/.test(source) && /pick\('wrong_column'\)/.test(graphCard) && /pick\('needs_condition'\)/.test(graphCard) && /pick\('not_unique'\)/.test(graphCard))

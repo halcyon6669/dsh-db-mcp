@@ -22,6 +22,21 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Added
+- **The Relations page can be searched, and shows two edges to a row.** A text box
+  next to the status filters narrows the graph by table, column, `where` condition,
+  edge id, note or one of the `file:line` places a scan recorded. It composes with
+  the filter instead of replacing it—the counters still describe the whole graph—and
+  a search that matches nothing says so (`graph.emptySearch`) rather than borrowing
+  the filter's empty state. Edges are laid out in a responsive grid: two to a row on
+  a wide panel, one when it is narrow, so fifty joins stay readable in one screenful.
+  The query is remembered with the rest of the panel state.
+- **The Runtime card opens the docs folder.** A *Docs folder* row names the `docs/`
+  directory that ships inside the installed package, and an **Open folder** button
+  hands it to the file manager (Explorer, Finder, `xdg-open`) through `POST /reveal`,
+  so the guide, the reference and the change log are one click away instead of a
+  manual walk through `node_modules/dsh-db-mcp`. The route accepts only `docs` or
+  `runtime` — it cannot be asked to open an arbitrary path — and the row says the
+  folder is missing instead of showing a button that cannot work.
 - **The page says what is wrong with a stored configuration before anything is
   clicked.** `GET /health` now carries a `problems` summary — every source, every
   problem, with a stable `code` the page localises and an English `message` as the
@@ -461,6 +476,10 @@ report of each version in more detail.
 
 ### Removed
 
+- **The masthead Star link is gone.** It read as a third status pill next to the
+  connection and version pills, and the plugin card already links the repository.
+  The masthead is now the back button, the title and those two pills; `REPO_URL` and
+  the `action.star`/`action.starHint` strings went with it.
 - **`list_relations` and `describe_table.foreignKeys` are gone.** Two copies of the
   same answer invited a model to read the one the walker would not use. The catalog
   still holds the foreign keys, and `discover_relations` still reads them — it just

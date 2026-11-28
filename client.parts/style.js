@@ -259,23 +259,6 @@
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);
       }
-      /* An anchor styled as a pill: the star sits next to the connection state,
-         and the whole thing is a link out to the repository. */
-      a.dbmcp-pill.dbmcp-star {
-        text-decoration: none;
-        cursor: pointer;
-        transition: color 120ms ease, border-color 120ms ease;
-      }
-      a.dbmcp-pill.dbmcp-star:hover {
-        color: var(--dsw-alias-brand-primary);
-        border-color: var(--dsw-alias-brand-primary);
-      }
-      /* The star glyph carries the meaning; the word stays so the pill still
-         reads as a link when the glyph is missing from the font. */
-      .dbmcp-star-mark {
-        font-size: 13px;
-        line-height: 1;
-      }
       /* A row used to carry half a dozen bordered pills, one of which was the
          only thing that could be clicked and looked exactly like the rest. The
          state words are plain text now; the switch below is the only chrome on
@@ -2434,6 +2417,15 @@
         min-width: 140px;
         flex: 0 0 auto;
       }
+      /* The search box narrows the rows without touching the counts, so it sits
+         in the toolbar next to them, where the eye already is. */
+      .dbmcp-graph-search {
+        flex: 1 1 200px;
+        min-width: 140px;
+      }
+      .dbmcp-graph-search .dbmcp-input {
+        width: 100%;
+      }
       .dbmcp-edge-filters {
         display: flex;
         align-items: center;
@@ -2461,11 +2453,13 @@
         border-color: var(--dsw-alias-border-l1);
         background: var(--dsw-alias-bg-layer-2);
       }
+      /* Two edges to a row once the panel is wide enough; one when it is not. */
       .dbmcp-edges {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
         gap: 8px;
         margin-top: 10px;
+        align-items: start;
       }
       .dbmcp-edge {
         border: 1px solid var(--dsw-alias-border-l1);

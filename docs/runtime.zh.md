@@ -18,6 +18,14 @@ $DSH_HOME/db-mcp/
   .venv/             # 插件内 venv：mcp、psycopg、py-opengauss、PyMySQL、oracledb、cryptography
 ```
 
+### 打开文档目录
+
+*运行时诊断* 卡片里有一行 **文档目录**，右边的 **打开目录** 按钮把已安装包内的
+`docs/` 交给文件管理器（Explorer、Finder、`xdg-open`）：想看指南、参考手册或变更
+记录时，比自己一层层点到 `node_modules/dsh-db-mcp/docs` 快得多。它背后的路由
+`POST /reveal` 只接受 `docs` 和 `runtime` 两个名字，不能被要求打开任意路径。如果
+这一行提示目录不存在，说明安装时没带上文档，重装插件即可。
+
 ### 手工安装 Python 依赖
 
 *运行时诊断* 卡片里的 **安装 / 修复依赖** 按钮执行的就是下面两步。如果 Host

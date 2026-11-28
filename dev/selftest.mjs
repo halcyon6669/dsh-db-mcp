@@ -102,6 +102,22 @@ try {
   const health = await call('GET', '/health')
   check('health 200', health.status === 200, `phase=${health.body.plugin?.phase}`)
   check('health has no secrets', !JSON.stringify(health.body).includes('password"'))
+  /* The docs the panel offers to open ship inside the package next to the code,
+     so the runtime block names the folder and says whether it is really there. */
+  check(
+    'health names the docs folder',
+    typeof health.body.runtime?.docsDir === 'string' && /[\\/]docs$/.test(health.body.runtime.docsDir),
+    String(health.body.runtime?.docsDir),
+  )
+  check('health says the docs folder is present', health.body.runtime?.docsPresent === true)
+  /* The reveal route only knows the folders this plugin owns: a name it was not
+     given cannot be turned into "open any path on this machine". */
+  const revealUnknown = await call('POST', '/reveal', { which: '../../Windows' })
+  check(
+    'reveal refuses an unknown folder',
+    revealUnknown.status === 400 && /docs or runtime/.test(String(revealUnknown.body.error || '')),
+    JSON.stringify(revealUnknown.body.error || ''),
+  )
 
   const created = await call('POST', '/datasources/save', {
     id: 'chinook',

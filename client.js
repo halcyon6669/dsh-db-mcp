@@ -67,9 +67,6 @@ window.__ModuleLoader__.load({
       return 'list'
     }
     const API = '/plugins/db-mcp/api'
-    // Kept in step with `repository.url` in package.json: the masthead links here
-    // for the docs, the issues and the star button alike.
-    const REPO_URL = 'https://github.com/halcyon6669/dsh-db-mcp'
     const KINDS = ['sqlite', 'postgres', 'gauss', 'mysql', 'oracle']
     const DEFAULT_PORTS = { postgres: '5432', gauss: '5432', mysql: '3306', oracle: '1521' }
 
@@ -87,8 +84,6 @@ window.__ModuleLoader__.load({
         'panel.title': 'Data sources',
         'panel.subtitle': 'Manage the database connections this agent can reach through MCP tools.',
         'action.refresh': 'Refresh',
-        'action.star': 'Star',
-        'action.starHint': 'Star dsh-db-mcp on GitHub — the docs and the issues live there too',
         'action.restartMcp': 'Restart MCP',
         'action.restartMcpHint': 'Restart the Python MCP server and re-publish its tools',
         'action.new': 'New data source',
@@ -225,6 +220,9 @@ window.__ModuleLoader__.load({
         'diag.plugin': 'Plugin',
         'diag.python': 'Python',
         'diag.runtimeDir': 'Runtime dir',
+        'diag.docsDir': 'Docs folder',
+        'diag.docsHint': 'Open this folder in the file manager',
+        'diag.docsMissing': 'the folder is not there — reinstall the plugin',
         'diag.registry': 'Registry file',
         'diag.sources': 'Data sources',
         'diag.mcp': 'MCP server',
@@ -298,8 +296,10 @@ window.__ModuleLoader__.load({
         'diag.venvHint': 'One click creates <runtime>/.venv and installs server/requirements.txt with that interpreter.',
         'action.installDeps': 'Install / repair deps',
         'action.installing': 'Installing…',
+        'action.openFolder': 'Open folder',
         'notice.depsOk': 'Dependencies are installed.',
         'notice.depsFail': 'Dependency install failed — see the diagnostics output.',
+        'notice.revealFail': 'Could not open the folder:',
         'notice.writeOn': 'Global writes are on. Sources still stay read-only until you clear their own flag.',
         'notice.writeOff': 'Global writes are off. Every write statement is refused.',
         'audit.title': 'Audit log',
@@ -417,8 +417,10 @@ window.__ModuleLoader__.load({
         'graph.filterPending': 'Pending',
         'graph.filterConfirmed': 'Confirmed',
         'graph.filterBroken': 'Broken',
+        'graph.searchEdges': 'Search a table, a column, a condition…',
         'graph.empty': 'No relations recorded yet. Import the declared foreign keys, or add a join by hand.',
         'graph.emptyFiltered': 'No edge in this state.',
+        'graph.emptySearch': 'No edge matches this search.',
         'graph.truncated': 'Showing the first {n} edges; the rest stay in the file.',
         'graph.statusPending': 'pending',
         'graph.statusConfirmed': 'confirmed',
@@ -725,8 +727,6 @@ window.__ModuleLoader__.load({
         'panel.title': '数据源',
         'panel.subtitle': '管理 AI 可以通过 MCP 工具访问的数据库连接。',
         'action.refresh': '刷新',
-        'action.star': 'Star',
-        'action.starHint': '在 GitHub 上给 dsh-db-mcp 加星——文档和 issue 也都在那里',
         'action.restartMcp': '重启 MCP',
         'action.restartMcpHint': '重启 Python MCP 服务并重新发布工具',
         'action.new': '新建数据源',
@@ -862,6 +862,9 @@ window.__ModuleLoader__.load({
         'diag.plugin': '插件',
         'diag.python': 'Python',
         'diag.runtimeDir': '运行时目录',
+        'diag.docsDir': '文档目录',
+        'diag.docsHint': '在文件管理器里打开这个目录',
+        'diag.docsMissing': '目录不存在，建议重装插件',
         'diag.registry': '注册表文件',
         'diag.sources': '数据源数量',
         'diag.mcp': 'MCP 服务名',
@@ -935,8 +938,10 @@ window.__ModuleLoader__.load({
         'diag.venvHint': '一键在 <运行时目录>/.venv 建虚拟环境，并用它安装 server/requirements.txt。',
         'action.installDeps': '安装 / 修复依赖',
         'action.installing': '正在安装…',
+        'action.openFolder': '打开目录',
         'notice.depsOk': '依赖已安装。',
         'notice.depsFail': '依赖安装失败，见诊断信息。',
+        'notice.revealFail': '打不开目录：',
         'notice.writeOn': '全局写权限已开启。数据源仍保持只读，直到你取消它自己的只读勾选。',
         'notice.writeOff': '全局写权限已关闭。所有写语句都会被拒绝。',
         'audit.title': '审计日志',
@@ -1054,8 +1059,10 @@ window.__ModuleLoader__.load({
         'graph.filterPending': '待确认',
         'graph.filterConfirmed': '已确认',
         'graph.filterBroken': '已失效',
+        'graph.searchEdges': '搜表名、字段名、条件…',
         'graph.empty': '还没有记录任何连接。导入已声明的外键，或者手动添加一条。',
         'graph.emptyFiltered': '这个状态下没有边。',
+        'graph.emptySearch': '没有符合这个搜索的边。',
         'graph.truncated': '只显示前 {n} 条，其余留在文件里。',
         'graph.statusPending': '待确认',
         'graph.statusConfirmed': '已确认',
@@ -1619,23 +1626,6 @@ window.__ModuleLoader__.load({
         padding: 2px 9px;
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);
-      }
-      /* An anchor styled as a pill: the star sits next to the connection state,
-         and the whole thing is a link out to the repository. */
-      a.dbmcp-pill.dbmcp-star {
-        text-decoration: none;
-        cursor: pointer;
-        transition: color 120ms ease, border-color 120ms ease;
-      }
-      a.dbmcp-pill.dbmcp-star:hover {
-        color: var(--dsw-alias-brand-primary);
-        border-color: var(--dsw-alias-brand-primary);
-      }
-      /* The star glyph carries the meaning; the word stays so the pill still
-         reads as a link when the glyph is missing from the font. */
-      .dbmcp-star-mark {
-        font-size: 13px;
-        line-height: 1;
       }
       /* A row used to carry half a dozen bordered pills, one of which was the
          only thing that could be clicked and looked exactly like the rest. The
@@ -3795,6 +3785,15 @@ window.__ModuleLoader__.load({
         min-width: 140px;
         flex: 0 0 auto;
       }
+      /* The search box narrows the rows without touching the counts, so it sits
+         in the toolbar next to them, where the eye already is. */
+      .dbmcp-graph-search {
+        flex: 1 1 200px;
+        min-width: 140px;
+      }
+      .dbmcp-graph-search .dbmcp-input {
+        width: 100%;
+      }
       .dbmcp-edge-filters {
         display: flex;
         align-items: center;
@@ -3822,11 +3821,13 @@ window.__ModuleLoader__.load({
         border-color: var(--dsw-alias-border-l1);
         background: var(--dsw-alias-bg-layer-2);
       }
+      /* Two edges to a row once the panel is wide enough; one when it is not. */
       .dbmcp-edges {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
         gap: 8px;
         margin-top: 10px;
+        align-items: start;
       }
       .dbmcp-edge {
         border: 1px solid var(--dsw-alias-border-l1);
@@ -6716,6 +6717,9 @@ function groupTables(tables) {
          project would look identical to one that found nothing. */
       const [graphScanResult, setGraphScanResult] = React.useState(null)
       const [graphOpen, setGraphOpen] = React.useState('')
+      /* A graph of fifty joins is read by looking for one: the needle narrows the
+         rows on screen without touching the counts, which stay the graph's own. */
+      const [graphQuery, setGraphQuery] = React.useState(() => String(savedPanel.graphQuery || ''))
       const [graphForm, setGraphForm] = React.useState(null)
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
@@ -7163,6 +7167,16 @@ function groupTables(tables) {
           setNotice({ message: t('scopes.cleared'), isError: false })
         } catch (error) {
           setNotice({ message: String((error && error.message) || error), isError: true })
+        }
+      }
+
+      /** Open the docs folder in the desktop file manager. */
+      const revealFolder = async (which) => {
+        try {
+          const payload = await apiPost('/reveal', { which })
+          setNotice(payload && payload.ok ? { message: payload.dir, isError: false } : null)
+        } catch (error) {
+          setNotice({ message: `${t('notice.revealFail')} ${String((error && error.message) || error)}`, isError: true })
         }
       }
 
@@ -10197,7 +10211,31 @@ function groupTables(tables) {
           if (graphFilter === 'broken') return edge.status === 'stale' || edge.status === 'rejected'
           return (edge.status || 'pending') === graphFilter
         }
-        const visible = list.filter(matches)
+        /* The needle reads what a reader has in hand when they go looking for one
+           row: a table, a column, a condition, the file a scan found it in. */
+        const needle = graphQuery.trim().toLowerCase()
+        const hits = (edge) => {
+          if (!needle) return true
+          /* A place is a `file:line` string from a scan; keep it whole so a search
+             for either half still finds the row. */
+          const places = (edge.places || []).map((place) =>
+            typeof place === 'string' ? place : `${(place && place.file) || ''} ${(place && place.detail) || ''}`,
+          )
+          return [
+            edge.from && `${edge.from.table}.${edge.from.column}`,
+            edge.to && `${edge.to.table}.${edge.to.column}`,
+            edge.condition,
+            edge.source,
+            edge.id,
+            edge.note,
+            ...places,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)
+        }
+        const visible = list.filter((edge) => matches(edge) && hits(edge))
         const sourcePick = sources.length
           ? h(
               'select',
@@ -10235,6 +10273,12 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-edge-toolbar' },
                 sourcePick,
+                h('div', { className: 'dbmcp-graph-search' }, h(TextInput, {
+                  value: graphQuery,
+                  placeholder: t('graph.searchEdges'),
+                  title: t('graph.searchEdges'),
+                  onChange: (event) => remember('graphQuery', setGraphQuery)(event.target.value),
+                })),
                 h(
                   'div',
                   { className: 'dbmcp-edge-filters' },
@@ -10257,7 +10301,7 @@ function groupTables(tables) {
           graphError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, graphError) : null,
           graphBusy && !graph ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
           sources.length === 0 ? null : visible.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
+            ? h('p', { className: 'dbmcp-hint' }, needle ? t('graph.emptySearch') : graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
             : h('div', { className: 'dbmcp-edges' }, visible.map(renderEdge)),
           graph && graph.truncated ? h('p', { className: 'dbmcp-hint' }, fmt(t('graph.truncated'), { n: total })) : null,
         )
@@ -12464,6 +12508,34 @@ function groupTables(tables) {
               h(Row, { label: t('diag.plugin') }, `${data.plugin.name} ${data.plugin.version}`),
               h(Row, { label: t('diag.python') }, pythonLabel(t, data.python)),
               h(Row, { label: t('diag.runtimeDir') }, (data.runtime && data.runtime.dir) || '-'),
+              /* The docs ship inside the package, so they are next to the code
+                 that reads them. The button opens the folder, which is what
+                 someone means when they ask where the docs are. */
+              h(
+                Row,
+                { label: t('diag.docsDir') },
+                h(
+                  'span',
+                  { className: 'dbmcp-inline' },
+                  h(
+                    'span',
+                    { className: 'dbmcp-hint' },
+                    (data.runtime && data.runtime.docsDir) || '-',
+                    data.runtime && data.runtime.docsPresent === false ? ` · ${t('diag.docsMissing')}` : '',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-btn is-small',
+                      disabled: !(data.runtime && data.runtime.docsDir),
+                      title: t('diag.docsHint'),
+                      onClick: () => void revealFolder('docs'),
+                    },
+                    t('action.openFolder'),
+                  ),
+                ),
+              ),
               h(
                 Row,
                 { label: t('diag.registry') },
@@ -12635,18 +12707,6 @@ function groupTables(tables) {
             { className: 'dbmcp-pill' },
             h('span', { className: 'dbmcp-dot ' + (apiOk ? 'is-ok' : state.status === 'error' ? 'is-error' : '') }),
             apiOk ? t('state.connected') : state.status === 'loading' ? t('state.loading') : t('state.failed'),
-          ),
-          h(
-            'a',
-            {
-              className: 'dbmcp-pill dbmcp-star',
-              href: REPO_URL,
-              target: '_blank',
-              rel: 'noreferrer noopener',
-              title: t('action.starHint'),
-            },
-            h('span', { className: 'dbmcp-star-mark', 'aria-hidden': 'true' }, '★'),
-            t('action.star'),
           ),
           data && data.plugin ? h('span', { className: 'dbmcp-pill' }, `${data.plugin.name} ${data.plugin.version}`) : null,
         ),

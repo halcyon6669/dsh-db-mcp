@@ -63,9 +63,6 @@ window.__ModuleLoader__.load({
       return 'list'
     }
     const API = '/plugins/db-mcp/api'
-    // Kept in step with `repository.url` in package.json: the masthead links here
-    // for the docs, the issues and the star button alike.
-    const REPO_URL = 'https://github.com/halcyon6669/dsh-db-mcp'
     const KINDS = ['sqlite', 'postgres', 'gauss', 'mysql', 'oracle']
     const DEFAULT_PORTS = { postgres: '5432', gauss: '5432', mysql: '3306', oracle: '1521' }
 

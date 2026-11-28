@@ -9,6 +9,7 @@
  *   POST /datasources/delete  remove a source and its stored secret
  *   POST /datasources/test    real login probe (SQLite via node:sqlite, the rest via the Python drivers)
  *   POST /dbeaver/import      copy DBeaver connections into the registry
+ *   POST /reveal              open the plugin's docs or runtime folder in the file manager
  *
  * Storage lives under <DSH_HOME>/db-mcp:
  *   datasources.json  registry without credentials (atomic write, mode 0600)
@@ -1311,6 +1312,12 @@ export function createHost(options = {}) {
     : null;
   const registryFile = join(dir, REGISTRY_FILE);
   const secretsFile = join(dir, SECRETS_FILE);
+  /* Where this package keeps its own files. The panel shows the docs folder and
+     opens it in the file manager, because "read the docs" is a much more useful
+     answer when it lands on a folder than on a name. */
+  const packageDir =
+    options.packageDir || fileURLToPath(new URL("..", import.meta.url));
+  const docsDir = join(packageDir, "docs");
 
   const bridge = createBridge({
     ctx: options.ctx,
@@ -2654,6 +2661,70 @@ export function createHost(options = {}) {
     };
   }
 
+  /**
+   * Open one of the plugin's own folders in the desktop file manager.
+   *
+   * Only the two folders this package owns are reachable by name — the docs it
+   * ships and the runtime directory it writes — so the route cannot be turned
+   * into "open any path on this machine" by an origin that got one write in.
+   * `start ""` is not used: it hands the path to a shell, and a path with a `&`
+   * in it would then be a command. `explorer` takes it as one argument.
+   */
+  async function revealDir(which) {
+    const wanted = trimmed(which) || "docs";
+    const known = { docs: docsDir, runtime: dir };
+    const target = known[wanted];
+    if (!target)
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: `reveal accepts ${Object.keys(known).join(" or ")}`,
+        },
+      };
+    if (!existsSync(target))
+      return {
+        status: 404,
+        body: { ok: false, error: `folder not found: ${target}`, dir: target },
+      };
+    const opener =
+      process.platform === "win32"
+        ? "explorer"
+        : process.platform === "darwin"
+          ? "open"
+          : "xdg-open";
+    /* explorer returns 1 even when it opened the folder, so the exit code says
+       nothing here: the check is that the process started at all. */
+    const result = await new Promise((resolve) => {
+      let settled = false;
+      const done = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      try {
+        const child = spawn(opener, [target], {
+          detached: true,
+          stdio: "ignore",
+          windowsHide: true,
+        });
+        child.once("error", (error) =>
+          done({ ok: false, error: String((error && error.message) || error) }),
+        );
+        child.once("spawn", () => done({ ok: true, error: null }));
+        child.unref();
+      } catch (error) {
+        done({ ok: false, error: String((error && error.message) || error) });
+      }
+    });
+    if (!result.ok)
+      return {
+        status: 500,
+        body: { ok: false, error: result.error, dir: target },
+      };
+    return { status: 200, body: { ok: true, dir: target, which: wanted } };
+  }
+
   async function listDatasources() {
     const registry = await readRegistry();
     const { secrets } = await readSecrets();
@@ -2720,6 +2791,8 @@ export function createHost(options = {}) {
         registryError: listing.error,
         secretsFile,
         keyFile: join(dir, SECRET_KEY_FILE),
+        docsDir,
+        docsPresent: existsSync(docsDir),
         dbeaverRoots: dbeaverRootsOf || dbeaverRoots(),
       },
       datasources: listing.datasources,
@@ -3730,6 +3803,10 @@ export function createHost(options = {}) {
       }
       if (route === "/python/setup") {
         const result = await setupPython();
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/reveal") {
+        const result = await revealDir(payload.which);
         return sendJson(response, result.status, result.body);
       }
       if (route === "/http/start") {

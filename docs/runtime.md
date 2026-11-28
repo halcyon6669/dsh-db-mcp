@@ -19,6 +19,16 @@ $DSH_HOME/db-mcp/
   .venv/             # plugin-local venv: mcp, psycopg, py-opengauss, PyMySQL, oracledb, cryptography
 ```
 
+### Opening the docs folder
+
+The *Runtime* card has a **Docs folder** row with an **Open folder** button. It shows
+the `docs/` directory that ships inside the installed package and hands it to the
+file manager (Explorer, Finder, `xdg-open`), which is quicker than navigating to
+`node_modules/dsh-db-mcp/docs` by hand when you want the guide, the reference or the
+change log. The route behind it, `POST /reveal`, only accepts `docs` or `runtime` —
+it cannot be asked to open an arbitrary path. If the row says the folder is not
+there, the package was installed without its docs: reinstall the plugin.
+
 ### Installing the Python dependencies by hand
 
 **Install / repair dependencies** in the *Runtime* card runs exactly two

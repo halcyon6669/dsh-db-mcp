@@ -2276,6 +2276,9 @@ function groupTables(tables) {
          project would look identical to one that found nothing. */
       const [graphScanResult, setGraphScanResult] = React.useState(null)
       const [graphOpen, setGraphOpen] = React.useState('')
+      /* A graph of fifty joins is read by looking for one: the needle narrows the
+         rows on screen without touching the counts, which stay the graph's own. */
+      const [graphQuery, setGraphQuery] = React.useState(() => String(savedPanel.graphQuery || ''))
       const [graphForm, setGraphForm] = React.useState(null)
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
@@ -2723,6 +2726,16 @@ function groupTables(tables) {
           setNotice({ message: t('scopes.cleared'), isError: false })
         } catch (error) {
           setNotice({ message: String((error && error.message) || error), isError: true })
+        }
+      }
+
+      /** Open the docs folder in the desktop file manager. */
+      const revealFolder = async (which) => {
+        try {
+          const payload = await apiPost('/reveal', { which })
+          setNotice(payload && payload.ok ? { message: payload.dir, isError: false } : null)
+        } catch (error) {
+          setNotice({ message: `${t('notice.revealFail')} ${String((error && error.message) || error)}`, isError: true })
         }
       }
 
@@ -5757,7 +5770,31 @@ function groupTables(tables) {
           if (graphFilter === 'broken') return edge.status === 'stale' || edge.status === 'rejected'
           return (edge.status || 'pending') === graphFilter
         }
-        const visible = list.filter(matches)
+        /* The needle reads what a reader has in hand when they go looking for one
+           row: a table, a column, a condition, the file a scan found it in. */
+        const needle = graphQuery.trim().toLowerCase()
+        const hits = (edge) => {
+          if (!needle) return true
+          /* A place is a `file:line` string from a scan; keep it whole so a search
+             for either half still finds the row. */
+          const places = (edge.places || []).map((place) =>
+            typeof place === 'string' ? place : `${(place && place.file) || ''} ${(place && place.detail) || ''}`,
+          )
+          return [
+            edge.from && `${edge.from.table}.${edge.from.column}`,
+            edge.to && `${edge.to.table}.${edge.to.column}`,
+            edge.condition,
+            edge.source,
+            edge.id,
+            edge.note,
+            ...places,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)
+        }
+        const visible = list.filter((edge) => matches(edge) && hits(edge))
         const sourcePick = sources.length
           ? h(
               'select',
@@ -5795,6 +5832,12 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-edge-toolbar' },
                 sourcePick,
+                h('div', { className: 'dbmcp-graph-search' }, h(TextInput, {
+                  value: graphQuery,
+                  placeholder: t('graph.searchEdges'),
+                  title: t('graph.searchEdges'),
+                  onChange: (event) => remember('graphQuery', setGraphQuery)(event.target.value),
+                })),
                 h(
                   'div',
                   { className: 'dbmcp-edge-filters' },
@@ -5817,7 +5860,7 @@ function groupTables(tables) {
           graphError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, graphError) : null,
           graphBusy && !graph ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
           sources.length === 0 ? null : visible.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
+            ? h('p', { className: 'dbmcp-hint' }, needle ? t('graph.emptySearch') : graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
             : h('div', { className: 'dbmcp-edges' }, visible.map(renderEdge)),
           graph && graph.truncated ? h('p', { className: 'dbmcp-hint' }, fmt(t('graph.truncated'), { n: total })) : null,
         )
@@ -8024,6 +8067,34 @@ function groupTables(tables) {
               h(Row, { label: t('diag.plugin') }, `${data.plugin.name} ${data.plugin.version}`),
               h(Row, { label: t('diag.python') }, pythonLabel(t, data.python)),
               h(Row, { label: t('diag.runtimeDir') }, (data.runtime && data.runtime.dir) || '-'),
+              /* The docs ship inside the package, so they are next to the code
+                 that reads them. The button opens the folder, which is what
+                 someone means when they ask where the docs are. */
+              h(
+                Row,
+                { label: t('diag.docsDir') },
+                h(
+                  'span',
+                  { className: 'dbmcp-inline' },
+                  h(
+                    'span',
+                    { className: 'dbmcp-hint' },
+                    (data.runtime && data.runtime.docsDir) || '-',
+                    data.runtime && data.runtime.docsPresent === false ? ` · ${t('diag.docsMissing')}` : '',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-btn is-small',
+                      disabled: !(data.runtime && data.runtime.docsDir),
+                      title: t('diag.docsHint'),
+                      onClick: () => void revealFolder('docs'),
+                    },
+                    t('action.openFolder'),
+                  ),
+                ),
+              ),
               h(
                 Row,
                 { label: t('diag.registry') },
@@ -8195,18 +8266,6 @@ function groupTables(tables) {
             { className: 'dbmcp-pill' },
             h('span', { className: 'dbmcp-dot ' + (apiOk ? 'is-ok' : state.status === 'error' ? 'is-error' : '') }),
             apiOk ? t('state.connected') : state.status === 'loading' ? t('state.loading') : t('state.failed'),
-          ),
-          h(
-            'a',
-            {
-              className: 'dbmcp-pill dbmcp-star',
-              href: REPO_URL,
-              target: '_blank',
-              rel: 'noreferrer noopener',
-              title: t('action.starHint'),
-            },
-            h('span', { className: 'dbmcp-star-mark', 'aria-hidden': 'true' }, '★'),
-            t('action.star'),
           ),
           data && data.plugin ? h('span', { className: 'dbmcp-pill' }, `${data.plugin.name} ${data.plugin.version}`) : null,
         ),

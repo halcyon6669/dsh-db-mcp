@@ -96,10 +96,8 @@ If the sidebar entry disappears after a restart, see
 
 ## The panel
 
-Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, the
-connection and version pills, and a **Star** link to the
-[repository](https://github.com/halcyon6669/dsh-db-mcp) — the docs, the issues and
-the source all live there. Below the masthead, seven tabs:
+Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, and
+the connection and version pills. Below the masthead, seven tabs:
 
 | Tab | What it does |
 | ---- | ------------ |
@@ -107,7 +105,7 @@ the source all live there. Below the masthead, seven tabs:
 | New data source | one connection string, user, password; also used for editing |
 | Import from DBeaver | scan, tick, import |
 | Connect | the HTTP endpoint and the outside agents it can be written into |
-| Runtime | Host facts, tool count, venv and driver versions |
+| Runtime | Host facts, tool count, venv and driver versions, and a button that opens the docs folder |
 | Tools | every tool the Python server publishes, with its on/off switch, plus a Context optimisation card (row defaults, long-text setting) |
 | Audit log | the last dozen tool calls, converted to your time zone |
 
@@ -357,6 +355,15 @@ merged when a later scan finds the same join written somewhere else.
 
 A project that only uses `BaseMapper` and single-table wrappers has no join in it.
 Zero is the correct answer there, not an error.
+
+The list under the toolbar is read two different ways. The four status filters —
+all, pending, confirmed, broken — narrow it and each one prints its own count, so
+the size of the graph is visible without opening every row. Next to them, the
+search box looks inside the rows: a table name, a column, a `where` condition, the
+edge id, or one of the `file:line` places a scan recorded. Both apply together, and
+a search that matches nothing says so rather than showing the filter's empty state.
+Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
+which is what makes a graph of fifty joins readable in one screenful.
 
 ## Sharing a graph
 
