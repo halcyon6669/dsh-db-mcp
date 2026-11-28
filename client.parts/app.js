@@ -2857,14 +2857,26 @@ function groupTables(tables) {
          edits them and the next refresh reads the new numbers. */
       const [catalogDraft, setCatalogDraft] = React.useState({})
 
-      /* Same defaults and bounds as `CATALOG_LIMIT_DEFAULTS` /
-         `CATALOG_LIMIT_BOUNDS` in server/store.py and the same pair in
-         src/host.js: the three layers have to agree or an input the panel accepts
-         would be silently changed underneath. */
-      const CATALOG_RULES = [
-        { key: 'perTableMs', min: 500, max: 60000, fallback: 5000 },
-        { key: 'totalMs', min: 1000, max: 600000, fallback: 60000 },
-      ]
+      /* The catalog refresh limits: the bounds and defaults come from the host
+         (`tools.catalogRules`, read out of server/catalog-limits.json), so this page
+         never states a number of its own — an input accepted here is exactly the
+         input the server will keep. The literal below only decides how to render a
+         rule whose name the panel does not know yet. */
+      const catalogRulesFrom = (tools) => {
+        const listed = tools && Array.isArray(tools.catalogRules) ? tools.catalogRules : []
+        const rules = []
+        for (const item of listed) {
+          if (!item || typeof item.key !== 'string') continue
+          const min = Number(item.min)
+          const max = Number(item.max)
+          const fallback = Number(item.fallback)
+          if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(fallback)) continue
+          rules.push({ key: item.key, min, max, fallback })
+        }
+        return rules
+      }
+
+      const CATALOG_RULES = catalogRulesFrom(tools)
 
       const catalogName = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMs') : t('catalog.totalMs'))
 
@@ -2881,7 +2893,6 @@ function groupTables(tables) {
         }
         return values
       }, [tools])
-
       /* ------------------------------------------------------- relation graph
          Page A reads one datasource's graph and nothing else. The panel has no
          SQL box on purpose: every action here is one of the six graph tools, so
@@ -5170,7 +5181,8 @@ function groupTables(tables) {
           ),
         )
 
-      const renderCost = () =>        h(
+      const renderCost = () =>
+        h(
           Card,
           { title: t('cost.title') },
           h('p', { className: 'dbmcp-hint' }, t('cost.hint')),

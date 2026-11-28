@@ -1,0 +1,10 @@
+{
+  "defaults": {
+    "perTableMs": 5000,
+    "totalMs": 60000
+  },
+  "bounds": {
+    "perTableMs": [500, 60000],
+    "totalMs": [1000, 600000]
+  }
+}

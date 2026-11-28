@@ -29,7 +29,7 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1643,24 +1643,74 @@ export function createHost(options = {}) {
   /* The catalog refresh limits, in milliseconds. One slow table used to be able to
      hold the connection for the engine's thirty-second statement timeout, and a
      graph with hundreds of tables could run for minutes — so both are bounded by
-     default and both can be changed here. `server/store.py` keeps the same two
-     numbers (`CATALOG_LIMIT_DEFAULTS` / `CATALOG_LIMIT_BOUNDS`); they must agree. */
-  const CATALOG_LIMIT_DEFAULTS = { perTableMs: 5000, totalMs: 60000 };
-  const CATALOG_LIMIT_CAPS = {
-    perTableMs: [500, 60000],
-    totalMs: [1000, 600000],
+     default and both can be changed here.
+
+     The numbers live in `server/catalog-limits.json` and are read from there, not
+     repeated here: the panel shows them, this module clamps them and
+     `server/store.py` obeys them, and three hand-kept copies would drift. The
+     literals below are only a fallback for a broken install and a test asserts
+     they match the file. */
+  const CATALOG_LIMIT_FILE = join(
+    options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
+    "server",
+    "catalog-limits.json",
+  );
+
+  const CATALOG_LIMIT_FALLBACK = {
+    defaults: { perTableMs: 5000, totalMs: 60000 },
+    bounds: { perTableMs: [500, 60000], totalMs: [1000, 600000] },
   };
+
+  let catalogLimitCache = null;
+
+  function catalogLimitSource() {
+    if (catalogLimitCache) return catalogLimitCache;
+    let read = null;
+    try {
+      read = JSON.parse(readFileSync(CATALOG_LIMIT_FILE, "utf8"));
+    } catch (error) {
+      read = null;
+    }
+    const defaults = read && typeof read === "object" ? read.defaults : null;
+    const bounds = read && typeof read === "object" ? read.bounds : null;
+    catalogLimitCache =
+      defaults && typeof defaults === "object" && bounds && typeof bounds === "object"
+        ? { defaults, bounds }
+        : CATALOG_LIMIT_FALLBACK;
+    return catalogLimitCache;
+  }
+
+  /** The limits as a list the panel can render: key, low, high, default. */
+  function catalogRules() {
+    const { defaults, bounds } = catalogLimitSource();
+    const rules = [];
+    for (const key of Object.keys(defaults)) {
+      const pair = Array.isArray(bounds[key]) ? bounds[key] : [];
+      if (pair.length !== 2) continue;
+      rules.push({
+        key,
+        min: Number(pair[0]),
+        max: Number(pair[1]),
+        fallback: Number(defaults[key]),
+      });
+    }
+    return rules;
+  }
 
   function catalogLimits(value) {
     const source = cleanRecord(value);
+    const { defaults, bounds } = catalogLimitSource();
     const catalog = {};
-    for (const key of Object.keys(CATALOG_LIMIT_DEFAULTS)) {
+    for (const key of Object.keys(defaults)) {
       const raw = Number(source[key]);
-      const [low, high] = CATALOG_LIMIT_CAPS[key];
-      catalog[key] =
-        Number.isInteger(raw) && raw >= low && raw <= high
-          ? raw
-          : CATALOG_LIMIT_DEFAULTS[key];
+      const pair = Array.isArray(bounds[key]) ? bounds[key] : null;
+      const fallback = Number(defaults[key]);
+      if (!pair || pair.length !== 2) {
+        catalog[key] = fallback;
+        continue;
+      }
+      const [low, high] = pair;
+      catalog[key] = Number.isInteger(raw) && raw >= low && raw <= high ? raw : fallback;
     }
     return catalog;
   }
@@ -3603,6 +3653,7 @@ export function createHost(options = {}) {
             textPolicy: settingsNow.textPolicy,
             cost: settingsNow.cost,
             catalog: settingsNow.catalog,
+            catalogRules: catalogRules(),
             tools: listing.tools,
             scopeTool: listing.scopeTool,
           });

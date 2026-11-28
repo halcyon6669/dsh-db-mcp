@@ -758,7 +758,12 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   A refresh is bounded twice: one table may take 5 seconds and the whole run 60
   seconds by default, both editable on the Share page (they live in
   `settings.json` under `catalog`, bounded to 500–60000 ms per table and
-  1000–600000 ms per run). A table that answers but takes longer than its own
+  1000–600000 ms per run). Those four numbers and the two defaults are stated once,
+  in `server/catalog-limits.json`; `server/store.py` obeys them, `src/host.js`
+  clamps to them, and the panel renders the bounds the host hands it
+  (`catalogRules`) instead of carrying a copy — so a change to the file reaches all
+  three layers, and a test fails if any of them starts stating its own. A table
+  that answers but takes longer than its own
   limit is still left out of the cache and reported as `notChecked`: it answered,
   but nothing that slow belongs in a cache a person refreshes on a whim. The
   reply carries `timing` — `count`, `p50`, `p95`, `max` and `mean` in whole

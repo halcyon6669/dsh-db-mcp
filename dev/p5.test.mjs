@@ -540,10 +540,32 @@ try {
   )
 
   const catalogDefaults = await get('/tools')
+  // The numbers live in server/catalog-limits.json; the test reads them from there
+  // rather than repeating them, so changing the file cannot make this check lie.
+  const limitsFile = JSON.parse(
+    await readFile(new URL('../server/catalog-limits.json', import.meta.url), 'utf8'),
+  )
+  const wants = limitsFile.defaults
   check(
     'the tool list carries the two catalog refresh limits',
-    catalogDefaults.body?.catalog?.perTableMs === 5000 && catalogDefaults.body?.catalog?.totalMs === 60000,
+    catalogDefaults.body?.catalog?.perTableMs === wants.perTableMs &&
+      catalogDefaults.body?.catalog?.totalMs === wants.totalMs,
     JSON.stringify(catalogDefaults.body?.catalog),
+  )
+  check(
+    'the tool list carries the bounds the panel must not exceed',
+    Array.isArray(catalogDefaults.body?.catalogRules) &&
+      catalogDefaults.body.catalogRules.length === Object.keys(wants).length &&
+      catalogDefaults.body.catalogRules.every((rule) => {
+        const pair = limitsFile.bounds[rule.key]
+        return (
+          Array.isArray(pair) &&
+          rule.min === pair[0] &&
+          rule.max === pair[1] &&
+          rule.fallback === wants[rule.key]
+        )
+      }),
+    JSON.stringify(catalogDefaults.body?.catalogRules),
   )
 
   await post('/settings', { catalog: { perTableMs: 3000, totalMs: 45000 } })
@@ -564,7 +586,8 @@ try {
   const clampedCatalog = await get('/tools')
   check(
     'out of range catalog limits fall back to the defaults',
-    clampedCatalog.body?.catalog?.perTableMs === 5000 && clampedCatalog.body?.catalog?.totalMs === 60000,
+    clampedCatalog.body?.catalog?.perTableMs === wants.perTableMs &&
+      clampedCatalog.body?.catalog?.totalMs === wants.totalMs,
     JSON.stringify(clampedCatalog.body?.catalog),
   )
 
@@ -572,7 +595,8 @@ try {
   const partialCatalog = await get('/tools')
   check(
     'a partial catalog patch keeps the other limit',
-    partialCatalog.body?.catalog?.perTableMs === 2500 && partialCatalog.body?.catalog?.totalMs === 60000,
+    partialCatalog.body?.catalog?.perTableMs === 2500 &&
+      partialCatalog.body?.catalog?.totalMs === wants.totalMs,
     JSON.stringify(partialCatalog.body?.catalog),
   )
 

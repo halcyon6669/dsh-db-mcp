@@ -97,8 +97,44 @@ def load_settings() -> dict:
 # The catalog refresh limits, in milliseconds. A single table used to be able to
 # hold the connection for the engine's thirty-second statement timeout, and a
 # graph with several hundred tables could run for minutes; these numbers cap both.
-CATALOG_LIMIT_DEFAULTS = {"perTableMs": 5000, "totalMs": 60000}
-CATALOG_LIMIT_BOUNDS = {"perTableMs": (500, 60000), "totalMs": (1000, 600000)}
+#
+# They live in `catalog-limits.json` beside this file because three layers need
+# them — this module, src/host.js and the panel — and three copies of a number
+# drift. The file is the only place that states them; `_FALLBACK_LIMITS` below
+# exists only so a broken install still refreshes something, and a test asserts
+# the two agree, so even that copy cannot go stale quietly.
+CATALOG_LIMITS_FILE = Path(__file__).resolve().parent / "catalog-limits.json"
+
+_FALLBACK_LIMITS = {
+    "defaults": {"perTableMs": 5000, "totalMs": 60000},
+    "bounds": {"perTableMs": [500, 60000], "totalMs": [1000, 600000]},
+}
+
+
+def _read_limit_file() -> dict:
+    """The shipped numbers, or the fallback when the file is missing or broken."""
+    try:
+        data = json.loads(CATALOG_LIMITS_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return _FALLBACK_LIMITS
+    defaults = data.get("defaults") if isinstance(data, dict) else None
+    bounds = data.get("bounds") if isinstance(data, dict) else None
+    if not isinstance(defaults, dict) or not isinstance(bounds, dict):
+        return _FALLBACK_LIMITS
+    return {"defaults": defaults, "bounds": bounds}
+
+
+CATALOG_LIMITS = _read_limit_file()
+CATALOG_LIMIT_DEFAULTS = {
+    key: int(value)
+    for key, value in CATALOG_LIMITS["defaults"].items()
+    if isinstance(value, (int, float)) and not isinstance(value, bool)
+}
+CATALOG_LIMIT_BOUNDS = {
+    key: (int(pair[0]), int(pair[1]))
+    for key, pair in CATALOG_LIMITS["bounds"].items()
+    if isinstance(pair, (list, tuple)) and len(pair) == 2
+}
 
 
 def _clamp_catalog_limit(key: str, value) -> int:

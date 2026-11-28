@@ -19,7 +19,7 @@
  * Run through `npm test`.
  */
 import { execFile } from 'node:child_process'
-import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +69,62 @@ try {
 } finally {
   await rm(scratch, { recursive: true, force: true })
 }
+
+/**
+ * The catalog refresh limits are needed by three layers: `server/store.py` obeys
+ * them, `src/host.js` clamps them, the panel renders them. Three hand-kept copies
+ * drift silently — the panel would accept 3000 ms while the server clamped 5000.
+ * So the numbers live in `server/catalog-limits.json` and this block proves every
+ * layer reads that file instead of stating its own.
+ */
+const limitsFile = JSON.parse(await readFile(join(root, 'server', 'catalog-limits.json'), 'utf8'))
+const storeSource = await readFile(join(root, 'server', 'store.py'), 'utf8')
+const hostSource = await readFile(join(root, 'src', 'host.js'), 'utf8')
+const clientSource = await readFile(join(root, 'client.parts', 'app.js'), 'utf8')
+
+check(
+  'limits: server/store.py reads the shared file',
+  /CATALOG_LIMITS_FILE\s*=\s*Path\(__file__\)\.resolve\(\)\.parent \/ "catalog-limits\.json"/.test(storeSource),
+)
+
+const storeFallback = /_FALLBACK_LIMITS\s*=\s*\{[\s\S]{0,200}?"defaults":\s*\{([^}]*)\}/.exec(storeSource)
+check(
+  'limits: the store fallback still matches the file',
+  Boolean(storeFallback) &&
+    Number(/perTableMs"?\s*:\s*(\d+)/.exec(storeFallback[1])?.[1]) === limitsFile.defaults.perTableMs &&
+    Number(/totalMs"?\s*:\s*(\d+)/.exec(storeFallback[1])?.[1]) === limitsFile.defaults.totalMs,
+  storeFallback ? storeFallback[1].replace(/\s+/g, ' ').trim() : 'no _FALLBACK_LIMITS found',
+)
+
+check(
+  'limits: src/host.js reads the shared file',
+  /CATALOG_LIMIT_FILE = join\([\s\S]{0,160}?"server",\s*"catalog-limits\.json",?\s*\)/.test(hostSource),
+)
+
+const hostFallback = /CATALOG_LIMIT_FALLBACK\s*=\s*\{([\s\S]{0,400}?)\n  \};/.exec(hostSource)
+check(
+  'limits: the host fallback still matches the file',
+  Boolean(hostFallback) &&
+    Number(/perTableMs:\s*(\d+)/.exec(hostFallback[1])?.[1]) === limitsFile.defaults.perTableMs &&
+    Number(/totalMs:\s*(\d+)/.exec(hostFallback[1])?.[1]) === limitsFile.defaults.totalMs &&
+    Number(/perTableMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[1]) ===
+      limitsFile.bounds.perTableMs[0] &&
+    Number(/perTableMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[2]) ===
+      limitsFile.bounds.perTableMs[1] &&
+    Number(/totalMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[1]) ===
+      limitsFile.bounds.totalMs[0] &&
+    Number(/totalMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[2]) ===
+      limitsFile.bounds.totalMs[1],
+  hostFallback ? hostFallback[0].replace(/\s+/g, ' ').slice(0, 200) : 'no CATALOG_LIMIT_FALLBACK found',
+)
+
+check(
+  'limits: the panel states no numbers of its own',
+  /const CATALOG_RULES = catalogRulesFrom\(tools\)/.test(clientSource) &&
+    !/key: 'perTableMs',\s*min: \d+/.test(clientSource) &&
+    !/perTableMs:\s*5000/.test(clientSource) &&
+    !/totalMs:\s*60000/.test(clientSource),
+)
 
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1

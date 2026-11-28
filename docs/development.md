@@ -127,6 +127,36 @@ python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres 
 It suggests a per-table timeout and a total budget in its output, and deliberately
 changes nothing: the numbers are an argument for a default, not the default itself.
 
+### Two probes that need no database
+
+`dev/manual/catalog-blackhole.py` starts a TCP server that accepts a connection and
+never answers, points `bundle_cli.refresh` at it, and reports whether the call came
+back within the budget. It runs the refresh in a child process on purpose: when the
+connection hangs, the parent has to be able to kill it and still say so, which a
+single process cannot do for itself. It prints `FAIL — the call never came back` when
+the budget was not honoured, and `SKIPPED` for SQLite, which opens a file rather than
+a socket. **Before the connect-timeout and watchdog fix, `FAIL` is the expected result
+for the socket engines** — the probe exists to make the defect reproducible, and it
+should turn green only once the budget is enforced at the driver and process level.
+
+```
+python dev/manual/catalog-blackhole.py --kinds postgres gauss mysql oracle --budget-ms 3000
+```
+
+`dev/manual/sqlite-interrupt.py` answers a narrower question: does a long statement
+stop at the limit, or only get noticed afterwards? It arms the progress handler the
+way the query helpers do, runs a statement worth several seconds against a 500 ms
+limit, and prints `INTERRUPTED` (with the wall clock the driver reported) or
+`NOT INTERRUPTED`. A baseline read through `engines.scan_bounded` runs first, so a
+mis-armed probe cannot look like a dead one.
+
+```
+DB_MCP_STATEMENT_TIMEOUT_MS=500 python dev/manual/sqlite-interrupt.py
+```
+
+Both are manual on purpose: they need a real engine or a deliberately broken peer,
+and neither belongs in a suite that has to stay green on a machine with no database.
+
 `p5.test.mjs` starts the real HTTP endpoint and therefore starts a real
 `python main.py --http` child. It asks the OS for a free port instead of taking the
 configured one, and it stops the endpoint in a `finally` block before disposing the host,
