@@ -165,7 +165,7 @@
 | sqlite | `file` | `readOnlyOpen`、`busyTimeoutMs` |
 | postgres | `host`、`port`、`database`、`user` | `schema`（默认 public）、`sslMode`（disable/prefer/require/verify-full）、`applicationName` |
 | gauss | `host`、`port`、`database`、`user` | `hosts[]`（集群多节点，`{host, port}`）、`sslMode` |
-| mysql | `host`、`port`、`database`、`user` | `charset`（默认 utf8mb4）、`ssl`（true/false）、`connectTimeoutMs` |
+| mysql | `host`、`port`、`database`、`user` | `hosts[]`（集群多节点，`{host, port}`，TDSQL/MySQL 集群）、`charset`（默认 utf8mb4）、`sslMode`（disable/preferred/required/verify_ca/verify_identity）、`connectTimeoutMs` |
 | oracle | `host`、`port`、`serviceName` 或 `sid`、`user` | `schema`（默认=user）、`mode`（thin/thick，默认 thin）、`walletDir` |
 
 > 密码不在注册表里：`secrets.json` 存的是 `v1.<iv>.<tag>.<ct>` 形式的 AES-256-GCM 信封，
@@ -183,6 +183,7 @@
 | FR-DS-8 | ~~设默认源时自动取消其它，列表有「默认」徽标~~ **已删除**（0.8.0 的 `67c697c`）：省略 `datasource` 时按 `store.resolve()` 先找 `isDefault`、再退回第一项，字段保留但不再有 UI | — |
 | FR-DS-9 | 复制为新数据源（同实例多库场景） | P2 |
 | FR-DS-10 | 导出/导入数据源清单（**不含密码**） | P2 |
+| FR-DS-11 | 进入页面即体检：`/health` 返回每个源的 `problems[]`（类型未知、缺库名/文件、端口非法、Oracle 缺服务名/SID、口令无法解密），列表上方按条列出并可点名字进编辑；最近一次探测失败只算提醒，留在行上不重复 | P0 |
 
 ### 4.3 连接测试（FR-TEST）
 

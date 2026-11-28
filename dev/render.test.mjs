@@ -1382,6 +1382,59 @@ if (stripTree) {
   check('strip: no repeated version pill', versionPill.length === 0, `got ${versionPill.length}`)
 }
 
+/* A configuration error used to be invisible until somebody pressed Test. The
+   banner says it on the first paint, in the viewer's language, and a name in it
+   opens that source — the same click the row would have taken. */
+const { ProblemsCard, problemText } = mod.__test
+check('problems: an error code has a translated line', problemText(t, { level: 'error', code: 'database.missing' }) === 'problem.databaseMissing')
+check('problems: an unknown code falls back to the message', problemText(t, { code: 'future.thing', message: 'raw text' }) === 'raw text')
+check('problems: no report means no banner', ProblemsCard({ t, report: null, onSelect: noop }) === null)
+check(
+  'problems: warnings alone do not open a banner',
+  ProblemsCard({
+    t,
+    report: { total: 1, errors: 0, warnings: 1, sources: 1, rows: [{ id: 'pg', name: 'pg', level: 'warn', code: 'probe.failed' }] },
+    onSelect: noop,
+  }) === null,
+)
+
+let opened = null
+const problemsTree = render('problems banner', () =>
+  ProblemsCard({
+    t,
+    report: {
+      total: 2,
+      errors: 2,
+      warnings: 0,
+      sources: 2,
+      rows: [
+        { id: 'pg', name: 'PostgreSQL demo', level: 'error', code: 'database.missing', message: 'No database is set.' },
+        { id: 'ora', name: '', level: 'error', code: 'oracle.target', message: 'Oracle needs a service name or a SID.' },
+      ],
+    },
+    onSelect: (id) => {
+      opened = id
+    },
+  }),
+)
+if (problemsTree) {
+  const list = collect(problemsTree, (node) => node.props.className === 'dbmcp-problems-list')
+  check('problems: one row per error', list.length === 1 && (list[0].children[0] || []).length === 2, `rows=${list.length}`)
+  const buttons = collect(problemsTree, (node) => node.type === 'button' && node.props.className === 'dbmcp-problem-where')
+  check('problems: a name opens its source', buttons.length === 2, `got ${buttons.length}`)
+  buttons[0].props.onClick({ stopPropagation: noop })
+  check('problems: the click carries the id', opened === 'pg', String(opened))
+  check(
+    'problems: a nameless source falls back to its id',
+    String((buttons[1].children || [])[0]) === 'ora',
+    String((buttons[1].children || [])[0]),
+  )
+  const lines = texts(problemsTree)
+  check('problems: the count is in the title', lines.includes('problems.title'), lines.join('|'))
+  check('problems: the rows read out in the viewer language', lines.includes('problem.databaseMissing'), lines.join('|'))
+}
+
+
 /* The global write switch has moved twice: out of the diagnostics card, then
    off the status strip and into the list card's title row — the row that holds
    the sources it governs. It renders only when the panel hands it a handler. */

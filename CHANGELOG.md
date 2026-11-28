@@ -22,6 +22,18 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Added
+- **The page says what is wrong with a stored configuration before anything is
+  clicked.** `GET /health` now carries a `problems` summary — every source, every
+  problem, with a stable `code` the page localises and an English `message` as the
+  fallback — and each source publishes its own `problems[]`. The host checks what a
+  driver would refuse anyway: an unknown `kind`, no `file` for SQLite, no `host`, a
+  `port` outside 1–65535, Oracle without a `serviceName` or a `sid`, a missing
+  `database`, and a stored password that can no longer be decrypted. The list opens
+  with `⚠ N configuration problems`, one line per problem naming the source and the
+  field, and a click on that name opens the source for editing; the same sentence is
+  repeated on the row. A failed last probe stays a `warn` on its own row instead of
+  being counted twice. (`problemsOf`/`collectProblems` in `src/host.js`,
+  `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
 - **Share a graph between machines.** A new **Share** tab exports one data source's
   relation graph and every scene as a single JSON bundle (no passwords, connection
   details or result rows), previews an import before writing anything, applies it
@@ -514,6 +526,27 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **A cluster DSN is no longer resolved as one hostname.** `opengauss://user@h1,h2,h3:30100/aaa`
+  used to reach `net.connect` as the single name `h1,h2,h3`, so the probe failed with
+  `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3` even though every node was fine. Each
+  node from `hostsOf` is now probed on its own (`tcpProbeNodes`), a cluster is
+  reachable while one node answers, and the message reads `1/3 nodes reachable (…)`
+  with the per-node failures kept in `detail.nodes`. A port written once at the end of
+  the node list (`h1,h2,h3:30100`) is applied to every node, so a cluster listening on
+  30100 is no longer probed on 5432.
+- **A TDSQL JDBC URL imports.** `jdbc:tdsql-mysql:direct://ip1:15263,…,ip3:15263/db?…`
+  was rejected with "not recognized" because the client only knew forms where `://`
+  follows `jdbc:` immediately. A vendor sub-protocol is now accepted: the family word
+  decides the engine (`tdsql`/`mysql`/`mariadb` → MySQL, `opengauss`/`gauss`,
+  `postgres`/`psql`, `oracle`, `sqlite`), the flavour word (`direct`) is ignored, and
+  the node list plus the query options are kept — `characterEncoding` becomes the
+  charset and `useSSL=false` becomes the `disable` TLS mode. An unknown family
+  (`jdbc:sqlserver:…`) is still refused as unsupported.
+- **MySQL and TDSQL clusters connect.** `_connect_mysql` accepted a single `host`, so
+  only the first node of a `hosts[]` list was ever used. It now walks `_host_list`
+  and connects to the first node that answers, and a total failure names every node it
+  tried. The panel's target reads `h1,h2,h3:15263/db`, and the edit form keeps the node
+  list instead of collapsing it to the first host.
 - **An audit-log review tightened the guarantees.** `load_settings()` no longer
   carries an unreachable second `return`. Regression tests now assert that a
   recorded line still omits binding values, a password argument and result rows

@@ -1984,6 +1984,58 @@
         border-left-color: var(--dsw-alias-state-error-primary);
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2));
       }
+      /* Stored-configuration errors, shown as the page opens. Tinted like a
+         notice but with its own list, because one broken source is one line. */
+      .dbmcp-problems {
+        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, var(--dsw-alias-border-l1));
+        border-left: 3px solid var(--dsw-alias-state-error-primary);
+        border-radius: 10px;
+        padding: 10px 12px;
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-layer-2));
+      }
+      .dbmcp-problems-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .dbmcp-problems-title {
+        font-weight: 600;
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .dbmcp-problems-list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dbmcp-problem {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .dbmcp-problem-where {
+        flex: 0 0 auto;
+        appearance: none;
+        border: 0;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: var(--dsw-alias-state-error-primary);
+        cursor: pointer;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .dbmcp-problem-text {
+        color: var(--dsw-alias-label-secondary);
+        min-width: 0;
+      }
       .dbmcp-form {
         display: grid;
         grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));

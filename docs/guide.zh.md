@@ -86,6 +86,8 @@ foreach ($p in $profiles) {
 
 列表顶部是一条状态条，第一行是 MCP 服务是否就绪、数据源总数、探测正常的有几个、异常的有几个（并列出名字），右侧是搜索框；第二行是筛选 chip——**全部**、每个分组一个、**未分组**、**仅看异常**。搜索匹配名称、标识符、主机、类型和最近一次探测的消息；chip 与搜索框会同时收窄列表；探测失败的数据源无论怎么筛，都保持红色行与可展开的 **错误详情**。
 
+当已保存的配置本身就不能用——没填库名、类型未知、端口不是合法端口、Oracle 没填服务名或 SID、口令已经无法解密——列表上方会在 **进入页面时** 就给出提示，而不用等谁去点 **测试**：`⚠ 2 处配置有问题`，每条都写明是哪个源、哪个字段。点名字直接打开该数据源编辑，同样的句子也会重复显示在它那一行上。最近一次探测失败算提醒不算配置错误：它留在自己那一行上，不会在提示条里重复一遍。
+
 全局写开关在数据源列表卡的标题行里，紧跟分组输入框与 **新建** 按钮：开关是关于它下面这些数据源的决定，所以和它们待在同一行，而不是放进运行时诊断页。
 
 每条数据源的连接目标下面，停着一个 **标识符** 药丸：它就是智能体调用 MCP 工具时要传的 `datasource` 值，所以单独做成一个可点的 chip，而不是缩在目标行末尾。点一下复制纯标识符，直接粘进对话（「查一下 `chinook` 这个源」）；太长被省略时，悬停可看到完整值。
@@ -113,15 +115,23 @@ jdbc:oracle:thin:@ora:1521:ORCL              # SID
 (DESCRIPTION=(ADDRESS=(HOST=tns-host)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=svc1)))
 jdbc:oracle:thin:@(DESCRIPTION_LIST=(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=rac-1)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1))))
 jdbc:opengauss://h1:30100,h2:30100,h3:30100/demo?targetServerType=master
+opengauss://dts_user@h1,h2,h3:30100/aaa
+jdbc:tdsql-mysql:direct://10.0.0.1:15263,10.0.0.2:15263,10.0.0.3:15263/shop?useSSL=false&characterEncoding=UTF-8
 jdbc:sqlite:C:\data\app.db
 sqlite:///C:/data/chinook.db
 C:\data\app.db
 /var/lib/app.sqlite3
 ```
 
+节点列表末尾只写一次端口，表示整个集群都用这个端口：`h1,h2,h3:30100` 意味着三个节点都监听 30100，探测和驱动都会对每个节点用这个端口，而不是回落到 5432。反过来，只有某个节点用特殊端口时，就把端口写在那一个节点上。
+
+JDBC URL 在 `jdbc:` 与 scheme 之间可以带厂商子协议，TDSQL 就写成 `jdbc:tdsql-mysql:direct://`。判断引擎看的是其中的家族词（`mysql`、`postgres`、`gauss`、`oracle`、`sqlite`），风味词（`direct`、`tdsql-mysql`）被忽略，因此 `tdsql-mysql`、`tdsql`、`mariadb` 都会落到 MySQL，节点列表和查询参数都会保留。`useSSL=false` 会变成 `disable` 的 TLS 模式，`characterEncoding` 会变成字符集。
+
 连接串里带的密码只发送一次，之后仅保存，永远不会回显。密码里出现 `#`、`?`、`/` 这些 URL 分隔符也没问题：`#` 可以直接写，也可以写成 `%23`，两种都会按原样保存。`id` 创建后不可修改——要改的是 *显示名称*（双击行上的名字）。
 
 openGauss 与 GaussDB 是独立的类型：它们的 SHA256 认证不在 libpq 的协商范围内，所以服务端用纯 Python 的 `py_opengauss` 驱动连接（随其它 Python 依赖一起安装），只在仍用 md5 的集群上回落到 psycopg。粘贴集群 URL 时每个节点都会按顺序保留——面板上显示为 `h1 +2:30100`。结构页里不会列出回收站里的 `BIN$…` 残留表。
+
+MySQL、MariaDB 与 TDSQL 集群同样支持：连接会依次尝试每个节点，第一个应答的节点提供服务，全部失败时错误信息会列出试过的每个节点。只有部分节点可达时，**测试** 会显示 `1/2 nodes reachable`——集群还剩一个可用节点就算可用。
 
 ## 从 DBeaver 导入
 

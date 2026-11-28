@@ -244,6 +244,52 @@ check(
   JSON.stringify(clusterHash),
 )
 
+// A port written once, on the last node, is the port of the whole cluster: a
+// cluster listening on 30100 must not be probed on 5432 for its first nodes.
+const clusterPort = parseConnectionText('opengauss://dts_xxxUser@aaa-0.gauss.domain.name,aaa-1.gauss.domain.name,aaa-2.gauss.domain.name:30100/aaa')
+check(
+  'opengauss cluster takes the port given once for every node',
+  clusterPort.ok === true &&
+    clusterPort.kind === 'gauss' &&
+    clusterPort.config.port === '30100' &&
+    clusterPort.config.hosts.map((node) => node.port).join(',') === '30100,30100,30100',
+  JSON.stringify(clusterPort.config && clusterPort.config.hosts),
+)
+check(
+  'opengauss cluster keeps its user and database',
+  clusterPort.ok === true && clusterPort.config.user === 'dts_xxxUser' && clusterPort.config.database === 'aaa',
+  JSON.stringify(clusterPort),
+)
+
+// TDSQL writes its JDBC sub-protocol as `tdsql-mysql:direct`, which is neither a
+// scheme nor a driver the panel knows — but the family word says it is MySQL.
+const tdsql = parseConnectionText(
+  'jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263,ip3:15263/psudtb01?passwordCharacterEncoding=latin1&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&useUnicode=true&useSSL=false&connectTimeout=10000&socketTimeout=600000&tdsqlSendClientInfoEnable=true&logger=Slf4JLogger&allowMultiQueries=true',
+)
+check(
+  'a tdsql jdbc url maps to mysql with every node',
+  tdsql.ok === true &&
+    tdsql.kind === 'mysql' &&
+    tdsql.config.hosts?.length === 3 &&
+    tdsql.config.port === '15263' &&
+    tdsql.config.database === 'psudtb01',
+  JSON.stringify(tdsql),
+)
+check(
+  'a tdsql jdbc url keeps its charset and TLS intent',
+  tdsql.ok === true && tdsql.config.charset === 'UTF-8' && tdsql.config.sslMode === 'disable',
+  JSON.stringify(tdsql.config),
+)
+check(
+  'a tdsql url round-trips through canonicalUrl',
+  tdsql.ok === true &&
+    (() => {
+      const again = parseConnectionText(canonicalUrl({ kind: 'mysql', config: tdsql.config }))
+      return again.ok && again.config.hosts?.length === 3 && again.config.port === '15263'
+    })(),
+  canonicalUrl({ kind: 'mysql', config: tdsql.ok ? tdsql.config : {} }),
+)
+
 const total = passed + failures.length
 if (failures.length > 0) {
   console.log(`parse.test: ${passed}/${total} passed`)

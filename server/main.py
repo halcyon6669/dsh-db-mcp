@@ -187,9 +187,10 @@ def _source(profile: dict) -> dict:
         target = config.get("file") or ""
     elif kind == "oracle":
         target = f"{config.get('host')}:{config.get('port') or 1521}/{config.get('serviceName') or config.get('sid') or ''}"
-    elif kind == "gauss" and isinstance(config.get("hosts"), list) and len(config["hosts"]) > 1:
+    elif kind in ("gauss", "mysql", "postgres") and isinstance(config.get("hosts"), list) and len(config["hosts"]) > 1:
+        default_port = config.get("port") or (5432 if kind in ("gauss", "postgres") else 3306)
         nodes = ",".join(str(node.get("host")) for node in config["hosts"] if isinstance(node, dict))
-        target = f"{nodes}:{config.get('port') or 5432}/{config.get('database') or ''}"
+        target = f"{nodes}:{default_port}/{config.get('database') or ''}"
     else:
         target = f"{config.get('host')}:{config.get('port') or ''}/{config.get('database') or ''}"
     return {

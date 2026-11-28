@@ -123,6 +123,14 @@ identifier, host, kind and the last probe message; chips and the box narrow the 
 together, and a failed source keeps its red row and an expandable **Error details**
 block either way.
 
+When a stored configuration cannot work as written — no database name, an unknown
+type, a port that is not a port, Oracle without a service name or a SID, a password
+that can no longer be decrypted — a banner above the list says so on the first paint,
+before anyone presses **Test**: `⚠ 2 configuration problems`, each line naming the
+source and the field. Clicking a name opens that source for editing, and the same
+sentence is repeated on its row. A failed last probe is a warning, not an error: it
+stays on its own row and is not repeated in the banner.
+
 The global write switch sits in the list card's title row, immediately after the group
 box and its **Add** button: the switch is a decision about the sources listed under it,
 so it stays on the same row as them rather than in the diagnostics page.
@@ -170,11 +178,26 @@ jdbc:oracle:thin:@ora:1521:ORCL              # SID
 (DESCRIPTION=(ADDRESS=(HOST=tns-host)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=svc1)))
 jdbc:oracle:thin:@(DESCRIPTION_LIST=(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=rac-1)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1))))
 jdbc:opengauss://h1:30100,h2:30100,h3:30100/demo?targetServerType=master
+opengauss://dts_user@h1,h2,h3:30100/aaa
+jdbc:tdsql-mysql:direct://10.0.0.1:15263,10.0.0.2:15263,10.0.0.3:15263/shop?useSSL=false&characterEncoding=UTF-8
 jdbc:sqlite:C:\data\app.db
 sqlite:///C:/data/chinook.db
 C:\data\app.db
 /var/lib/app.sqlite3
 ```
+
+A port written once at the end of a node list belongs to the whole cluster:
+`h1,h2,h3:30100` means all three listen on 30100, so the probe and the driver
+both use that port for every node instead of falling back to 5432. A single
+well-known port is not special-cased the other way — write it on a node when
+only that node uses it.
+
+A JDBC URL may carry a vendor sub-protocol between `jdbc:` and the scheme, as
+TDSQL does with `jdbc:tdsql-mysql:direct://`. The family word decides the engine
+(`mysql`, `postgres`, `gauss`, `oracle`, `sqlite`), the flavour word is ignored,
+so `tdsql-mysql`, `tdsql` or `mariadb` all land on MySQL and keep their node list
+and query options. `useSSL=false` becomes the `disable` TLS mode, and
+`characterEncoding` becomes the charset.
 
 A password found inside the URL is sent once and then only stored; it is never
 echoed back. URL separators inside a password are fine too: `#`, `?` and `/`
@@ -187,6 +210,12 @@ what libpq negotiates, so the server talks to them with the pure-Python
 back to psycopg only for clusters that still use md5. Paste the cluster URL and
 every node is kept, in order — the panel shows `h1 +2:30100`. The structure page
 leaves out the `BIN$…` tables a cluster keeps in its recycle bin.
+
+MySQL, MariaDB and TDSQL clusters are supported the same way: the connection is
+tried on each node in turn, the first node that answers serves the session, and a
+failure names every node it tried. The Test button reports `1/2 nodes reachable`
+when only part of the list answers, because a cluster with one live node is still
+usable.
 
 ## Importing from DBeaver
 

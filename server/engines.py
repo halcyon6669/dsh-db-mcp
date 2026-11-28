@@ -906,20 +906,33 @@ def _connect_mysql(profile: dict, config: dict, password: str | None):
         import pymysql
     except ImportError as error:  # pragma: no cover - environment problem
         raise DbError("infra_error", f"PyMySQL is not installed: {error}", "run the plugin's Python setup again")
-    try:
-        connection = pymysql.connect(
-            host=config.get("host") or "localhost",
-            port=int(config.get("port") or 3306),
-            database=config.get("database") or None,
-            user=config.get("user") or None,
-            password=password or "",
-            connect_timeout=10,
-            charset=config.get("charset") or "utf8mb4",
-            autocommit=False,
-            **_mysql_tls(config),
-        )
-    except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"MySQL connection failed: {error}")
+
+    # A TDSQL/openGauss-style DSN lists several nodes; a client connects to the
+    # first one that answers. Falling back node by node gives the same behaviour,
+    # and the error names every node that was tried.
+    nodes = _host_list(config)
+    if not nodes:
+        nodes = [("localhost", 3306)]
+    attempts: list[str] = []
+    connection = None
+    for host, port in nodes:
+        try:
+            connection = pymysql.connect(
+                host=host,
+                port=int(port),
+                database=config.get("database") or None,
+                user=config.get("user") or None,
+                password=password or "",
+                connect_timeout=10,
+                charset=config.get("charset") or "utf8mb4",
+                autocommit=False,
+                **_mysql_tls(config),
+            )
+            break
+        except Exception as error:  # noqa: BLE001 - driver specific exception types
+            attempts.append(f"{host}:{port} {error}")
+    if connection is None:
+        raise DbError("db_error", f"MySQL connection failed: {'; '.join(attempts)}")
     if STATEMENT_TIMEOUT_MS > 0:
         # `max_execution_time` is the only server-side limit MySQL offers, and it
         # applies to SELECT statements alone — an UPDATE that runs for an hour is

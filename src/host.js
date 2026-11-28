@@ -269,6 +269,74 @@ function configToPublic(kind, config) {
   };
 }
 
+/**
+ * Configuration problems found without touching the network.
+ *
+ * A broken source used to stay invisible until somebody pressed Test or ran a
+ * query. Everything that makes a connection impossible before a driver is even
+ * asked is checked here, on the page's first load. `code` is what the page
+ * localizes; `message` is the English fallback for a code it does not know.
+ */
+function problemsOf(profile, secret) {
+  const found = [];
+  const add = (level, code, message, field) =>
+    found.push({ level, code, message, field: field || null });
+  if (!profile || typeof profile !== "object") return found;
+  const kind = trimmed(profile.kind);
+  const config = cleanRecord(profile.config);
+  if (!KINDS.includes(kind)) {
+    add(
+      "error",
+      "kind.unknown",
+      `Unknown data source type "${kind || "(empty)"}".`,
+      "kind",
+    );
+    return found;
+  }
+  if (kind === "sqlite") {
+    if (!trimmed(config.file))
+      add("error", "file.missing", "No SQLite file is set.", "file");
+  } else {
+    if (!hostsOf(config).length)
+      add("error", "host.missing", "No host is set.", "host");
+    const port = Number(config.port);
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      add(
+        "error",
+        "port.invalid",
+        `Port "${config.port ?? ""}" is not a number between 1 and 65535.`,
+        "port",
+      );
+    if (kind === "oracle") {
+      if (!trimmed(config.serviceName) && !trimmed(config.sid))
+        add(
+          "error",
+          "oracle.target",
+          "Oracle needs a service name or a SID.",
+          "serviceName",
+        );
+    } else if (!trimmed(config.database)) {
+      add("error", "database.missing", "No database is set.", "database");
+    }
+  }
+  if (secret && secret.broken === true)
+    add(
+      "error",
+      "secret.broken",
+      "The stored password can no longer be decrypted — type it again in Edit.",
+      "secret",
+    );
+  const probe = profile.lastProbe;
+  if (probe && probe.ok === false)
+    add(
+      "warn",
+      "probe.failed",
+      probe.message || "The last connection test failed.",
+      null,
+    );
+  return found;
+}
+
 function publicProfile(profile, secrets) {
   if (!profile || typeof profile !== "object") return null;
   const config = cleanRecord(profile.config);
@@ -294,6 +362,7 @@ function publicProfile(profile, secrets) {
     // A secret that no longer opens (the key was replaced or deleted) must be
     // visible on the row: otherwise the next probe reports a login failure.
     secretBroken: Boolean(secret && secret.broken === true),
+    problems: problemsOf(profile, secret),
     lastProbe: profile.lastProbe ?? null,
     createdAt: profile.createdAt ?? null,
     updatedAt: profile.updatedAt ?? null,
@@ -450,6 +519,65 @@ function tcpProbe(host, port, timeoutMs) {
   });
 }
 
+/**
+ * Probe every node of a source.
+ *
+ * A cluster DSN lists its nodes separated by commas, and handing that list to
+ * `netConnect` asked DNS to resolve "h1,h2,h3" as a single name — that is the
+ * `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3` the panel used to report for a
+ * perfectly good openGauss cluster. Each node is resolved on its own here, and
+ * the source counts as reachable as soon as one node answers, which is how a
+ * client with a node list connects.
+ */
+async function tcpProbeNodes(entries, fallbackPort, timeoutMs) {
+  const nodes = (entries || []).filter((entry) => entry && entry.host);
+  if (!nodes.length) {
+    return {
+      ok: false,
+      message: "no host configured",
+      latencyMs: 0,
+      reachable: 0,
+      total: 0,
+      detail: { nodes: [] },
+    };
+  }
+  const started = Date.now();
+  const results = await Promise.all(
+    nodes.map(async (entry) => {
+      const port = Number(entry.port) || Number(fallbackPort) || 0;
+      const reach = await tcpProbe(entry.host, port, timeoutMs);
+      return {
+        host: entry.host,
+        port,
+        ok: reach.ok === true,
+        message: reach.message,
+        latencyMs: reach.latencyMs,
+      };
+    }),
+  );
+  const reachable = results.filter((node) => node.ok);
+  let message;
+  if (results.length === 1) {
+    message = results[0].message;
+  } else if (reachable.length) {
+    message = `${reachable.length}/${results.length} nodes reachable (${reachable
+      .map((node) => `${node.host}:${node.port}`)
+      .join(", ")})`;
+  } else {
+    message = results
+      .map((node) => `${node.host}:${node.port} ${node.message}`)
+      .join("; ");
+  }
+  return {
+    ok: reachable.length > 0,
+    message,
+    latencyMs: Math.max(0, Date.now() - started),
+    reachable: reachable.length,
+    total: results.length,
+    detail: { nodes: results },
+  };
+}
+
 async function sqliteProbe(file, timeoutMs) {
   const started = Date.now();
   try {
@@ -574,11 +702,14 @@ async function testProfile(profile, secret, options) {
     }
   }
 
-  const host = trimmed(config.host);
   const port = Number(config.port) || DEFAULT_PORTS[profile.kind];
-  const reach = await tcpProbe(host, port, timeoutMs);
+  const reach = await tcpProbeNodes(hostsOf(config), port, timeoutMs);
   const note = reach.ok
-    ? `${profile.kind} port reachable, but the authenticated login did not run (the Python MCP server is not up)`
+    ? `${profile.kind} ${
+        reach.total > 1
+          ? `${reach.reachable}/${reach.total} nodes`
+          : `${trimmed(config.host)}:${port}`
+      } reachable, but the authenticated login did not run (the Python MCP server is not up)`
     : reach.message;
   return {
     ok: reach.ok,
@@ -589,8 +720,9 @@ async function testProfile(profile, secret, options) {
     detail: {
       kind: profile.kind,
       stage: "tcp",
-      host,
+      host: trimmed(config.host),
       port,
+      nodes: reach.detail ? reach.detail.nodes : [],
       user: trimmed(config.user) || null,
     },
   };
@@ -2535,6 +2667,35 @@ export function createHost(options = {}) {
     };
   }
 
+  /**
+   * Every configuration problem in the registry, flattened for the page's
+   * banner: the panel can show the count and the first rows without walking
+   * the source list itself.
+   */
+  function collectProblems(datasources) {
+    const rows = [];
+    for (const source of datasources || []) {
+      for (const problem of source.problems || []) {
+        rows.push({
+          id: source.id,
+          name: source.name || source.id,
+          level: problem.level,
+          code: problem.code,
+          message: problem.message,
+          field: problem.field ?? null,
+        });
+      }
+    }
+    const errors = rows.filter((row) => row.level === "error").length;
+    return {
+      total: rows.length,
+      errors,
+      warnings: rows.length - errors,
+      sources: new Set(rows.map((row) => row.id)).size,
+      rows,
+    };
+  }
+
   async function health() {
     const listing = await listDatasources();
     const registry = await readRegistry();
@@ -2562,6 +2723,7 @@ export function createHost(options = {}) {
         dbeaverRoots: dbeaverRootsOf || dbeaverRoots(),
       },
       datasources: listing.datasources,
+      problems: collectProblems(listing.datasources),
       groups: registry.groups || [],
       settings: await readSettings(),
       catalog: await readCatalogHealth(),
@@ -3867,6 +4029,9 @@ export function createHost(options = {}) {
       groupsAfterDelete,
       probePassword,
       testProfile,
+      problemsOf,
+      collectProblems,
+      tcpProbeNodes,
     },
     dispose: async () => {
       if (typeof stopWatchingSessions === "function") stopWatchingSessions();

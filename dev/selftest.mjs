@@ -452,6 +452,142 @@ try {
   const pgProbe = await call('POST', '/datasources/test', { id: 'pg1' })
   check('closed port reports a failure', pgProbe.body.probe?.ok === false, pgProbe.body.probe?.message)
 
+  // The page has to say what is wrong with a stored source before anyone presses
+  // Test, so the host checks the configuration itself and /health carries the
+  // result. These are the rules, one per way a row can be unusable.
+  const problemsOf = host.__test.problemsOf
+  const codesOf = (profile, secret) => problemsOf(profile, secret).map((problem) => problem.code).join(',')
+  check(
+    'problems: a source with no database is reported',
+    codesOf({ kind: 'postgres', config: { host: 'db', port: 5432 } }) === 'database.missing',
+    codesOf({ kind: 'postgres', config: { host: 'db', port: 5432 } }),
+  )
+  check(
+    'problems: a port that is not a port is reported',
+    codesOf({ kind: 'mysql', config: { host: 'db', port: 70000, database: 'demo' } }) === 'port.invalid',
+    codesOf({ kind: 'mysql', config: { host: 'db', port: 70000, database: 'demo' } }),
+  )
+  check(
+    'problems: oracle without a service or a SID is reported',
+    codesOf({ kind: 'oracle', config: { host: 'ora', port: 1521 } }) === 'oracle.target',
+    codesOf({ kind: 'oracle', config: { host: 'ora', port: 1521 } }),
+  )
+  check(
+    'problems: sqlite without a file is reported',
+    codesOf({ kind: 'sqlite', config: {} }) === 'file.missing',
+    codesOf({ kind: 'sqlite', config: {} }),
+  )
+  check(
+    'problems: an unknown kind stops at the kind',
+    codesOf({ kind: 'mongo', config: { host: 'db' } }) === 'kind.unknown',
+    codesOf({ kind: 'mongo', config: { host: 'db' } }),
+  )
+  check(
+    'problems: a broken secret is reported',
+    codesOf({ kind: 'postgres', config: { host: 'db', port: 5432, database: 'app' } }, { broken: true }) === 'secret.broken',
+    codesOf({ kind: 'postgres', config: { host: 'db', port: 5432, database: 'app' } }, { broken: true }),
+  )
+  const failedProbe = problemsOf({
+    kind: 'postgres',
+    config: { host: 'db', port: 5432, database: 'app' },
+    lastProbe: { ok: false, message: 'connection refused' },
+  })
+  check(
+    'problems: a failed probe is a warning, not an error',
+    failedProbe.length === 1 && failedProbe[0].code === 'probe.failed' && failedProbe[0].level === 'warn',
+    JSON.stringify(failedProbe),
+  )
+  check(
+    'problems: a healthy source has none',
+    problemsOf({ kind: 'postgres', config: { host: 'db', port: 5432, database: 'app' }, lastProbe: { ok: true } }).length === 0,
+  )
+
+  const collected = host.__test.collectProblems
+    ? host.__test.collectProblems([
+        { id: 'a', name: 'A', problems: [{ level: 'error', code: 'database.missing', message: 'x', field: 'database' }] },
+        { id: 'b', name: '', problems: [{ level: 'warn', code: 'probe.failed', message: 'y', field: null }] },
+        { id: 'c', name: 'C', problems: [] },
+      ])
+    : null
+  check(
+    'problems: the health summary counts rows, not sources',
+    collected &&
+      collected.total === 2 &&
+      collected.errors === 1 &&
+      collected.warnings === 1 &&
+      collected.sources === 2 &&
+      collected.rows[1].name === 'b',
+    JSON.stringify(collected),
+  )
+
+  // A comma list must never reach DNS as one name: that is what reported
+  // `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3`. Each node is probed on its own,
+  // and a cluster with one live node is reachable.
+  const openPort = server.address().port
+  const cluster = await host.__test.tcpProbeNodes(
+    [
+      { host: '127.0.0.1', port: openPort },
+      { host: '127.0.0.1', port: 1 },
+    ],
+    openPort,
+    1500,
+  )
+  check(
+    'probe: every node is probed on its own',
+    cluster.ok === true && cluster.reachable === 1 && cluster.total === 2,
+    JSON.stringify({ ok: cluster.ok, reachable: cluster.reachable, total: cluster.total, message: cluster.message }),
+  )
+  check(
+    'probe: the node failures are reported per node',
+    /1\/2 nodes reachable/.test(String(cluster.message)) && cluster.detail.nodes.some((node) => node.ok === false),
+    cluster.message,
+  )
+  const deadCluster = await host.__test.tcpProbeNodes(
+    [
+      { host: '127.0.0.1', port: 1 },
+      { host: '127.0.0.1', port: 2 },
+    ],
+    1,
+    1500,
+  )
+  check(
+    'probe: a dead cluster fails with both node errors',
+    deadCluster.ok === false && deadCluster.reachable === 0 && /;/.test(String(deadCluster.message)),
+    deadCluster.message,
+  )
+
+  // A row written by an older build (or by hand) can lack a field the driver
+  // needs; the page must show that instead of waiting for a failed probe. The
+  // registry is patched here to keep the save path strict, then put back — the
+  // bulk checks later in this run operate on the same rows.
+  const rawRegistry = JSON.parse(await readFile(join(dir, 'datasources.json'), 'utf8'))
+  const pgRow = rawRegistry.datasources.find((entry) => entry.id === 'pg1')
+  if (pgRow) {
+    const keptDatabase = pgRow.config.database
+    delete pgRow.config.database
+    await writeFile(join(dir, 'datasources.json'), JSON.stringify(rawRegistry))
+    const patched = await call('GET', '/health')
+    const reported = patched.body.problems?.rows?.find((row) => row.id === 'pg1' && row.code === 'database.missing')
+    check(
+      'health carries the configuration problems of a stored source',
+      Boolean(reported) && reported.level === 'error' && reported.field === 'database',
+      JSON.stringify(patched.body.problems?.rows || []),
+    )
+    check(
+      'health marks the source itself with the same problem',
+      (patched.body.datasources.find((entry) => entry.id === 'pg1')?.problems || []).some((problem) => problem.code === 'database.missing'),
+      JSON.stringify(patched.body.datasources.find((entry) => entry.id === 'pg1')?.problems),
+    )
+    pgRow.config.database = keptDatabase
+    await writeFile(join(dir, 'datasources.json'), JSON.stringify(rawRegistry))
+    const restored = await call('GET', '/health')
+    check(
+      'a repaired configuration reports nothing on the next load',
+      !(restored.body.problems?.rows || []).some((row) => row.id === 'pg1' && row.level === 'error'),
+      JSON.stringify(restored.body.problems?.rows || []),
+    )
+  }
+
   const method = await call('DELETE', '/datasources')
   check('non-POST write method rejected', method.status === 405)
 

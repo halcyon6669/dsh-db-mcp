@@ -539,6 +539,14 @@
           port: match[2] ? Number(match[2]) : null,
         }))
       if (!nodes.length) return { ok: false, code: 'url' }
+      /* `h1,h2,h3:30100` is how these DSNs are usually written: the port is
+         given once, on the last node, and means the whole cluster. Leaving the
+         other nodes on the default port would probe 5432 on a cluster that
+         listens on 30100, so a single declared port is applied to every node. */
+      const declaredPorts = [...new Set(nodes.filter((node) => node.port).map((node) => node.port))]
+      if (declaredPorts.length === 1) {
+        for (const node of nodes) if (!node.port) node.port = declaredPorts[0]
+      }
 
       const config = baseConfig(kind)
       config.host = nodes[0].host
@@ -557,6 +565,12 @@
         config.database = database || query.database || query.dbname || ''
       }
       if (query.sslmode) config.sslMode = query.sslmode
+      // MySQL-family URLs spell TLS `useSSL=true|false` instead of `sslmode`.
+      if (!config.sslMode && query.usessl) {
+        const wanted = String(query.usessl).toLowerCase()
+        if (wanted === 'false' || wanted === '0' || wanted === 'no') config.sslMode = 'disable'
+        else if (wanted === 'true' || wanted === '1' || wanted === 'yes') config.sslMode = 'preferred'
+      }
       if (query.charset || query.characterencoding) config.charset = query.charset || query.characterencoding
       if (query.schema || query.currentschema || query.searchpath) {
         config.schema = query.schema || query.currentschema || query.searchpath
@@ -619,6 +633,23 @@
     }
 
     /**
+     * Which engine a JDBC URL family addresses. Vendor drivers prefix the name
+     * (`tdsql-mysql`), and the prefix decides the engine, not the exact word:
+     * anything mentioning mysql or mariadb is MySQL, anything mentioning
+     * postgres or openGauss/gauss is that engine.
+     */
+    function jdbcKind(family) {
+      const name = String(family || '').toLowerCase()
+      if (!name) return null
+      if (name.includes('mysql') || name.includes('mariadb') || name.includes('tdsql')) return 'mysql'
+      if (name.includes('opengauss') || name.includes('gauss')) return 'gauss'
+      if (name.includes('postgres') || name.includes('psql')) return 'postgres'
+      if (name.includes('oracle')) return 'oracle'
+      if (name.includes('sqlite')) return 'sqlite'
+      return null
+    }
+
+    /**
      * Accepts a DSN, a JDBC URL, an Oracle TNS descriptor, or a SQLite file path.
      * Returns { ok, kind, config, password, name } so the form can fill itself.
      */
@@ -641,6 +672,14 @@
         if (restLower.startsWith('gaussdb://')) return fromUrl('gauss', rest.slice('gaussdb:'.length))
         if (restLower.startsWith('mysql://')) return fromUrl('mysql', rest.slice('mysql:'.length))
         if (restLower.startsWith('mariadb://')) return fromUrl('mysql', rest.slice('mariadb:'.length))
+        /* TDSQL and a few other vendor drivers put a flavour word between the
+           database and the `//` (`jdbc:tdsql-mysql:direct://h1:1,h2:2/db`). The
+           family, not that word, says which engine the URL addresses. */
+        const routed = /^([a-z][a-z0-9-]*)(?::[a-z][a-z0-9-]*)?:\/\/(.*)$/i.exec(rest)
+        if (routed) {
+          const family = jdbcKind(routed[1])
+          if (family) return fromUrl(family, '//' + routed[2])
+        }
         return { ok: false, code: 'jdbc' }
       }
 
@@ -655,6 +694,13 @@
         if (name === 'mysql' || name === 'mariadb') return fromUrl('mysql', body)
         return { ok: false, code: 'scheme' }
       }
+
+      /* The same vendor form without the `jdbc:` prefix
+         (`tdsql-mysql:direct://h1:1,h2:2/db`). A plain `host:port:sid` does not
+         reach this: its first segment contains no `:` before a dot-free word. */
+      const routed = /^([a-z][a-z0-9-]*)(?::[a-z][a-z0-9-]*)?:(?:\/\/)(.*)$/i.exec(raw)
+      const routedKind = routed ? jdbcKind(routed[1]) : null
+      if (routedKind) return fromUrl(routedKind, '//' + routed[2])
 
       if (/^@?\s*\(/.test(raw)) return parseTns(raw)
       if (raw.startsWith('@') || /^[\w.-]+:\d{2,5}[:/]/.test(raw)) return parseOracleThin(raw)
@@ -777,6 +823,15 @@
         sid: config.sid || '',
         charset: config.charset || fallback.charset,
         sslMode: config.sslMode || '',
+      }
+      /* A cluster URL carries every node; dropping the list here made Edit show
+         the first host as the whole endpoint and saving it collapsed the
+         cluster into one node. */
+      if (Array.isArray(config.hosts) && config.hosts.length > 1) {
+        draft.config.hosts = config.hosts.map((node) => ({
+          host: node && node.host,
+          port: node && node.port != null ? Number(node.port) : null,
+        }))
       }
       return draft
     }
@@ -1958,6 +2013,87 @@ function groupTables(tables) {
       )
     }
 
+    /**
+     * One configuration problem in the viewer's language.
+     *
+     * The host sends a stable `code` plus an English `message`; the code is what
+     * the dictionary can translate, and the message is the fallback for a code
+     * this build has never heard of (an older page against a newer host).
+     */
+    function problemText(t, problem) {
+      const code = String((problem && problem.code) || '')
+      if (code === 'kind.unknown') return t('problem.kindUnknown')
+      if (code === 'file.missing') return t('problem.fileMissing')
+      if (code === 'host.missing') return t('problem.hostMissing')
+      if (code === 'port.invalid') return t('problem.portInvalid')
+      if (code === 'oracle.target') return t('problem.oracleTarget')
+      if (code === 'database.missing') return t('problem.databaseMissing')
+      if (code === 'secret.broken') return t('problem.secretBroken')
+      if (code === 'probe.failed') return t('problem.probeFailed')
+      return String((problem && problem.message) || '')
+    }
+
+    /** The configuration errors of one source, in code order, without the ones shown elsewhere. */
+    function sourceErrors(source) {
+      if (!source || !Array.isArray(source.problems)) return []
+      return source.problems.filter((problem) => problem && problem.level === 'error')
+    }
+
+    /**
+     * Everything wrong with the stored configuration, on the page as it opens.
+     *
+     * A source with no database name, an unknown type or a password that no
+     * longer opens used to be silent until somebody pressed Test — and the
+     * failing row was the only evidence. The banner says it before any click, and
+     * a name in it opens that source for editing.
+     */
+    function ProblemsCard(props) {
+      const { t, report, onSelect } = props
+      if (!report || !Array.isArray(report.rows)) return null
+      const errors = report.rows.filter((row) => row && row.level === 'error')
+      /* Warnings (a failed last probe) already sit on their own row; repeating
+         them here would double every red line. */
+      if (errors.length === 0) return null
+      return h(
+        'div',
+        { className: 'dbmcp-problems' },
+        h(
+          'div',
+          { className: 'dbmcp-problems-head' },
+          h('span', { className: 'dbmcp-fail-tri', 'aria-hidden': 'true' }, '⚠'),
+          h(
+            'span',
+            { className: 'dbmcp-problems-title' },
+            fmt(t('problems.title'), { n: String(errors.length) }),
+          ),
+          h('span', { className: 'dbmcp-hint' }, t('problems.hint')),
+        ),
+        h(
+          'ul',
+          { className: 'dbmcp-problems-list' },
+          errors.map((row, index) =>
+            h(
+              'li',
+              { key: `${row.id}-${index}`, className: 'dbmcp-problem' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-problem-where',
+                  title: t('problems.openHint'),
+                  onClick: () => {
+                    if (typeof onSelect === 'function') onSelect(row.id)
+                  },
+                },
+                row.name || row.id,
+              ),
+              h('span', { className: 'dbmcp-problem-text' }, problemText(t, row)),
+            ),
+          ),
+        ),
+      )
+    }
+
     /** Quiet strip above the list: bridge health, totals, filters and search. */
   function StatusStrip(props) {
     const { t, data, sources, failedSources, groupNames, filter, setFilter, query, setQuery } = props
@@ -2381,6 +2517,15 @@ function groupTables(tables) {
       // What the Python side recorded about catalog cache writes: a failed write
       // never fails the metadata read, so this is the only place it shows up.
       const catalogHealth = (data && data.catalog) || null
+      /* The host checks every stored source as /health is built, so the page can
+         say what is wrong before a single Test button is pressed. */
+      const problems = (data && data.problems) || null
+
+      /** Open the source a problem refers to, so the fix is one click away. */
+      const openSource = (id) => {
+        const source = sources.find((item) => item && item.id === id)
+        if (source) setView({ mode: 'edit', source })
+      }
 
       const finish = (message, isError) => {
         setNotice({ message, isError: Boolean(isError) })
@@ -3955,6 +4100,10 @@ function groupTables(tables) {
         const checked = selected.includes(source.id)
         const dragging = dragIds.includes(source.id)
         const badge = kindBadge(source.kind)
+        /* A source whose stored configuration cannot connect says so on its own
+           row, whatever the last probe found — a missing database name is not
+           something the user should have to rediscover by pressing Test. */
+        const rowErrors = sourceErrors(source)
         return h(
           'li',
           {
@@ -4118,11 +4267,17 @@ function groupTables(tables) {
               ),
               failed
                 ? null
-                : h(
-                    'div',
-                    { className: 'dbmcp-probe ' + (probeInfo ? (probeInfo.ok ? 'is-ok' : 'is-error') : '') },
-                    probeInfo ? '● ' + probeInfo.message : t('sources.neverProbed'),
-                  ),
+                : rowErrors.length > 0
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-probe is-error' },
+                      '⚠ ' + rowErrors.map((problem) => problemText(t, problem)).join(' · '),
+                    )
+                  : h(
+                      'div',
+                      { className: 'dbmcp-probe ' + (probeInfo ? (probeInfo.ok ? 'is-ok' : 'is-error') : '') },
+                      probeInfo ? '● ' + probeInfo.message : t('sources.neverProbed'),
+                    ),
             ),
             h(
               'div',
@@ -7807,6 +7962,7 @@ function groupTables(tables) {
           'div',
           { className: 'dbmcp-grid is-single' },
           tab === 'list' ? renderStatus() : null,
+          tab === 'list' ? h(ProblemsCard, { t, report: problems, onSelect: openSource }) : null,
           tab === 'list'
             ? h(
                 Card,
@@ -8120,6 +8276,10 @@ function groupTables(tables) {
         probeFailed,
         probeReport,
         reportTarget,
+        /* Configuration problems: the codes are host-side, the wording is here. */
+        problemText,
+        sourceErrors,
+        ProblemsCard,
         StatusStrip,
         WriteSwitch,
         sourceMatches,
