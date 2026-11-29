@@ -534,34 +534,68 @@ def _connect_health_file_lock():
             pass
 
 
+def _pid_alive_windows(pid: int, kernel32=None) -> bool:
+    """Ask Win32 whether this process is still running.
+
+    `OpenProcess` failing has two very different reasons, and only one of them is
+    evidence that the writer is gone:
+
+    * `ERROR_INVALID_PARAMETER` (87) — no process with that id. That is the answer
+      that retires a record left behind by a crash, so it must be recognised.
+    * `ERROR_ACCESS_DENIED` (5) — the process exists and we may not open it. It is
+      alive, and dropping its record would hide a stalled connect that is still
+      holding a socket.
+
+    Anything unrecognised is treated as alive for the same reason the TTL exists:
+    age is the backstop, and a wrong "dead" loses information that a wrong "alive"
+    only keeps a few minutes longer.
+    """
+    if kernel32 is None:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_INVALID_PARAMETER = 87
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return kernel32.GetLastError() != ERROR_INVALID_PARAMETER
+    try:
+        import ctypes
+
+        code = ctypes.c_ulong()
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return code.value == 259  # STILL_ACTIVE
+        return True
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _pid_alive_posix(pid: int, kill=None) -> bool:
+    """Signal 0 asks the kernel whether a process exists, without touching it.
+
+    `PermissionError` means it exists and belongs to somebody else — a live
+    process, not a dead one. Only `ProcessLookupError` is a real "no such process".
+    """
+    if kill is None:
+        kill = os.kill
+    try:
+        kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # PermissionError is an OSError, and so is anything the platform raises
+        # instead of a clean lookup failure: none of them prove the process ended.
+        return True
+    return True
+
+
 def _pid_alive(pid: int) -> bool:
     """Is this process still running? Unknown means 'assume yes', never 'drop it'."""
     if pid <= 0:
         return False
     if os.name == "nt":
-        import ctypes
-
-        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-        kernel32 = ctypes.windll.kernel32
-        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
-        if not handle:
-            return False
-        try:
-            code = ctypes.c_ulong()
-            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return code.value == 259  # STILL_ACTIVE
-            return True
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(int(pid), 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True  # exists, just not ours
-    except OSError:
-        return True
-    return True
+        return _pid_alive_windows(pid)
+    return _pid_alive_posix(pid)
 
 
 def _read_connect_health() -> dict:

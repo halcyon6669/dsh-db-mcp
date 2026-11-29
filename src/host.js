@@ -686,8 +686,12 @@ async function testProfile(profile, secret, options) {
   const remote = options && options.remote;
   if (typeof remote === "function") {
     // A real login through the Python driver: this is what the panel's Test
-    // button shows for PostgreSQL, MySQL and Oracle.
-    const attempt = await remote(profile, password).catch(() => null);
+    // button shows for PostgreSQL, MySQL and Oracle. `manual` rides along so the
+    // child knows a person asked: the retry window that exists for repeated
+    // automatic attempts must not decide the answer to an explicit press.
+    const attempt = await remote(profile, password, options.manual === true).catch(
+      () => null,
+    );
     if (attempt && typeof attempt.ok === "boolean") {
       const error = attempt.error || null;
       const message =
@@ -3147,6 +3151,8 @@ export function createHost(options = {}) {
         const result = await testProfile(stored, opened.secrets[id] || null, {
           probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
           remote: remoteProbe,
+          // The batch Test button is a press as well: same rule, same flag.
+          manual: true,
         });
         const probe = {
           ok: result.ok,
@@ -3487,7 +3493,7 @@ export function createHost(options = {}) {
     }
   }
 
-  async function remoteProbe(profile, password) {
+  async function remoteProbe(profile, password, manual = false) {
     const args = profile.id
       ? { datasource: profile.id }
       : {
@@ -3496,6 +3502,10 @@ export function createHost(options = {}) {
           read_only: Boolean(profile.readOnly),
         };
     if (password) args.password = password;
+    // A person pressed Test. The MCP server treats this as "try now instead of
+    // answering from the retry window", which is why the flag has to travel with
+    // the call rather than be decided here.
+    if (manual) args.manual = true;
     const result = await bridge.call("test_connection", args, { audit: false });
     return result.value;
   }
@@ -3504,6 +3514,10 @@ export function createHost(options = {}) {
     const probeOptions = {
       probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
       remote: remoteProbe,
+      // Every route into this function is a person: the single-source Test button,
+      // the batch action and the inline "test before saving" form all come from a
+      // press in the panel. Nothing automatic calls it.
+      manual: true,
     };
     const id = trimmed(payload.id);
     const registry = await readRegistry();

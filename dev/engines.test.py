@@ -2060,6 +2060,80 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
             engines._connect_mysql = saved_connect
             engines.forget_connect_cooldown()
 
+    def test_an_automatic_connect_is_refused_by_the_window_before_any_driver(self):
+        # The window exists for the automatic path: a scene walk or a burst of tool
+        # calls must not each wait out the deadline for an answer already known.
+        prof = profile("mysql")
+        prof["id"] = "auto-a"
+        engines._start_cooldown("auto-a", "the connection did not answer within 1s", "hint")
+        saved = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            with self.assertRaises(engines.DbError) as caught:
+                engines.connect(prof, None, timeout_ms=1000)
+            self.assertIn("秒后可重试", caught.exception.message)
+            self.assertEqual(opened, [], "a refused attempt must not reach the driver")
+        finally:
+            engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
+
+    def test_a_manual_probe_clears_the_window_and_really_connects(self):
+        # "Test connection" is a person asking now. Answering it from a window an
+        # earlier automatic attempt left behind would report a failure that the
+        # user cannot tell apart from a real one — and pressing it again is exactly
+        # how someone retries after fixing the network.
+        prof = profile("mysql")
+        prof["id"] = "manual-a"
+        engines._start_cooldown("manual-a", "the connection did not answer within 1s", "hint")
+        self.assertIsNotNone(engines._cooling_down("manual-a"))
+        saved = (engines._probe_identity, engines._fetch, engines._connect_mysql)
+        opened: list[str] = []
+        engines._probe_identity = lambda kind, connection, profile: {"server": "fake"}
+        engines._fetch = lambda kind, connection, sql: []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            result = engines.probe(prof, None, manual=True)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(opened, ["manual-a"], "the manual test opened a connection")
+            self.assertIsNone(engines._cooling_down("manual-a"), "and the window is gone")
+        finally:
+            engines._probe_identity, engines._fetch, engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
+
+    def test_a_probe_without_the_manual_flag_still_obeys_the_window(self):
+        # The agent calls the same tool; only the panel's explicit press bypasses.
+        prof = profile("mysql")
+        prof["id"] = "manual-b"
+        engines._start_cooldown("manual-b", "the connection did not answer within 1s", "hint")
+        saved = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            with self.assertRaises(engines.DbError) as caught:
+                engines.probe(prof, None)
+            self.assertIn("秒后可重试", caught.exception.message)
+            self.assertEqual(opened, [], "nothing was opened for the agent's call")
+            self.assertIsNotNone(engines._cooling_down("manual-b"), "and the window stays put")
+        finally:
+            engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

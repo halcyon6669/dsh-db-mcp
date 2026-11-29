@@ -403,6 +403,7 @@ def test_connection(
     config: Optional[dict] = None,
     password: Optional[str] = None,
     read_only: Optional[bool] = None,
+    manual: Optional[bool] = None,
 ) -> dict:
     """Log in to a database and run one trivial query, without returning data.
 
@@ -410,6 +411,12 @@ def test_connection(
     `password`, `read_only`) to test a connection that has not been saved yet.
     Returns the server banner, the connected user, the database/schema and how
     long the login took.
+
+    `manual` is set by the panel's Test button and is not something an agent
+    needs: it clears the retry window a previous timeout left on that datasource,
+    so an explicit press always gets a real attempt. Without it the window still
+    answers immediately, which is what keeps a burst of automatic attempts from
+    each waiting out the same deadline.
     """
     try:
         if kind and config is not None:
@@ -418,7 +425,7 @@ def test_connection(
         else:
             profile, secrets = store.resolve(datasource)
             secret = password if password is not None else store.password_of(profile, secrets)
-        result = engines.probe(profile, secret)
+        result = engines.probe(profile, secret, manual=manual is True)
         return {**result, "datasource": _source(profile)}
     except Exception as error:  # noqa: BLE001 - reported as structured data
         payload = _error(error)
