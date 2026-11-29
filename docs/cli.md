@@ -134,6 +134,11 @@ does not protect against. In one line: the typed confirmation raises the bar for
 common accident; it is not a boundary against a program running as the same user,
 which can edit `settings.json` itself.
 
+Flipping the switch rewrites `settings.json`, and it touches only the field it owns:
+the row limits, the text policy, the trace thresholds, the catalog refresh numbers and
+any key this release does not know about all stay as they were. `allow-write on` is not
+a reset to defaults.
+
 ## Connecting a client
 
 ```sh

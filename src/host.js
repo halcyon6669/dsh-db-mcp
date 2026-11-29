@@ -1831,6 +1831,22 @@ export function createHost(options = {}) {
     };
   }
 
+  /* The fields below are rebuilt from what this module understands, but a
+     settings file can hold more than that: a knob a newer release added, or
+     something somebody put there by hand. Writing the rebuilt object straight
+     over the file deleted all of it, silently. So the raw document is read
+     back and the known fields are laid over it — and inside `limits`, `cost`
+     and `catalog` too, which are objects of their own. A missing or corrupt
+     file contributes nothing: there is nothing in it worth keeping. */
+  function keepUnknown(raw, next) {
+    const base = raw.error ? {} : cleanRecord(raw.value);
+    const nested = {};
+    for (const key of ["limits", "cost", "catalog"]) {
+      nested[key] = { ...cleanRecord(base[key]), ...next[key] };
+    }
+    return { ...base, ...next, ...nested };
+  }
+
   async function writeSettings(patch) {
     const current = await readSettings();
     const port = Number(
@@ -1843,7 +1859,7 @@ export function createHost(options = {}) {
     ) {
       return null;
     }
-    const next = {
+    const rebuilt = {
       allowWrite:
         patch.allowWrite === undefined
           ? current.allowWrite
@@ -1890,8 +1906,11 @@ export function createHost(options = {}) {
       httpPort: port,
       updatedAt: isoNow(),
     };
+    const next = keepUnknown(await readJson(settingsFile), rebuilt);
     await writeJsonAtomic(settingsFile, next, 0o600);
-    return { ...next, file: settingsFile, error: null };
+    // The caller (panel, CLI) gets the normalized view it asked about; the extra
+    // keys only ever live in the file.
+    return { ...rebuilt, file: settingsFile, error: null };
   }
 
   const scopesFile = join(dir, SCOPES_FILE);

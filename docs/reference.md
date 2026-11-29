@@ -226,6 +226,10 @@ anything that can read both files as your user can still decrypt them. Delete
 for them again instead of reporting a bogus authentication failure.
 
 `settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
+Those are the fields this release writes, not the only ones the file may hold: saving one of
+them preserves any other key it finds — a knob a newer version added, or something typed in by
+hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
+nothing to preserve, so it is rewritten from these defaults.
 `limits` holds `{ "sampleRows": 20, "maxRows": 200 }`: the row counts handed to `sample_rows`
 and `execute_sql` when the model does not name one. Out-of-range values fall back to those
 defaults. The Host injects them into the agent's calls, and the Python server re-reads the same

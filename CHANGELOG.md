@@ -21,6 +21,15 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Fixed
+- **Saving one setting no longer deletes the rest of `settings.json`.** The writer rebuilt
+  the document from the ten fields this release understands, so a key a newer version had
+  added — or one somebody put there by hand — disappeared the next time *anything* was
+  saved, from the panel or the CLI, with no warning. The file is now read back and only the
+  known fields are laid over it, inside `limits`, `cost` and `catalog` as well. A missing or
+  corrupt file still contributes nothing: those are rewritten from defaults, and the write
+  switch still lands off.
+
 ### Changed
 - **Audit: an old or hand-written stdio entry without `DB_MCP_AUDIT=1` does not log.**
   The Python child only writes audit lines when that variable is set. Entries written by

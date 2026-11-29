@@ -126,6 +126,57 @@ try {
   const bad = await post('/settings', { allowWrite: 'yes' })
   check('non-boolean allowWrite is coerced off', bad.body.settings.allowWrite === false)
 
+  /* Saving one field used to rewrite the file from a fixed field list, which
+     deleted anything this release does not know about — a knob a newer version
+     wrote, or something somebody added by hand. The tree only knows the ten
+     fields it builds, so the file is the only place the rest can live. */
+  await writeFile(
+    join(dir, 'settings.json'),
+    `${JSON.stringify(
+      {
+        allowWrite: false,
+        auditLog: true,
+        catalog: { perTableMs: 4500, totalMs: 12000, connectTimeoutMs: 45000, watchdogMarginMs: 12345, futureCatalogKnob: 'keep' },
+        limits: { sampleRows: 15, maxRows: 120, futureLimitKnob: true },
+        futureKnob: { nested: [1, 2, 3] },
+        anotherUnknown: 'keep me',
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+  const savedOverHandWritten = await post('/settings', { allowWrite: true })
+  check('a field can be saved over a hand-written file', savedOverHandWritten.body?.settings?.allowWrite === true, JSON.stringify(savedOverHandWritten.body))
+  const merged = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check(
+    'saving a field keeps the keys it does not own',
+    merged.futureKnob?.nested?.join(',') === '1,2,3' && merged.anotherUnknown === 'keep me',
+    JSON.stringify(merged),
+  )
+  check(
+    'saving a field keeps unknown keys inside the nested objects',
+    merged.catalog?.futureCatalogKnob === 'keep' && merged.limits?.futureLimitKnob === true,
+    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+  )
+  check(
+    'non-default limits survive a save',
+    merged.catalog?.connectTimeoutMs === 45000 &&
+      merged.catalog?.watchdogMarginMs === 12345 &&
+      merged.catalog?.perTableMs === 4500 &&
+      merged.catalog?.totalMs === 12000 &&
+      merged.limits?.sampleRows === 15 &&
+      merged.limits?.maxRows === 120,
+    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+  )
+  // A corrupt file has nothing worth keeping, and must not be resurrected as a
+  // half-object: the known defaults are written and the switch stays off.
+  await writeFile(join(dir, 'settings.json'), '{ not json', 'utf8')
+  const recovered = await post('/settings', { allowWrite: false })
+  check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
+  const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,catalog,cost,disabledTools,httpEnabled,httpPort,limits,textPolicy,updatedAt', Object.keys(rewritten).join(','))
+
   const before = await get('/scopes')
   check('no conversation limits by default', Array.isArray(before.body.sessions) && before.body.sessions.length === 0)
   check('scopes file sits in the runtime dir', before.body.file === join(dir, 'sessions.json'))
