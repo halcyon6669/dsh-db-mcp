@@ -474,13 +474,25 @@ async function commandImportDbeaver(flags) {
   }
   for (const [index, item] of available.entries()) {
     const mark = item.alreadyImported ? " (already imported)" : "";
-    stdout(`${index + 1}. ${item.name} — ${item.kind}: ${item.target || ""}${mark}`);
+    // The id is what `--ids` wants; the name is what a person recognises.
+    stdout(
+      `${index + 1}. ${item.name} — ${item.kind}: ${item.target || ""}${mark}`,
+    );
+    stdout(`   id: ${item.id}`);
   }
   if (flags.ids) {
     const wanted = String(flags.ids)
       .split(",")
       .map((part) => part.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      // A name is easier to read off the list above than a generated id, so
+      // either one selects the connection; the id wins if both could match.
+      .map((part) => {
+        const byId = available.find((item) => item.id === part);
+        if (byId) return byId.id;
+        const byName = available.find((item) => item.name === part);
+        return byName ? byName.id : part;
+      });
     const unknown = wanted.filter(
       (id) => !available.some((item) => item.id === id),
     );

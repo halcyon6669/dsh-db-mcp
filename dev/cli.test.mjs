@@ -450,6 +450,53 @@ if (existsSync(sqliteFile)) {
   check('import --ids: names the id', /no-such-id/.test(result.err))
 }
 
+{
+  // A scan against a made-up DBeaver home. `--ids` takes the generated id, but
+  // a person reads the name off the list, so both have to work — and the id has
+  // to be visible on the list in the first place.
+  const home = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-dbeaver-'))
+  const workspace = path.join(home, 'DBeaverData', 'workspace6', 'General', '.dbeaver')
+  mkdirSync(workspace, { recursive: true })
+  const first = path.join(home, 'one.db')
+  const second = path.join(home, 'two.db')
+  writeFileSync(
+    path.join(workspace, 'data-sources.json'),
+    JSON.stringify({
+      folders: {},
+      connections: {
+        'sqlite-a': {
+          provider: 'sqlite',
+          driver: 'sqlite_jdbc',
+          name: 'First Sample',
+          configuration: { database: first, url: `jdbc:sqlite:${first}`, configurationType: 'MANUAL' },
+        },
+        'sqlite-b': {
+          provider: 'sqlite',
+          driver: 'sqlite_jdbc',
+          name: 'Second Sample',
+          configuration: { database: second, url: `jdbc:sqlite:${second}`, configurationType: 'MANUAL' },
+        },
+      },
+    }),
+  )
+  const env = { APPDATA: home, USERPROFILE: home, HOME: home }
+
+  const listed = run(work, ['import', 'dbeaver'], { env })
+  check('import: the list names each connection', /First Sample/.test(listed.out), listed.out.slice(0, 200))
+  check('import: the list shows the id `--ids` wants', /id: sqlite-a/.test(listed.out), listed.out.slice(0, 240))
+
+  const byName = run(work, ['import', 'dbeaver', '--ids', 'Second Sample'], { env })
+  equal('import --ids: a name selects the connection', byName.status, 0)
+  check('import --ids: reports what it imported', /second-sample/.test(byName.out), byName.out.slice(0, 240))
+  rmSync(home, { recursive: true, force: true })
+}
+
+{
+  // Imported rows are ordinary data sources afterwards.
+  const listed = run(work, ['list'])
+  check('import: the imported source is listed', /second-sample/.test(listed.out), listed.out.slice(0, 240))
+}
+
 rmSync(work, { recursive: true, force: true })
 
 /* ---------------------------------------------------------------- report */
