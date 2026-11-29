@@ -2781,10 +2781,16 @@ export function createHost(options = {}) {
         resolve(value);
       };
       try {
+        /* windowsHide must be false here, unlike every other spawn in this
+           package (they run helper processes whose console must never flash
+           up). The whole point of this one is a visible window: on Windows the
+           flag applies to the launched process, so explorer.exe started with
+           windowsHide: true creates the folder window already hidden — the
+           route answers 200 and the user sees nothing. */
         const child = spawn(opener, [target], {
           detached: true,
           stdio: "ignore",
-          windowsHide: true,
+          windowsHide: false,
         });
         child.once("error", (error) =>
           done({ ok: false, error: String((error && error.message) || error) }),

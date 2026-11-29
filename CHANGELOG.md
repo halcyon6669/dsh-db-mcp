@@ -560,6 +560,14 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **The *Open folder* button now shows the folder.** `POST /reveal` started the file
+  manager with `windowsHide: true`, a flag every other spawn in the package needs (it
+  keeps helper consoles from flashing up) but which Windows applies to the process it
+  launches — so `explorer.exe` opened the `docs/` window already hidden. The route
+  answered `{ok: true}` and the user saw nothing at all, which reads like a dead
+  button. The reveal launcher is the one place that wants a visible window, so it now
+  passes `windowsHide: false`; `dev/infra.test.mjs` reads the `revealDir` body back and
+  fails if the flag is ever turned on again.
 - **A cluster DSN is no longer resolved as one hostname.** `opengauss://user@h1,h2,h3:30100/aaa`
   used to reach `net.connect` as the single name `h1,h2,h3`, so the probe failed with
   `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3` even though every node was fine. Each

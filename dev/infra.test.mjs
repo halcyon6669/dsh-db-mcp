@@ -130,5 +130,28 @@ check(
     !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
 )
 
+/**
+ * The reveal route exists to show a folder, so its launcher must not be hidden.
+ * Windows applies `windowsHide` to the process it starts: explorer.exe under
+ * `windowsHide: true` creates the window already invisible, and the route still
+ * answers `{ok: true}` — a bug you can only see, never read in a response. The
+ * other spawns in the package are helper processes and keep the flag on, so
+ * this check is scoped to the revealDir body instead of the whole file.
+ */
+const revealStart = hostSource.indexOf('async function revealDir(')
+const revealEnd = hostSource.indexOf('async function listDatasources(')
+/* Comments are stripped first: the comment above the spawn names the wrong
+   value while explaining it, and a check that reads prose would fail on the
+   explanation instead of the code. */
+const revealBody =
+  revealStart >= 0 && revealEnd > revealStart
+    ? hostSource.slice(revealStart, revealEnd).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    : ''
+check(
+  'reveal: the launcher is not hidden from the user',
+  /windowsHide:\s*false/.test(revealBody) && !/windowsHide:\s*true/.test(revealBody),
+  revealBody ? 'revealDir spawns with windowsHide: false' : 'no revealDir body found',
+)
+
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1
