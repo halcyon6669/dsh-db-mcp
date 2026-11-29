@@ -361,17 +361,32 @@ if (existsSync(sqliteFile)) {
     return dir
   }
 
-  /** A node installation: a real node.exe plus its own global node_modules. */
+  /**
+   * Where npm puts global packages under a prefix. The two platforms disagree:
+   * Windows installs into `<prefix>/node_modules`, POSIX into
+   * `<prefix>/lib/node_modules`, with node itself in `<prefix>/bin`. A fixture
+   * that plants `node_modules` next to the binary is therefore a Windows
+   * installation only, and a launcher test built on it proves nothing on macOS
+   * or Linux.
+   */
+  function globalModulesDir(prefix) {
+    return process.platform === 'win32'
+      ? path.join(prefix, 'node_modules')
+      : path.join(prefix, 'lib', 'node_modules')
+  }
+
+  /** A node installation laid out the way the platform actually installs it. */
   function fakeNode(name, packageLabel) {
-    const bin = path.join(sandbox, `bin-${name}`)
+    const prefix = path.join(sandbox, `nm-${name}`)
+    const bin = process.platform === 'win32' ? prefix : path.join(prefix, 'bin')
     mkdirSync(bin, { recursive: true })
-    // Copying node.exe is cheap (~30ms) and gives the launcher a genuine
+    // Copying node is cheap (~30ms) and gives the launcher a genuine
     // process.execPath under a directory of its choosing.
     const exe = path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node')
     copyFileSync(nodeSource, exe)
     let pkg = null
     if (packageLabel) {
-      pkg = path.join(bin, 'node_modules', 'dsh-db-mcp')
+      pkg = path.join(globalModulesDir(prefix), 'dsh-db-mcp')
       mkdirSync(path.join(pkg, 'src'), { recursive: true })
       writeFileSync(
         path.join(pkg, 'src', 'cli.js'),
@@ -468,10 +483,10 @@ if (existsSync(sqliteFile)) {
   }
 
   // A custom npm prefix: the package lives under `npm root -g`, not next to
-  // node.exe, and the launcher has to ask npm rather than guess.
+  // node itself, and the launcher has to ask npm rather than guess.
   {
     const prefix = path.join(sandbox, 'prefix-custom')
-    const pkg = path.join(prefix, 'node_modules', 'dsh-db-mcp')
+    const pkg = path.join(globalModulesDir(prefix), 'dsh-db-mcp')
     mkdirSync(path.join(pkg, 'src'), { recursive: true })
     writeFileSync(path.join(pkg, 'src', 'cli.js'), 'console.log("RAN prefix-custom")\n')
     const runtime = fakeRuntime('prefix', { mode: 'global', packageRoot: pkg })
@@ -565,7 +580,7 @@ if (existsSync(sqliteFile)) {
   // that is exactly what a junction-preserving path comparison caused.
   {
     const prefix = path.join(sandbox, 'prefix-real')
-    const pkg = path.join(prefix, 'node_modules', 'dsh-db-mcp')
+    const pkg = path.join(globalModulesDir(prefix), 'dsh-db-mcp')
     mkdirSync(pkg, { recursive: true })
     cpSync(path.join(root, 'src'), path.join(pkg, 'src'), { recursive: true })
     cpSync(path.join(root, 'package.json'), path.join(pkg, 'package.json'))
