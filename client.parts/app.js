@@ -861,6 +861,26 @@
       return config.database ? `${draft.kind}://${user}${host}${port}/${config.database}` : ''
     }
 
+    /**
+     * The part of a source a stored password belongs to.
+     *
+     * A password is only ever valid for the engine, the endpoint, the database
+     * and the account it was typed for. Mirrors `credentialTarget` in
+     * src/host.js; the server is the authority, this copy only lets the form
+     * warn before the save.
+     */
+    function credentialTarget(draft) {
+      const config = (draft && draft.config) || {}
+      const kind = (draft && draft.kind) || ''
+      if (kind === 'sqlite') return `sqlite|${String(config.file || '').toLowerCase()}`
+      const port = config.port || ''
+      const nodes = Array.isArray(config.hosts) && config.hosts.length > 0
+        ? config.hosts.map((node) => `${String(node.host || '').toLowerCase()}:${node.port || port}`).sort().join(',')
+        : `${String(config.host || '').toLowerCase()}:${port}`
+      const database = String(config.database || config.serviceName || config.sid || '').toLowerCase()
+      return `${kind}|${nodes}|${database}|${String(config.user || '').toLowerCase()}`
+    }
+
     function SourceForm(props) {
       const t = props.t
       /* `persist` is set for a new source only: that form is the one a reader
@@ -882,6 +902,11 @@
       // does not open in a red state.
       const [missing, setMissing] = React.useState({})
       const editing = props.editing
+      /* A saved password belongs to one connection. Once the form points
+         somewhere else the stored one is not a password for that place any more,
+         so the hint has to say so before the user saves and finds out. */
+      const targetMoved = Boolean(editing) &&
+        credentialTarget(draft) !== credentialTarget(draftFromSource(editing))
 
       /** Every write to the draft goes through here, so the memory is never stale. */
       const commit = (next) => {
@@ -950,7 +975,7 @@
         const gaps = {
           url: !raw.trim(),
           user: needsCredentials && !String(draft.config.user || '').trim(),
-          password: needsCredentials && !editing && !draft.hasSecret && !draft.password.trim(),
+          password: needsCredentials && !draft.password.trim() && (targetMoved || (!editing && !draft.hasSecret)),
         }
         setMissing(gaps)
         if (gaps.url || gaps.user || gaps.password) {
@@ -981,7 +1006,10 @@
           /* The scratch draft has become a real source: drop it so the next
              "new source" opens empty instead of pre-filled with this one. */
           if (persisting) forgetCreateDraft()
-          props.onSaved(data.datasource)
+          /* The server clears the stored password when the edit moved the source
+             to another connection; that is worth saying rather than leaving the
+             user with a Test that fails for a reason they cannot see. */
+          props.onSaved(data.datasource, data.secret || null)
         } catch (caught) {
           const existingId = caught && caught.payload && caught.payload.existingId
           setError(existingId ? fmt(t('form.duplicate'), { name: existingId }) : String((caught && caught.message) || caught))
@@ -1205,7 +1233,8 @@
                 if (missing.password && value.trim()) setMissing((prev) => ({ ...prev, password: false }))
               },
             }),
-            draft.hasSecret ? h('span', { className: 'dbmcp-hint' }, t('form.passwordKeep')) : null,
+            draft.hasSecret && !targetMoved ? h('span', { className: 'dbmcp-hint' }, t('form.passwordKeep')) : null,
+            targetMoved ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.passwordMoved')) : null,
             draft.secretBroken ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.schemaBroken')) : null,
           ),
         ),
@@ -2581,7 +2610,17 @@ function groupTables(tables) {
         load()
       }
 
-      const save = (source) => finish(fmt(t('notice.saved'), { name: source.name || source.id }), false)
+      /* `secret` carries what happened to the stored password. A target change
+         clears it, and the notice says so — otherwise the next Test fails with
+         an authentication error that looks like a wrong password. */
+      const save = (source, secret) => {
+        const name = source.name || source.id
+        if (secret && secret.needsPassword === true) {
+          finish(fmt(t('notice.savedNeedsPassword'), { name }), false)
+          return
+        }
+        finish(fmt(t('notice.saved'), { name }), false)
+      }
 
       const remove = async (source) => {
         if (pendingDelete !== source.id) {

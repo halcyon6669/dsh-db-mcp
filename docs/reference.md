@@ -252,6 +252,17 @@ anything that can read both files as your user can still decrypt them. Delete
 `secret.key` to make every stored password unreadable at once; the panel then asks
 for them again instead of reporting a bogus authentication failure.
 
+A stored password belongs to one connection, not to one row id. Pointing a source at
+another engine, host, port, database or user makes the stored password inapplicable,
+so `POST /datasources/save` deletes it and answers with `secret: { cleared: true,
+moved: true, needsPassword: true }`; the panel then says it has cleared the password
+and asks for it again. A password typed into the same save is the one that gets
+stored, and `POST /datasources/test` uses a typed password in preference to the
+stored one — including for a draft whose `id` still names the saved row but whose
+target no longer matches it. Renaming a source or flipping `readOnly`/`allowDdl` is
+not a target change and keeps the secret. DBeaver import and share-bundle import do
+not rewrite a connection, so neither can carry a password across one.
+
 `settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
 Those are the fields this release writes, not the only ones the file may hold: saving one of
 them preserves any other key it finds — a knob a newer version added, or something typed in by

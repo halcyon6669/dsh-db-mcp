@@ -103,6 +103,11 @@ jobs:
       - name: One audit line per entry point
         run: npm run test:audit-entries
 
+      - name: A password never follows a connection it was not meant for
+        # Checks both halves: what secrets.json holds after a save, and which
+        # password the probe is actually handed. Needs no interpreter.
+        run: npm run test:password-target
+
       - name: Only the panel may skip the retry window
         # Four entry points, one real server and one real socket: the panel's
         # press is honoured, the agent, an outside stdio client and the HTTP

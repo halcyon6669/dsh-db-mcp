@@ -75,6 +75,7 @@ node dev/build-client.mjs --check # fail if the committed client.js is stale
 npm run test:mcp      # real Python server, real SQLite; Oracle when its container is up
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
 npm run test:audit-entries # one audit line per entry point, three real Python processes
+npm run test:password-target # a password never follows a connection it was not meant for
 npm run test:manual-probe # only the panel's own press skips the retry window
 npm run test:ui-server # the prototype shell server refuses to pick a runtime dir for you
 npm run test:cli      # the dsh-db-mcp command line, offline
@@ -97,6 +98,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/p5.test.mjs` | settings, audit rotation, Python environment discovery |
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
+| `dev/password-target.test.mjs` | a stored password belongs to one connection: a save that changes engine, host, port, database or user deletes the envelope from `secrets.json` and reports `cleared`/`moved`/`needsPassword`, a password sent with that save is the one stored, and the probe is handed the typed password rather than the stored one. It asserts both halves — the file on disk and the password that reaches a recording `remote` — because a fix that only stopped writing the envelope would still send it on the next test |
 | `dev/ui-server.test.mjs` | the prototype shell server in `ui/server.mjs`, run as a real process: it refuses to start without an explicit runtime directory (no silent fallback to the one you actually use), and `--dbeaver <dir>` makes the import scan read a fabricated workspace instead of the real one |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
@@ -347,9 +349,9 @@ like a code bug rather than a leftover process.
 `ci.yml` runs on every push and every pull request, on `ubuntu-latest`, `macos-latest` and
 `windows-latest`, each with Node 22 and Node 24 — six cells. Each cell builds the runtime
 venv with `dsh-db-mcp setup` (the same installer a user runs, so CI notices when it breaks),
-then runs `test:ci`, the Python suites, `mcp`, `audit-entries`, `manual-probe`, `cli`, the
-docs and the changelog checks, installs the packed tarball globally, starts the command it
-installed, and uninstalls it again.
+then runs `test:ci`, the Python suites, `mcp`, `audit-entries`, `password-target`,
+`manual-probe`, `cli`, the docs and the changelog checks, installs the packed tarball
+globally, starts the command it installed, and uninstalls it again.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable
