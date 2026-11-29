@@ -34,6 +34,9 @@ sys.path.insert(0, str(PACKAGE / "server"))
 SPEC = importlib.util.spec_from_file_location("db_mcp_engines", PACKAGE / "server" / "engines.py")
 engines = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(engines)
+# The abandoned-connection record lives in `store`, and the cap is counted from
+# it, so the tests assert against the same file the MCP server writes.
+import store  # noqa: E402  (after sys.path above)
 
 
 class FakeCursor:
@@ -738,6 +741,70 @@ class SslMapping(unittest.TestCase):
     def test_mysql_unset_and_prefer_leave_the_driver_default(self):
         for mode in (None, "", "preferred", "prefer"):
             self.assertEqual(engines._mysql_tls({"sslMode": mode} if mode is not None else {}), {})
+
+
+class MysqlCharset(unittest.TestCase):
+    """The `charset` a JDBC URL carries has to reach PyMySQL in its own spelling.
+
+    PyMySQL resolves a charset through `pymysql.charset.charset_by_name`, which
+    knows MySQL's protocol names only. A JDBC URL says `UTF-8`, and passing that
+    straight on did not fall back to a default — it raised
+    `AttributeError: 'NoneType' object has no attribute 'encoding'` while
+    connecting, so an ordinary Chinese database could not be opened at all.
+    """
+
+    def test_the_jdbc_spelling_reaches_the_driver_as_utf8mb4(self):
+        for spelling in ("UTF-8", "utf-8", "utf8", "UTF8", "utf8mb4"):
+            self.assertEqual(engines._mysql_charset({"charset": spelling}), "utf8mb4")
+
+    def test_a_mysql_native_name_is_kept(self):
+        for name in ("latin1", "gbk", "gb18030", "big5"):
+            self.assertEqual(engines._mysql_charset({"charset": name}), name)
+
+    def test_the_java_alias_for_latin1_maps_to_the_mysql_name(self):
+        self.assertEqual(engines._mysql_charset({"charset": "ISO-8859-1"}), "latin1")
+        self.assertEqual(engines._mysql_charset({"charset": "latin-1"}), "latin1")
+
+    def test_an_absent_or_unknown_charset_uses_the_default(self):
+        # Guessing a strict mode for a name nobody recognises would fail the
+        # connection for a value the user cannot see.
+        self.assertEqual(engines._mysql_charset({}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "  "}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "not-a-charset"}), "utf8mb4")
+
+    def test_the_connect_call_passes_the_normalised_name(self):
+        # The important part is not the mapping but that `pymysql.connect` never
+        # sees `UTF-8`: that is what raised before any socket was opened.
+        # `engines` imports pymysql inside `_connect_mysql`, so there is no
+        # `engines.pymysql` attribute to patch — the module object itself is the
+        # same one, so patching it here is what the connect path will call.
+        try:
+            import pymysql
+        except ImportError:  # pragma: no cover - driver not installed
+            self.skipTest("PyMySQL is not installed for this interpreter")
+
+        seen = {}
+
+        class FakeConnection:
+            def close(self):
+                pass
+
+        def fake_connect(**kwargs):
+            seen.update(kwargs)
+            return FakeConnection()
+
+        saved = pymysql.connect
+        pymysql.connect = fake_connect
+        try:
+            engines._connect_mysql(
+                {"readOnly": False},
+                {"host": "127.0.0.1", "port": 3306, "database": "d", "user": "u", "charset": "UTF-8"},
+                "pw",
+                5,
+            )
+        finally:
+            pymysql.connect = saved
+        self.assertEqual(seen.get("charset"), "utf8mb4")
 
 
 class RenderContract(unittest.TestCase):
@@ -1650,6 +1717,41 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
     mechanism each engine actually honours.
     """
 
+    def setUp(self):
+        # An abandoned attempt records itself in the runtime directory. Without
+        # this every test in the class would write into the real one, and the
+        # counts would be whatever the machine had accumulated.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.saved_runtime = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.addCleanup(self._restore_runtime)
+        # The cooldown is module state: a test that times a source out would
+        # otherwise make the next test see the same source as still unreachable.
+        engines.forget_connect_cooldown()
+        self.addCleanup(engines.forget_connect_cooldown)
+
+    def _restore_runtime(self):
+        if self.saved_runtime is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved_runtime
+
+    def _drained(self, datasources, timeout: float = 10.0) -> bool:
+        """Wait until no abandoned attempt is recorded for these sources.
+
+        The threads are daemons and are only *told* to finish: they release their
+        connection and clear their entry shortly after the event is set. Leaving
+        the test before that happens makes the temporary runtime directory be
+        removed under an open lock file, which Windows reports as an error.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not any(store.connect_attempts_for(name) for name in datasources):
+                return True
+            time.sleep(0.05)
+        return False
+
     def test_the_connect_deadline_is_whole_seconds_and_never_zero(self):
         self.assertEqual(engines._connect_timeout_seconds(2500), 3)
         self.assertEqual(engines._connect_timeout_seconds(1000), 1)
@@ -1723,10 +1825,17 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         # for ~10 s each — their own `connect_timeout` bounds only the TCP
         # handshake, not the read that follows. `_with_connect_deadline` is the
         # fix, so this test pins the behaviour rather than the driver's.
+        import threading as _threading
         import time as _time
 
+        release = _threading.Event()
+        # The abandoned thread would otherwise keep sleeping for the rest of the
+        # suite and be counted as unfinished by whatever test runs next, so the
+        # test lets it go the moment it has proved the caller did not wait.
+        self.addCleanup(release.set)
+
         def never_answers():
-            _time.sleep(30)
+            release.wait(30)
             return object(), lambda: None
 
         started = _time.monotonic()
@@ -1783,6 +1892,219 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         engines.set_statement_timeout(profile("sqlite"), first_sqlite, 400)
         self.assertEqual(len(first_sqlite.handlers), 1)
         self.assertEqual(second_sqlite.handlers, [], "the other SQLite connection has no handler")
+
+    def test_a_connection_that_arrives_after_the_deadline_is_closed(self):
+        # The witness is the server, not the caller: an attempt the caller gave up
+        # on may still complete its handshake later, and a connection nobody can
+        # use must not stay open. A real socket is opened AFTER the deadline (the
+        # fake driver sleeps first), so the only thing that can close it is the
+        # abandoned thread itself.
+        import socket as _socket
+        import threading as _threading
+        import time as _time
+
+        listener = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        address = listener.getsockname()
+        state = {"open": 0, "closed": 0}
+        state_lock = _threading.Lock()
+        stop = _threading.Event()
+
+        def watch(conn):
+            try:
+                conn.settimeout(10)
+                while conn.recv(64):
+                    pass
+            except OSError:
+                pass
+            finally:
+                conn.close()
+                with state_lock:
+                    state["open"] -= 1
+                    state["closed"] += 1
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with state_lock:
+                    state["open"] += 1
+                _threading.Thread(target=watch, args=(conn,), daemon=True).start()
+
+        server = _threading.Thread(target=serve, daemon=True)
+        server.start()
+
+        def late_handshake():
+            _time.sleep(2.5)
+            opened = _socket.create_connection(address, timeout=5)
+            return opened, opened.close
+
+        try:
+            started = _time.monotonic()
+            with self.assertRaises(engines.DbError):
+                engines._with_connect_deadline(late_handshake, 1)
+            self.assertLess(_time.monotonic() - started, 3.0)
+            deadline = _time.monotonic() + 8
+            while _time.monotonic() < deadline:
+                with state_lock:
+                    if state["closed"] == 1 and state["open"] == 0:
+                        break
+                _time.sleep(0.05)
+            with state_lock:
+                self.assertEqual(state["closed"], 1, "the late connection did reach the server")
+                self.assertEqual(state["open"], 0, "and was closed by the thread that obtained it")
+        finally:
+            stop.set()
+            listener.close()
+
+    def test_abandoned_attempts_are_capped_per_datasource(self):
+        # One abandoned thread is the price of a hard deadline; an unbounded pile
+        # of them is a socket leak. The cap turns the refused attempt into an
+        # immediate, explainable failure instead of another silent thread — and it
+        # is counted per datasource, so the interesting half of this test is that
+        # a second source still connects while the first one is at its limit.
+        import threading as _threading
+
+        hold = _threading.Event()
+        self.addCleanup(hold.set)
+        saved_limit = engines.ABANDONED_CONNECT_LIMIT
+        engines.ABANDONED_CONNECT_LIMIT = 2
+        # The cap is what this test is about. A timeout also opens the cooldown
+        # window, and that window would answer the second attempt before the cap
+        # was ever consulted, so it is switched off here.
+        saved_limits = store.catalog_limits
+        store.catalog_limits = lambda: {**saved_limits(), "connectCooldownMs": 0}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved_limits))
+        started: list[str] = []
+
+        def stuck(name):
+            # Counted inside the closure, not in the factory: the factory is called
+            # to build the argument of every attempt, including the one that is
+            # refused before a thread exists.
+            def open_connection():
+                started.append(name)
+                hold.wait(20)
+                return object(), lambda: None
+
+            return open_connection
+
+        try:
+            for _ in range(2):
+                with self.assertRaises(engines.DbError):
+                    engines._with_connect_deadline(stuck("cap-a"), 1, "cap-a")
+            self.assertEqual(store.connect_attempts_for("cap-a"), 2)
+
+            with self.assertRaises(engines.DbError) as caught:
+                engines._with_connect_deadline(stuck("cap-a"), 1, "cap-a")
+            self.assertIn("对 cap-a 有 2 个连接尝试仍未结束", caught.exception.message)
+            self.assertIn("上限 2", caught.exception.message)
+            self.assertIn("重启", caught.exception.hint)
+            self.assertEqual(store.connect_attempts_for("cap-a"), 2, "a refused attempt is not a thread")
+
+            # The whole point of counting per source: "cap-a" is used up, and a
+            # connection to a different source is still attempted normally.
+            with self.assertRaises(engines.DbError):
+                engines._with_connect_deadline(stuck("cap-b"), 1, "cap-b")
+            self.assertEqual(store.connect_attempts_for("cap-b"), 1, "cap-b was attempted, not refused")
+            self.assertEqual(len(started), 3, "one thread per attempt, none for the refusal")
+
+            # Let them go: each closes what it obtains and clears its own entry.
+            hold.set()
+            self.assertEqual(self._drained(("cap-a", "cap-b")), True)
+        finally:
+            hold.set()
+            engines.ABANDONED_CONNECT_LIMIT = saved_limit
+            # The temp directory is removed by a cleanup, and a thread that is
+            # still finishing would have the lock file open while that happens.
+            self._drained(("cap-a", "cap-b"))
+
+    def test_a_source_that_just_timed_out_fails_fast_instead_of_waiting_again(self):
+        # The panel's retry, a scene walk over several tables, a burst of tool
+        # calls: each would otherwise open a fresh thread and wait out the whole
+        # deadline for an answer we already know.
+        import threading as _threading
+
+        hold = _threading.Event()
+        self.addCleanup(hold.set)
+        started: list[str] = []
+
+        def never_answers():
+            started.append("first")
+            hold.wait(20)
+            return object(), lambda: None
+
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        self.assertEqual(len(started), 1)
+
+        before = time.monotonic()
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        elapsed = time.monotonic() - before
+        self.assertLess(elapsed, 0.5, "the second attempt must not wait out the deadline")
+        self.assertEqual(len(started), 1, "and must not start another thread")
+        self.assertIn("秒后可重试", caught.exception.message)
+        self.assertIn("did not answer within 1s", caught.exception.message)
+        # The window is per datasource: another source is unaffected.
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-b")
+        self.assertEqual(len(started), 2, "cool-b was really attempted")
+
+        engines.forget_connect_cooldown("cool-a")
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        self.assertEqual(len(started), 3, "once the window is over it is attempted again")
+        # Three abandoned threads are still holding the event: let them go and let
+        # them finish before the runtime directory is removed under them.
+        hold.set()
+        self.assertTrue(self._drained(("cool-a", "cool-b")))
+
+    def test_the_cooldown_ends_by_itself_when_the_window_passes(self):
+        # The window is expressed in time, not in "until someone clears it": the
+        # panel's save button must not be the only way back to a real attempt.
+        saved = store.catalog_limits
+        # The spread comes first: `saved()` already carries the shipped value, so
+        # writing it last would overwrite the one millisecond this test needs.
+        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        try:
+            engines._start_cooldown("window", "the connection did not answer within 1s", "hint")
+            self.assertIsNotNone(engines._cooling_down("window"))
+            time.sleep(0.05)
+            self.assertIsNone(engines._cooling_down("window"), "the window is over, no clearing needed")
+        finally:
+            engines.forget_connect_cooldown()
+
+    def test_a_connect_after_the_window_really_happens_and_leaves_no_pause(self):
+        # The end state the user asked for: the pause is temporary. Once it lapses
+        # the source is attempted for real again, and the successful attempt leaves
+        # no window behind it.
+        saved = store.catalog_limits
+        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        saved_connect = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            engines._start_cooldown("mysql-test", "the connection did not answer within 1s", "hint")
+            self.assertIsNotNone(engines._cooling_down("mysql-test"))
+            time.sleep(0.05)
+            result = engines.connect(profile("mysql"), None, timeout_ms=1000)
+            self.assertIsNotNone(result, "the connect went through, it did not fail fast")
+            self.assertEqual(opened, ["mysql-test"], "the driver was really asked this time")
+            self.assertIsNone(engines._cooling_down("mysql-test"), "no pause is left after it answered")
+        finally:
+            engines._connect_mysql = saved_connect
+            engines.forget_connect_cooldown()
 
 
 if __name__ == "__main__":

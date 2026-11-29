@@ -404,10 +404,12 @@ class RefreshLimits(unittest.TestCase):
         shipped = json.loads((PACKAGE / "server" / "catalog-limits.json").read_text(encoding="utf-8"))
         self.assertEqual(shipped["defaults"], {
             "perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000, "watchdogMarginMs": 5000,
+            "connectCooldownMs": 15000,
         })
         self.assertEqual(shipped["bounds"], {
             "perTableMs": [500, 60000], "totalMs": [1000, 600000],
             "connectTimeoutMs": [1000, 120000], "watchdogMarginMs": [1000, 60000],
+            "connectCooldownMs": [0, 300000],
         })
         self.assertEqual(store.catalog_limits(), shipped["defaults"])
 
@@ -539,10 +541,36 @@ class RefreshResilience(unittest.TestCase):
         self.saved_engines = bundle_cli.engines
         bundle_cli.engines = self.engine
         self.gates: list[threading.Event] = []
+        # A refresh the watchdog gave up on keeps running on its daemon thread; when
+        # its blocked call is released it finishes and writes the catalog. That write
+        # must land in *this* test's runtime directory, so tearDown waits for it —
+        # `runtime_dir()` reads DB_MCP_RUNTIME when it writes, and a thread left over
+        # into the next test truncated that test's `shop.json` mid-read.
+        self._running = 0
+        self._idle = threading.Event()
+        self._idle.set()
+        self._running_lock = threading.Lock()
+        self._saved_refresh = bundle_cli.refresh
+
+        def tracked(*args, **kwargs):
+            with self._running_lock:
+                self._running += 1
+                self._idle.clear()
+            try:
+                return self._saved_refresh(*args, **kwargs)
+            finally:
+                with self._running_lock:
+                    self._running -= 1
+                    if self._running == 0:
+                        self._idle.set()
+
+        bundle_cli.refresh = tracked
 
     def tearDown(self):
         for gate in self.gates:
             gate.set()  # never leave a daemon describe_table stuck
+        self.assertTrue(self._idle.wait(10.0), "an abandoned refresh never finished")
+        bundle_cli.refresh = self._saved_refresh
         bundle_cli.engines = self.saved_engines
         if self.saved is None:
             os.environ.pop("DB_MCP_RUNTIME", None)

@@ -1342,5 +1342,95 @@ class CatalogFailureTrail(unittest.TestCase):
         self.assertTrue(store.catalog_health()["ok"])
 
 
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class ConnectFailureReachesEveryTool(unittest.TestCase):
+    """A connection that never answers must read the same on every tool.
+
+    The hint is built once, in `engines`, and travels through `_open` and
+    `_error`. This suite exists because the refresh path is the one that gets
+    exercised by hand: if a later edit taught `_open` to swallow the hint, only
+    a tool call would notice.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import sqlite3
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        path = Path(self.tmp.name) / "shop.db"
+        sqlite3.connect(str(path)).close()
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "shop",
+                    "name": "shop",
+                    "kind": "sqlite",
+                    "config": {"file": str(path)},
+                    "readOnly": True,
+                    "isDefault": True,
+                }
+            ],
+        }
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def _never_answering_connect(self):
+        """A `connect` that goes through the real deadline code, then gives up."""
+
+        def never_answers():
+            import time
+
+            time.sleep(30)
+
+        def connect(_profile, _password, timeout_ms=None):
+            raise main.engines._with_connect_deadline(never_answers, 1)
+
+        return connect
+
+    def test_execute_sql_reports_the_connect_deadline_and_the_setting(self):
+        for tool, call in (
+            ("execute_sql", lambda: main.execute_sql("select 1", "shop")),
+            ("explain_query", lambda: main.explain_query("select 1", "shop")),
+        ):
+            saved = main.engines.connect
+            main.engines.connect = self._never_answering_connect()
+            try:
+                payload = call()
+            finally:
+                main.engines.connect = saved
+            with self.subTest(tool=tool):
+                self.assertFalse(payload["ok"], payload)
+                self.assertEqual(payload["error"]["code"], "db_error")
+                self.assertIn("did not answer within 1s", payload["error"]["message"])
+                self.assertIn("连接超时（1 秒）", payload["error"]["hint"])
+                self.assertIn("catalog.connectTimeoutMs", payload["error"]["hint"])
+
+    def test_the_stalled_attempt_is_counted_for_the_diagnostics_page(self):
+        import store
+
+        saved = main.engines.connect
+        main.engines.connect = self._never_answering_connect()
+        try:
+            main.execute_sql("select 1", "shop")
+        finally:
+            main.engines.connect = saved
+        health = store.connect_health()
+        self.assertGreaterEqual(health["abandoned"], 1)
+        self.assertGreaterEqual(health["unfinished"], 1, "the thread is still stuck in sleep")
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

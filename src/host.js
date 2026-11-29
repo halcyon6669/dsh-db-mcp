@@ -66,6 +66,9 @@ const SETTINGS_FILE = "settings.json";
 // means "no limit": every source stays reachable.
 const SCOPES_FILE = "sessions.json";
 const AUDIT_FILE = "logs/audit.jsonl";
+// Named here as well as in `server/store.py`: the host only reads the file, and
+// the name is the one thing both halves have to agree on.
+const CONNECT_HEALTH_FILE = "connect-health.json";
 const AUDIT_LIMIT_BYTES = 512 * 1024;
 const PYTHON_CACHE_MS = 30_000;
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -1041,9 +1044,17 @@ function parseJdbcUrl(url) {
   const text = trimmed(url);
   if (!text) return null;
   const body = text.replace(/^jdbc:/i, "");
-  const schemeMatch = /^([a-z0-9+]+):\/\//i.exec(body);
+  // `tdsql-mysql:direct://` puts a sub-protocol between the scheme and `//`, and
+  // the scheme word itself may carry a hyphen (`tdsql-mysql`, `sqlserver`). A
+  // strict `[a-z0-9+]` scheme rejected both, so the whole URL parsed as null and
+  // the database — present only in the path — was reported as missing.
+  const schemeMatch = /^([a-z][\w+.-]*)(?::([\w+.-]+))?:\/\//i.exec(body);
   if (!schemeMatch) return null;
   const scheme = schemeMatch[1].toLowerCase();
+  // DBeaver writes the driver variant here (`direct`, `proxy`) — it says how the
+  // driver reaches the server, not which family this is, so it is kept apart
+  // from `scheme` for the provider guess to read.
+  const subProtocol = (schemeMatch[2] || "").toLowerCase();
   let rest = body.slice(schemeMatch[0].length);
 
   let user = "";
@@ -1092,6 +1103,7 @@ function parseJdbcUrl(url) {
 
   return {
     scheme,
+    subProtocol,
     user,
     password,
     host: hosts[0].host,
@@ -1100,6 +1112,45 @@ function parseJdbcUrl(url) {
     database: decodeURIComponent(path.split(";")[0] || ""),
     params,
   };
+}
+
+/**
+ * DBeaver writes the query options in the driver's own spelling, and that
+ * spelling is not stable: PostgreSQL says `sslmode`, MySQL says `useSSL`, a
+ * vendor driver may say `SSL` or `characterEncoding`. The lookup ignores case
+ * and the separators so one table of names covers every driver.
+ */
+function urlParam(fromUrl, ...names) {
+  const params = cleanRecord(fromUrl && fromUrl.params);
+  const wanted = names.map((name) => name.toLowerCase().replace(/[_-]/g, ""));
+  for (const [key, value] of Object.entries(params)) {
+    if (wanted.includes(key.toLowerCase().replace(/[_-]/g, ""))) {
+      const text = trimmed(value);
+      if (text) return text;
+    }
+  }
+  return "";
+}
+
+/**
+ * The TLS intent of a connection, from the DBeaver form field or the URL.
+ *
+ * PostgreSQL spells it `sslmode=require`, the MySQL family spells it
+ * `useSSL=true|false`. Both are normalised to the plugin's own words so the
+ * driver layer sees one vocabulary; an unreadable value is left to the driver's
+ * default rather than guessed into a strict mode.
+ */
+function urlSslMode(fromUrl, fieldValue) {
+  const fromField = trimmed(fieldValue).toLowerCase();
+  if (fromField) return fromField;
+  const sslmode = urlParam(fromUrl, "sslmode", "sslMode").toLowerCase();
+  if (sslmode) return sslmode;
+  const useSsl = urlParam(fromUrl, "useSSL").toLowerCase();
+  if (useSsl === "false" || useSsl === "0" || useSsl === "no")
+    return "disable";
+  if (useSsl === "true" || useSsl === "1" || useSsl === "yes")
+    return "preferred";
+  return "";
 }
 
 /**
@@ -1236,8 +1287,17 @@ function mapDBeaverConnection(connection) {
     database,
     user,
     schema: trimmed(cfg.schema),
-    sslMode: trimmed(cfg.sslMode),
+    sslMode: urlSslMode(fromUrl, cfg.sslMode),
   };
+  // A MySQL-family URL carries its charset in the query (`characterEncoding`,
+  // or the vendor's `charset`). Dropping it on the way in turned a Chinese
+  // database into mojibake for every query, while pasting the same URL into the
+  // form kept it — both entry points have to produce the same source.
+  const charset =
+    trimmed(cfg.charset) ||
+    urlParam(fromUrl, "characterEncoding") ||
+    urlParam(fromUrl, "charset");
+  if (charset) config.charset = charset;
   if (hosts.length > 1) {
     config.hosts = hosts.map((entry) => ({
       host: entry.host,
@@ -1779,10 +1839,14 @@ export function createHost(options = {}) {
   );
 
   const CATALOG_LIMIT_FALLBACK = {
-    defaults: { perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000, watchdogMarginMs: 5000 },
+    defaults: {
+      perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000, watchdogMarginMs: 5000,
+      connectCooldownMs: 15000,
+    },
     bounds: {
       perTableMs: [500, 60000], totalMs: [1000, 600000],
       connectTimeoutMs: [1000, 120000], watchdogMarginMs: [1000, 60000],
+      connectCooldownMs: [0, 300000],
     },
   };
 
@@ -1907,6 +1971,23 @@ export function createHost(options = {}) {
       nested[key] = { ...cleanRecord(base[key]), ...next[key] };
     }
     return { ...base, ...next, ...nested };
+  }
+
+  async function readConnectHealth() {
+    // Written by the Python side every time a connect attempt outlives the wait
+    // the plugin gives it. Read-only here and never pruned: the writer also
+    // prunes on read, and a panel that dropped lines on its own would disagree
+    // with the process that actually owns the count.
+    const read = await readJson(join(dir, CONNECT_HEALTH_FILE));
+    const value = cleanRecord(read.value);
+    const abandoned = Number(value.abandoned);
+    const pending = cleanRecord(value.pending);
+    return {
+      file: join(dir, CONNECT_HEALTH_FILE),
+      error: read.error || null,
+      abandoned: Number.isFinite(abandoned) && abandoned > 0 ? Math.trunc(abandoned) : 0,
+      unfinished: Object.keys(pending).length,
+    };
   }
 
   async function writeSettings(patch) {
@@ -2964,10 +3045,16 @@ export function createHost(options = {}) {
         resolve(value);
       };
       try {
+        /* windowsHide must be false here, unlike every other spawn in this
+           package (they run helper processes whose console must never flash
+           up). The whole point of this one is a visible window: on Windows the
+           flag applies to the launched process, so explorer.exe started with
+           windowsHide: true creates the folder window already hidden — the
+           route answers 200 and the user sees nothing. */
         const child = spawn(opener, [target], {
           detached: true,
           stdio: "ignore",
-          windowsHide: true,
+          windowsHide: false,
         });
         child.once("error", (error) =>
           done({ ok: false, error: String((error && error.message) || error) }),
@@ -3061,6 +3148,7 @@ export function createHost(options = {}) {
       groups: registry.groups || [],
       settings: await readSettings(),
       catalog: await readCatalogHealth(),
+      connects: await readConnectHealth(),
       http: bridge.httpStatus(),
       mcp: {
         serverName: trimmed(config.mcpServerName) || "db",

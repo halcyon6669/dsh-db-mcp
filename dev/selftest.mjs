@@ -283,6 +283,48 @@ try {
     JSON.stringify(genericGauss),
   )
 
+  // A vendor driver puts a flavour word between the scheme and `//`
+  // (`jdbc:tdsql-mysql:direct://...`), and the scheme word itself may carry a
+  // hyphen. A `[a-z0-9+]` scheme rejected both, the whole URL parsed as null, and
+  // the database — which lives only in the path — was reported missing, so this
+  // entry could not be imported at all.
+  const tdsqlUrl =
+    'jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263,ip3:15263/psudtb01' +
+    '?passwordCharacterEncoding=latin1&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai' +
+    '&useUnicode=true&useSSL=false&connectTimeout=10000&socketTimeout=600000'
+  const tdsql = host.__test.mapDBeaverConnection({
+    provider: 'mysql',
+    driver: 'mysql8',
+    configuration: { host: 'localhost', port: '3306', url: tdsqlUrl, configurationType: 'URL' },
+  })
+  check(
+    'dbeaver tdsql entry imports instead of reporting a missing database',
+    tdsql.ok === true && tdsql.kind === 'mysql' && tdsql.config?.database === 'psudtb01',
+    JSON.stringify(tdsql),
+  )
+  check(
+    'dbeaver tdsql entry keeps every node and the real port',
+    tdsql.config?.hosts?.length === 3 && tdsql.config?.port === 15263,
+    JSON.stringify(tdsql.config?.hosts),
+  )
+  check(
+    'dbeaver tdsql entry keeps the charset the url declares',
+    tdsql.config?.charset === 'UTF-8',
+    JSON.stringify(tdsql.config?.charset),
+  )
+  check(
+    'dbeaver tdsql entry reads tls from useSSL',
+    tdsql.config?.sslMode === 'disable',
+    JSON.stringify(tdsql.config?.sslMode),
+  )
+  // The flavour word is a driver mode, not the engine; the family word decides.
+  const tdsqlParsed = host.__test.parseJdbcUrl(tdsqlUrl)
+  check(
+    'jdbc sub-protocol is kept apart from the scheme',
+    tdsqlParsed?.scheme === 'tdsql-mysql' && tdsqlParsed?.subProtocol === 'direct',
+    JSON.stringify({ scheme: tdsqlParsed?.scheme, subProtocol: tdsqlParsed?.subProtocol }),
+  )
+
   const oracleList = host.__test.parseOracleUrl(
     'jdbc:oracle:thin:@(DESCRIPTION_LIST=(LOAD_BALANCE=ON)(FAILOVER=ON)' +
       '(DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=ora-1.example.com)(PORT=1522))' +

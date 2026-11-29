@@ -215,8 +215,36 @@ deadline: libpq (psycopg) returns in 2151 ms, but PyMySQL, `oracledb` and
 socket timeout for the startup read (`sock.settimeout(self._read_timeout)`,
 `s.settimeout(None)`). A driver parameter cannot fix a driver that resets it, so
 `engines._with_connect_deadline` runs the connect on a daemon thread and gives up on
-its own clock. The abandoned thread is a daemon holding no lock the caller needs; it
-dies with the process, and the CLI child is killed anyway.
+its own clock. Abandoning a thread is not free, so the attempt is not simply dropped:
+it is counted, and when the driver finally answers, that thread closes the connection
+it obtained — a socket nobody can use must not stay open on the server until the
+process exits.
+
+The cap is counted **per datasource**, `ABANDONED_CONNECT_LIMIT` (8) each: a source
+that is down or behind a firewall that drops instead of refusing is exactly the one
+that collects abandoned attempts, and a process-wide count would let it use up the
+budget of a source that is fine. At the limit a further attempt to *that* source
+fails immediately with `对 <source> 有 N 个连接尝试仍未结束` and a hint to wait or
+restart the server; every other source is unaffected.
+
+A timeout also opens a **retry pause** for that source (`connectCooldownMs`, 15 s by
+default, 0 disables it). Inside the window the next attempts return the same failure
+immediately — `… · N 秒后可重试` — without starting a thread or touching a driver, and
+the window lapses on its own; a successful connect clears it. This is what keeps the
+panel's retry button, a scene walk over several tables, and a burst of tool calls from
+each waiting out the full deadline for an answer the previous attempt already got.
+
+The counts land in `connect-health.json` and show up on the diagnostics page. Two
+processes write that file — the MCP server and a `bundle_cli.py` child the host spawns
+— so every mutation takes a lock file next to it (`msvcrt.locking` on Windows,
+`fcntl.flock` elsewhere) and replaces the document atomically with a temp file plus
+`os.replace`, which means a reader sees the old document or the new one and never a
+half-written one. Each entry records the pid and start time of the process that made
+it. `store.connect_health()` and `store.connect_attempts_for()` drop an entry when
+that pid is gone (a process killed mid-attempt can never clear its own entry, so
+without this a restart would leave a permanent warning on the page) or when it is
+older than `CONNECT_ENTRY_TTL` (5 minutes — the backstop for a pid the system has
+since reused for something unrelated).
 
 All four are manual on purpose: they need a real engine or a deliberately broken peer,
 and none belongs in a suite that has to stay green on a machine with no database.
@@ -237,6 +265,12 @@ a statement, does not break the promise: the **watchdog** runs the whole refresh
 a daemon thread, and when the budget plus the margin elapses it returns the tables
 already read and marks every remaining one `notChecked` with reason `budget`. The
 host kills the CLI child at the same deadline so no orphan survives.
+
+That kill is also what makes the partial answer final. A Python thread cannot be
+killed, so an abandoned refresh would otherwise keep running and, when the driver
+finally answered, merge what it read into the cache — later than the answer that
+said those tables were not checked. The child exiting removes that possibility; it
+is the reason the refresh runs in a child process rather than inside the MCP server.
 
 The driver layer stops work early; the watchdog is the hard wall-clock guarantee.
 A refused or ineffective driver limit can make a run slower, never unbounded.

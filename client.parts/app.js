@@ -1562,6 +1562,7 @@ function groupTables(tables) {
       const [selected, setSelected] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [filter, setFilter] = React.useState('')
+      const [copiedReason, setCopiedReason] = React.useState(null)
 
       React.useEffect(() => {
         let alive = true
@@ -1592,6 +1593,19 @@ function groupTables(tables) {
           setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         } finally {
           setBusy(false)
+        }
+      }
+
+      /* Copy the reason verbatim. It is the one thing on an unmappable row worth
+         carrying away, and the button reports its own success for 1.6 s the same
+         way the datasource card's copy button does, so a click is not silent. */
+      const copyReason = async (id, reason) => {
+        try {
+          await copyText(String(reason || ''))
+          setCopiedReason(id)
+          setTimeout(() => setCopiedReason((prev) => (prev === id ? null : prev)), 1600)
+        } catch (error) {
+          setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         }
       }
 
@@ -1684,6 +1698,9 @@ function groupTables(tables) {
                     source.connections.map((item) => {
                       const duplicate = item.alreadyImported === true
                       const taken = duplicate || existing.includes(item.id)
+                      /* "Unmappable" is its own case: the row has no target and
+                         nothing to import, only the reason the Host refused it. */
+                      const unmappable = !item.importable && !duplicate && Boolean(item.reason)
                       return h(
                         'li',
                         { className: 'dbmcp-item' + (duplicate ? ' is-taken' : ''), key: item.id },
@@ -1708,10 +1725,34 @@ function groupTables(tables) {
                           ),
                           h(
                             'div',
-                            { className: 'dbmcp-item-target' },
+                            { className: 'dbmcp-item-target' + (unmappable ? ' dbmcp-item-reason' : '') },
                             duplicate
                               ? t('import.alreadyAs').replace('{name}', item.duplicateName || item.duplicateId || '')
-                              : [item.importable ? item.target : item.reason, item.user].filter(Boolean).join(' · '),
+                              : unmappable
+                                ? h('span', { className: 'dbmcp-item-reason-text' }, item.reason)
+                                : [item.target, item.user].filter(Boolean).join(' · '),
+                            /* A row that could not be mapped exists only because
+                               of its reason, and that reason is the input to a bug
+                               report or a config fix — retyping an "incomplete
+                               host/database in the DBeaver entry (host=…, url=…)"
+                               by hand is exactly what this button is for. It sits
+                               beside the text, not under it, so a long JDBC URL
+                               does not push it out of sight. */
+                            unmappable
+                              ? h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'dbmcp-btn is-small is-plain',
+                                    title: t('import.copyReasonHint'),
+                                    onClick: (event) => {
+                                      event.stopPropagation()
+                                      void copyReason(item.id, item.reason)
+                                    },
+                                  },
+                                  copiedReason === item.id ? t('import.copied') : t('import.copyReason'),
+                                )
+                              : null,
                           ),
                           duplicate
                             ? null
@@ -2520,6 +2561,10 @@ function groupTables(tables) {
       // What the Python side recorded about catalog cache writes: a failed write
       // never fails the metadata read, so this is the only place it shows up.
       const catalogHealth = (data && data.catalog) || null
+      // Connection attempts the MCP server stopped waiting for. A driver stuck
+      // in a read cannot be interrupted, so the attempt outlives the answer; the
+      // server counts them, and this is where the count becomes visible.
+      const connectHealth = (data && data.connects) || null
       /* The host checks every stored source as /health is built, so the page can
          say what is wrong before a single Test button is pressed. */
       const problems = (data && data.problems) || null
@@ -2885,6 +2930,7 @@ function groupTables(tables) {
         totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
         connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
         watchdogMarginMs: [t('catalog.watchdogMarginMs'), t('catalog.watchdogMarginMsUnit'), t('catalog.watchdogMarginMsHint')],
+        connectCooldownMs: [t('catalog.connectCooldownMs'), t('catalog.connectCooldownMsUnit'), t('catalog.connectCooldownMsHint')],
       }
 
       const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
@@ -8063,7 +8109,6 @@ function groupTables(tables) {
           'div',
           { className: 'dbmcp-grid is-single' },
           tab === 'list' ? renderStatus() : null,
-          tab === 'list' ? h(ProblemsCard, { t, report: problems, onSelect: openSource }) : null,
           tab === 'list'
             ? h(
                 Card,
@@ -8217,6 +8262,27 @@ function groupTables(tables) {
               catalogHealth && catalogHealth.lastFailure
                 ? h(Row, { label: t('diag.tip') }, h('span', { className: 'dbmcp-hint' }, t('diag.catalogWhy')))
                 : null,
+              /* An abandoned attempt is not an error: the caller was told the
+                 connection did not answer and moved on. It is still worth
+                 showing, because one is noise and a number that keeps growing
+                 is the signature of a datasource that drops connections. */
+              h(
+                Row,
+                { label: t('diag.connects') },
+                h(
+                  'span',
+                  {
+                    className: connectHealth && connectHealth.unfinished ? 'dbmcp-hint is-warn' : 'dbmcp-hint',
+                    title: t('diag.connectsHint'),
+                  },
+                  connectHealth && (connectHealth.unfinished || connectHealth.abandoned)
+                    ? fmt(t('diag.connectsSome'), {
+                        n: connectHealth.unfinished,
+                        total: connectHealth.abandoned,
+                      })
+                    : t('diag.connectsNone'),
+                ),
+              ),
               h(Row, { label: t('diag.uptime') }, formatUptime(data.host && data.host.uptimeMs)),
             ),
           ),
@@ -8353,6 +8419,13 @@ function groupTables(tables) {
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setNotice(null) }, '×'),
             )
           : null,
+        /* Stored-configuration errors belong to the page, not to one tab: they
+           describe what the registry holds, so they read the same way whichever
+           step the reader is on. There is no close button on purpose — the only
+           thing that clears a line is fixing the source it names, and hiding the
+           banner would leave a broken source looking healthy until someone
+           pressed Test. */
+        h(ProblemsCard, { t, report: problems, onSelect: openSource }),
         body,
       )
     }

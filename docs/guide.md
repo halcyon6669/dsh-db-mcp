@@ -105,7 +105,7 @@ the connection and version pills. Below the masthead, seven tabs:
 | New data source | one connection string, user, password; also used for editing |
 | Import from DBeaver | scan, tick, import |
 | Connect | the HTTP endpoint and the outside agents it can be written into |
-| Runtime | Host facts, tool count, venv and driver versions, and a button that opens the docs folder |
+| Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, with its on/off switch, plus a Context optimisation card (row defaults, long-text setting) |
 | Audit log | the last dozen tool calls, converted to your time zone |
 
