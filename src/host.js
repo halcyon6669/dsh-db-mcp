@@ -1538,6 +1538,13 @@ export function createHost(options = {}) {
   const dbeaverRootsOf = Array.isArray(options.dbeaverRoots)
     ? options.dbeaverRoots
     : null;
+  /* A test-only seam. The endpoint tests have to assert on the password a
+     connection attempt was actually handed, not on the JSON around it, and the
+     only way to see that is to stand in for the probe. Deliberately a createHost
+     option: no HTTP payload, settings.json field or CLI flag can reach it, so a
+     client can never replace its own probe. */
+  const probeRemoteOf =
+    typeof options.probeRemote === "function" ? options.probeRemote : remoteProbe;
   const registryFile = join(dir, REGISTRY_FILE);
   const secretsFile = join(dir, SECRETS_FILE);
   /* Where this package keeps its own files. The panel shows the docs folder and
@@ -3410,7 +3417,7 @@ export function createHost(options = {}) {
         const stored = registry.datasources.find((item) => item.id === id);
         const result = await testProfile(stored, opened.secrets[id] || null, {
           probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
-          remote: remoteProbe,
+          remote: probeRemoteOf,
           // The batch Test button is a press as well: same rule, same flag.
           manual: true,
         });
@@ -3773,7 +3780,7 @@ export function createHost(options = {}) {
   async function testDatasource(payload) {
     const probeOptions = {
       probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
-      remote: remoteProbe,
+      remote: probeRemoteOf,
       // Every route into this function is a person: the single-source Test button,
       // the batch action and the inline "test before saving" form all come from a
       // press in the panel. Nothing automatic calls it.
