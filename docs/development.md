@@ -314,6 +314,16 @@ as gone: `ProcessLookupError` on POSIX, `ERROR_INVALID_PARAMETER` (87) from
 `OpenProcess` on Windows. Any other failure — access denied, an error code we do not
 recognise — counts as **alive**, and the age TTL is what eventually clears the record.
 
+Reading that code correctly is the fiddly half. On Windows `store._load_kernel32()`
+loads `kernel32` through `ctypes.WinDLL(..., use_last_error=True)` and asks
+`ctypes.get_last_error()` for the code; calling `kernel32.GetLastError()` instead is
+itself a ctypes call that can overwrite the value being read, and `windll.kernel32` is
+a different object that does not participate in `use_last_error` at all. `OpenProcess`
+is also declared to return `c_void_p`, because its default `c_int` return type would
+truncate a 64-bit handle. `dev/store.test.py` covers both halves: fake kernel objects
+prove the branching, and three tests on `os.name == "nt"` drive the real WinDLL — a
+process we may not open (pid 4, access denied), a pid nobody has (87) and our own pid.
+
 All four are manual on purpose: they need a real engine or a deliberately broken peer,
 and none belongs in a suite that has to stay green on a machine with no database.
 

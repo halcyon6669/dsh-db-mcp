@@ -308,10 +308,10 @@ class ConnectHealth(unittest.TestCase):
                 # null handle with ERROR_ACCESS_DENIED as the last error.
                 return 0
 
-            def GetLastError(self):  # noqa: N802
-                return 5
-
-        self.assertTrue(store._pid_alive_windows(4242, kernel32=FakeKernel32()), "denied is not dead")
+        self.assertTrue(
+            store._pid_alive_windows(4242, kernel32=FakeKernel32(), last_error=lambda: 5),
+            "denied is not dead",
+        )
 
     def test_a_windows_probe_that_says_the_process_does_not_exist_counts_as_dead(self):
         """ERROR_INVALID_PARAMETER is Win32's "no process with that id"."""
@@ -320,10 +320,10 @@ class ConnectHealth(unittest.TestCase):
             def OpenProcess(self, access, inherit, pid):  # noqa: N802
                 return 0
 
-            def GetLastError(self):  # noqa: N802
-                return 87
-
-        self.assertFalse(store._pid_alive_windows(4243, kernel32=FakeKernel32()), "an id nobody has is dead")
+        self.assertFalse(
+            store._pid_alive_windows(4243, kernel32=FakeKernel32(), last_error=lambda: 87),
+            "an id nobody has is dead",
+        )
 
     def test_a_windows_probe_with_an_unreadable_error_counts_as_alive(self):
         # Anything we do not recognise is treated as "probably alive": the entry is
@@ -332,10 +332,47 @@ class ConnectHealth(unittest.TestCase):
             def OpenProcess(self, access, inherit, pid):  # noqa: N802
                 return 0
 
-            def GetLastError(self):  # noqa: N802
-                return 1234
+        self.assertTrue(
+            store._pid_alive_windows(4247, kernel32=FakeKernel32(), last_error=lambda: 1234)
+        )
 
-        self.assertTrue(store._pid_alive_windows(4247, kernel32=FakeKernel32()))
+    def test_the_windows_probe_never_asks_the_library_for_the_error(self):
+        """The default reader is `ctypes.get_last_error`, not `kernel32.GetLastError`.
+
+        `GetLastError` is a function like any other, so calling it through ctypes
+        can overwrite the very value it reports. The probe therefore takes the code
+        from ctypes' own saved copy. A kernel object that has no `GetLastError` at
+        all proves the default path never reaches for it — which is exactly what the
+        old convention did, and what this test fails on.
+        """
+        if os.name != "nt":
+            self.skipTest("ctypes.get_last_error only exists on Windows")
+        import ctypes
+
+        saved = ctypes.get_last_error
+        ctypes.get_last_error = lambda: 5  # access denied: the process exists
+        self.addCleanup(setattr, ctypes, "get_last_error", saved)
+
+        class BareKernel32:
+            """Only what the probe may touch: no GetLastError, on purpose."""
+
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802
+                return 0
+
+        self.assertTrue(store._pid_alive_windows(4249, kernel32=BareKernel32()))
+
+    def test_the_loaded_kernel32_is_cached_and_declares_its_handle_types(self):
+        if os.name != "nt":
+            self.skipTest("kernel32 only exists on Windows")
+        first = store._load_kernel32()
+        self.assertIs(first, store._load_kernel32(), "loaded once, not per probe")
+        import ctypes
+
+        self.assertIs(
+            first.OpenProcess.restype,
+            ctypes.c_void_p,
+            "a HANDLE is a pointer; the default c_int would truncate it",
+        )
 
     def test_a_posix_probe_that_is_denied_permission_counts_as_alive(self):
         import errno
@@ -350,6 +387,40 @@ class ConnectHealth(unittest.TestCase):
             raise ProcessLookupError(3, "no such process")
 
         self.assertFalse(store._pid_alive_posix(4245, kill=missing))
+
+    # --- the same two answers, on a real Windows ---------------------------- #
+    #
+    # The injected kernel32 above proves the branch; these prove the wiring: the
+    # real WinDLL, the real error code, the real handle. They are the ones that
+    # would have caught `windll.kernel32` being loaded without `use_last_error`.
+
+    def test_a_real_windows_process_we_may_not_open_counts_as_alive(self):
+        if os.name != "nt":
+            self.skipTest("OpenProcess only exists on Windows")
+        # pid 4 is the System process: it always exists, and an ordinary account may
+        # not open it, so OpenProcess answers ERROR_ACCESS_DENIED (5). An elevated
+        # account may be allowed through instead. Either way the answer is "alive",
+        # and asserting that — rather than skipping when the denial does not happen —
+        # keeps the branch covered on an admin runner too.
+        import ctypes
+
+        kernel32 = store._load_kernel32()
+        ctypes.set_last_error(0)
+        kernel32.OpenProcess(0x1000, False, 4)
+        refusal = ctypes.get_last_error()
+        self.assertIn(refusal, (0, 5), "opened, or refused for lack of permission")
+        self.assertTrue(store._pid_alive(4), "a process we may not open is still a process")
+
+    def test_a_real_windows_pid_nobody_has_counts_as_dead(self):
+        if os.name != "nt":
+            self.skipTest("OpenProcess only exists on Windows")
+        # Above any plausible pid: Win32 answers ERROR_INVALID_PARAMETER (87).
+        self.assertFalse(store._pid_alive(0x7FFFFFF0), "an id nobody has is dead")
+
+    def test_a_real_windows_process_that_is_running_counts_as_alive(self):
+        if os.name != "nt":
+            self.skipTest("OpenProcess only exists on Windows")
+        self.assertTrue(store._pid_alive(os.getpid()), "our own process is running")
 
     def test_an_entry_from_a_process_we_may_not_open_is_kept(self):
         """The end-to-end reason item 2 matters: a denied probe must not retire it."""

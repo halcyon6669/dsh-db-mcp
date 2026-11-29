@@ -22,6 +22,17 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **A stalled connect left behind by a process we may not inspect is no longer dropped.**
+  The diagnostics file records the pid of the process that started each connect attempt,
+  and an entry is retired when that pid is gone. On Windows the code read the failure
+  reason with `kernel32.GetLastError()`, which is itself a ctypes call and can overwrite
+  the value it is meant to report — so a real access-denied could be misread as "no such
+  process" and a live attempt's record discarded. The probe now loads `kernel32` with
+  `use_last_error=True`, reads the code through `ctypes.get_last_error()`, and declares
+  `OpenProcess` to return `c_void_p` so a 64-bit handle cannot be truncated. POSIX was
+  already correct (`PermissionError` counts as alive, only `ProcessLookupError` as gone).
+  `dev/store.test.py` gained three tests that drive the real WinDLL on Windows — a process
+  the account may not open, a pid nobody has, and the test process itself.
 - **Only a person at the panel can skip the retry pause.** `test_connection` carries a
   `manual` flag that clears a source's connect cooldown before trying, and the flag
   travelled on the wire — so an agent, or any client talking to the HTTP endpoint or
