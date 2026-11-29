@@ -7,7 +7,7 @@
 // runner provides; their absence is a skip locally and a failure in CI.
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -288,8 +288,13 @@ if (existsSync(sqliteFile)) {
 }
 
 {
-  // --print must not touch the real editor config on this machine.
-  const result = run(work, ['client-config', 'cursor', '--print'])
+  // --print is a preview: it must not touch the real editor config on this
+  // machine, and it must not write anything into the runtime directory either.
+  // The runtime here is a fresh one that has never been used — a preview used to
+  // leave a launcher and a secret.key behind in a directory the user had only
+  // asked to look at.
+  const preview = mkdtempSync(path.join(tmpdir(), 'dbmcp-print-only-'))
+  const result = run(preview, ['client-config', 'cursor', '--print'])
   equal('client-config --print: exits 0', result.status, 0)
   let parsed = null
   try {
@@ -311,7 +316,7 @@ if (existsSync(sqliteFile)) {
       equal(
         'client-config --print: pins the runtime dir',
         entry.env && entry.env.DB_MCP_RUNTIME,
-        work,
+        preview,
       )
       check(
         'client-config --print: no version in the path',
@@ -319,22 +324,32 @@ if (existsSync(sqliteFile)) {
       )
     }
   }
+  check(
+    'client-config --print: writes no launcher file',
+    !existsSync(path.join(preview, 'dsh-db-mcp-launcher.mjs')),
+  )
+  check('client-config --print: creates no secret key', !existsSync(path.join(preview, 'secret.key')))
+  check(
+    'client-config --print: writes nothing at all',
+    readdirSync(preview).length === 0,
+    `found ${JSON.stringify(readdirSync(preview))}`,
+  )
+  rmSync(preview, { recursive: true, force: true })
 }
 
 {
-  // A launcher written by the CLI must be a well-formed node script.
-  const launcher = path.join(work, 'dsh-db-mcp-launcher.mjs')
-  check('launcher: written by client-config --print', existsSync(launcher))
-  if (existsSync(launcher)) {
-    const source = readFileSync(launcher, 'utf8')
-    check('launcher: refuses an npx cache path', /_npx/.test(source))
-    check('launcher: says where to install when nothing resolves', /npm install -g dsh-db-mcp/.test(source))
-    check('launcher: writes nothing to stdout before the handoff', !/process\.stdout\.write/.test(source))
-    check('launcher: asks npm for the global root through a shell', /execSync\("npm root -g"/.test(source))
-    check('launcher: never spawns npm.cmd directly', !/execFileSync|npm\.cmd/.test(source))
-    const syntax = spawnSync(process.execPath, ['--check', launcher], { encoding: 'utf8' })
-    check('launcher: parses as a module', syntax.status === 0, syntax.stderr?.slice(0, 300))
-  }
+  // The launcher is generated code; its shape is asserted here, and the path
+  // decisions it makes are exercised for real in the block below.
+  const source = launcherScript()
+  check('launcher: refuses an npx cache path', /_npx/.test(source))
+  check('launcher: says where to install when nothing resolves', /npm install -g dsh-db-mcp/.test(source))
+  check('launcher: writes nothing to stdout before the handoff', !/process\.stdout\.write/.test(source))
+  check('launcher: asks npm for the global root through a shell', /execSync\("npm root -g"/.test(source))
+  check('launcher: never spawns npm.cmd directly', !/execFileSync|npm\.cmd/.test(source))
+  const syntaxFile = path.join(work, 'generated-launcher-check.mjs')
+  writeFileSync(syntaxFile, source, 'utf8')
+  const syntax = spawnSync(process.execPath, ['--check', syntaxFile], { encoding: 'utf8' })
+  check('launcher: parses as a module', syntax.status === 0, syntax.stderr?.slice(0, 300))
 }
 
 /* ------------------------------------------------ resolving where it runs */

@@ -22,6 +22,11 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **`client-config --print` no longer writes anything.** It printed the entry it would
+  install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
+  directory and a `secret.key` beside it — so asking to look at a configuration for a
+  runtime that did not exist yet left files behind in it. The preview now writes no client
+  file, no launcher, no key, and does not create the directory.
 - **A stalled connect left behind by a process we may not inspect is no longer dropped.**
   The diagnostics file records the pid of the process that started each connect attempt,
   and an entry is retired when that pid is gone. On Windows the code read the failure
