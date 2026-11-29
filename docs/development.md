@@ -37,7 +37,7 @@ purpose: they are read from the repository (the READMEs link them over `raw.gith
 
 ## Architecture diagrams
 
-`docs/architecture.drawio` holds three pages 鈥?the file layout, the call graph and the
+`docs/architecture.drawio` holds three pages — the file layout, the call graph and the
 runtime picture. The call graph and the runtime page are also exported to
 `asset/architecture-calls.png` and `asset/architecture-runtime.png` for places that
 cannot render draw.io. Line numbers inside the diagrams are the ones measured in this
@@ -59,7 +59,7 @@ The Cordis Loader imports a plugin entry **once per process**, so editing
   imports (`new URL(import.meta.url).searchParams.get('v')`), otherwise Node's module
   cache would keep returning the old copies of the inner files.
 - The Python server is a child process: `POST /mcp/restart` (or the **Restart MCP**
-  button) replaces it. Tool registrations stay in place 鈥?disposing and re-registering
+  button) replaces it. Tool registrations stay in place — disposing and re-registering
   them makes the agent's tool catalog go stale and report `unknown tool`.
 
 A profile that links this directory (`dsh plugin --profile desktop add <path>`)
@@ -162,11 +162,18 @@ timeout default:
 
 ```
 python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres \
-    --password testpass --database postgres --tables 520
+    --password testpass --database dbmcp_test --tables 520
 ```
 
 It suggests a per-table timeout and a total budget in its output, and deliberately
 changes nothing: the numbers are an argument for a default, not the default itself.
+
+**Its exit code is part of the answer.** A run that read fewer tables than `--tables`
+asked for is not evidence about cost, so the script prints `SMOKE FAILED:` with the
+reason on stderr and exits 1 rather than 0 — `checked 0` (nothing read at all), a
+`checked` count below `--tables` (the catalog is smaller than the ask; it names the
+number to pass instead), or any failed table. `--self-check` exercises that rule over
+four recorded summaries with no database at all.
 
 ### Probes that need no working database
 
@@ -181,6 +188,14 @@ for the socket engines** — the probe exists to make the defect reproducible, a
 turns green (`PASS — returned inside the allowance, every table not checked`) once the
 budget is enforced at the driver and process level. Each edge names two endpoints, so a
 five-edge bundle asks about ten tables.
+
+Only that one verdict is a pass, and only when all of it holds: no `error`, `timedOut`
+true, `notChecked` equal to the table count, nothing checked, and the answer inside the
+allowance — otherwise the exit code is 1. A call that raised, or that returned without
+ever reaching its deadline, prints `UNEXPECTED` and says why: those answers came back
+before the budget could be tested, so counting them as green was a lie in the one
+direction that matters. `--self-check` runs the three verdicts over recorded answers,
+no sockets involved.
 
 ```
 python dev/manual/catalog-blackhole.py --kind postgres   --budget-ms 3000
@@ -366,6 +381,88 @@ than silently publishing unreviewed.
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.
 
+### What CI does not prove
+
+Six green cells look like more than they are, so it is worth being exact about the boundary.
+CI starts **no database container** — no workflow file mentions `services:` or `container:` —
+and the job's `DB_MCP_RUNTIME` is a directory under the workspace that `dsh-db-mcp setup`
+fills with a virtualenv and nothing else: no datasource is ever registered in it. That has a
+consequence worth stating plainly: **no test in CI ever opens a connection to a real database
+server.**
+
+What that leaves covered, and it is not nothing:
+
+- the protocol and the tool surface — the stdio handshake, the published tool list and names,
+  the argument shape of every relations / scenes / trace / scan route, the bundle routes and
+  their preview-before-import rule, and `list_datasources` on an empty registry;
+- packaging — `npm pack`, install the tarball globally, run the command it installed, uninstall
+  it and check nothing survived;
+- the command line and the per-platform differences it owns — `.venv/Scripts/python.exe`
+  against `.venv/bin/python`, the executable bit, what `npm root -g` answers, how a `.cmd`
+  shim is spawned;
+- the Python suites, but against **stub DB-API connections** and SQLite files the suites build
+  themselves (`trace.test.py`, `bundle_cli.test.py`, `catalog.test.py`), not a server.
+
+What it therefore does **not** prove, and what a release should not be signed off on without:
+
+- that the four dialects still accept the SQL the plugin generates (PostgreSQL, GaussDB, MySQL,
+  Oracle) — no cell has a server to send it to;
+- that a real catalog refresh honours its budget and its per-table limit — the refresh only ever
+  runs against stubs, where there is no latency to spend a budget on;
+- that a connect attempt gives up on time against a peer that accepts and then says nothing —
+  that failure needs a deliberately mute socket, which CI does not build;
+- that the query half of `mcp.test.mjs` works: with an empty runtime it finds no `sqlite`
+  source and prints `skip a sqlite source is registered`, and its Oracle half skips because
+  nothing listens on the port.
+
+Two of those gaps are cheap to see locally, in a second, without a server: registering a
+throwaway SQLite source for `mcp.test.mjs` turns `11 passed, 1 skipped` into
+`22 passed, 0 failed` (measured: 1.36 s either way, so the source costs nothing), and
+`DB_MCP_TEST_STRICT=1` is what makes a missing interpreter a failure rather than a skip.
+
+### Before a release, by hand
+
+These are not in `npm test` on purpose: each needs a real engine or a deliberately broken peer.
+Each one is listed with the command that runs it and the line that says it passed.
+
+| What it settles | Command | Passing output |
+| --- | --- | --- |
+| The query half of the MCP server | register a throwaway SQLite source, then `node dev/mcp.test.mjs` | `22 passed, 0 failed` (not `11 passed … 1 skipped`) |
+| Real refresh cost on a real engine | `python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres --password testpass --database dbmcp_test --tables 60` | `checked 60`, `failed 0`, a `per-table timeout ≈ N ms` suggestion with a non-zero p95, and exit 0 |
+| The budget when the engine never answers | `python dev/manual/catalog-blackhole.py --kind postgres --budget-ms 3000` (repeat for `gauss`, `mysql`, `oracle`) | `PASS — returned inside the allowance, every table not checked`, `all not checked True`, exit 0 |
+| The connect deadline itself | `python dev/manual/connect-timeout.py --all --timeout-ms 2000` | one `PASS — gave up in N ms with the connect-timeout hint` per socket engine |
+| A real statement limit on MySQL | `python dev/manual/mysql-slow-select.py --limit-ms 100 --password testpass` | the scan stopped near 100 ms with error 3024; at `--limit-ms 500` the same scan completes in ~344 ms |
+| The statement limit on SQLite | `DB_MCP_STATEMENT_TIMEOUT_MS=500 python dev/manual/sqlite-interrupt.py` | `INTERRUPTED` |
+
+Two notes on reading those results.
+
+`catalog-smoke.py` exits non-zero when a run is not evidence: `checked 0`, a `checked` count
+that differs from `--tables`, or any failed table. The reasons go to stderr under
+`SMOKE FAILED:`, and a run where every failure was a `TypeError` also says so, because that
+one means the probe's own wrapper no longer matches `engines.describe_table`. That is not
+hypothetical: the wrapper kept the signature from before the per-call limit existed
+(`def timed(profile_arg, connection, table, schema=None)`), `refresh` calls
+`describe_table(..., timeout_ms=call_timeout)`, and every table raised
+`TypeError: timed() got an unexpected keyword argument 'timeout_ms'`. `refresh` counts a
+`TypeError` as a failed statement, so the run reported `checked 0`, `not checked 520` and
+empty percentiles — and exited 0, so a log line looked like a pass. Measured against the
+local PostgreSQL container, 60 tables: `checked 0` before, `checked 60` after
+(`total time 485 ms`, `p95 10.85 ms`, suggestions `per-table ≈ 1000 ms` / `budget ≈ 5000 ms`).
+`--self-check` runs the exit-code rule over four recorded summaries without touching a
+database, and it is part of `npm run test:docs`.
+
+`catalog-blackhole.py` gives a pass only to the run that proves the budget: `timedOut` true,
+`notChecked` equal to the table count, nothing read, no `error`, and an answer inside the
+allowance. Anything else is non-zero. A returned `error` — and a return without a timeout —
+print `UNEXPECTED` rather than `PASS`, because the call came back before the deadline and so
+says nothing about it. Before that rule, the `error` case was reported as
+`PASS (it returned) — but by failing to connect`, which made a probe pointed at a closed port
+(or at a wrong password) look green. Measured on this machine: a closed port
+(127.0.0.1:15999, budget 3000 ms) still comes back through the deadline path as
+`timedOut: true, checked 0, notChecked 10` after 8012 ms, so that path is hard to reach —
+`--kind bogus` reaches the second one and prints `UNEXPECTED` with exit 1. `--self-check`
+runs the three verdicts over recorded answers, and it is part of `npm run test:docs`.
+
 ## Releasing
 
 Release notes live in [`CHANGELOG.md`](../CHANGELOG.md), in the
@@ -397,7 +494,7 @@ one and turns `## [Unreleased]` into `## [0.9.8] - <today>`, opening a fresh
 to run when the section is empty, so a version cannot ship with nothing to say.
 
 The workflow then refuses to publish when the tag, `package.json` and the changelog
-disagree 鈥?it runs `node dev/changelog.mjs check`, extracts the section for the tag
+disagree — it runs `node dev/changelog.mjs check`, extracts the section for the tag
 with `node dev/changelog.mjs notes <version>`, runs `npm run test:ci`, publishes with
 `--provenance`, and polls the registry until the version appears. Local `npm publish`
 still works for the very first release, before a trusted publisher exists.
@@ -420,7 +517,7 @@ older than 0.6.4 predate the changelog; their notes are in the annotated tag obj
 which `git tag -l --format='%(contents)' v0.5.0` prints, and
 [design-notes.md](design-notes.md) narrates them.
 
-Keep `src/host.js`'s `PLUGIN_VERSION` in step with `package.json` 鈥?the panel and
+Keep `src/host.js`'s `PLUGIN_VERSION` in step with `package.json` — the panel and
 `/health` read it, and a mismatch ships a package that reports the previous version.
 That is what `bump.mjs` is for.
 
@@ -432,7 +529,7 @@ dsh plugin --profile desktop add dsh-db-mcp@0.9.8
 dsh plugin --profile desktop remove dsh-db-mcp
 ```
 
-Expect pnpm to print `Added 1 entry to minimumReleaseAgeExclude 鈥 when the version
+Expect pnpm to print `Added 1 entry to minimumReleaseAgeExclude …` when the version
 is younger than its 1440-minute cooldown: that line is pnpm recording a per-version
 exception so the explicit pin may install. See
 [guide.md](guide.md#install-and-upgrade) for the policy knobs.
