@@ -7216,6 +7216,10 @@ function groupTables(tables) {
           const data = await apiGet('/health')
           setState({ status: 'ready', data, error: null })
           if (data.settings) setSettings(data.settings)
+          /* Two of these routes only exist where DSH does. Asking anyway would
+             be answered with 404 `dsh_only` on every page load, which turns the
+             console into a list of things that are working as intended. */
+          const withoutDsh = data.standalone === true
           void apiGet(`/audit?limit=${AUDIT_PAGE}`)
             .then((payload) =>
               setAudit({
@@ -7228,12 +7232,14 @@ function groupTables(tables) {
           void apiGet('/python/env')
             .then((payload) => setEnv(payload))
             .catch(() => {})
-          void apiGet('/scopes')
-            .then((payload) => setScopes({ sessions: payload.sessions || [], archived: payload.archived || [] }))
-            .catch(() => {})
-          void apiGet('/http/status')
-            .then((payload) => setHttp(payload))
-            .catch(() => {})
+          if (!withoutDsh) {
+            void apiGet('/scopes')
+              .then((payload) => setScopes({ sessions: payload.sessions || [], archived: payload.archived || [] }))
+              .catch(() => {})
+            void apiGet('/http/status')
+              .then((payload) => setHttp(payload))
+              .catch(() => {})
+          }
           void apiGet('/clients')
             .then((payload) => setClients(payload))
             .catch(() => {})

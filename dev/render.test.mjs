@@ -1636,6 +1636,17 @@ check(
    letting a hand-written request see an empty list that looks like "no
    limits". */
 check('scopes card: the tools tab no longer carries it', !/tab !== 'tools' \? null : renderScopes\(\)/.test(source))
+/* A standalone page used to load and then ask for both anyway, so every first
+   paint logged two 404s from routes that are working exactly as intended. The
+   two reads are now behind the same flag the card is. */
+const loadBlock = source.slice(source.indexOf('const load = React.useCallback'), source.indexOf('}, [])', source.indexOf('const load = React.useCallback')))
+check(
+  'scopes card: a standalone page does not ask for the routes it was refused',
+  /const withoutDsh = data\.standalone === true/.test(loadBlock) &&
+    /if \(!withoutDsh\) \{\s*\n\s*void apiGet\('\/scopes'\)/.test(loadBlock) &&
+    loadBlock.indexOf("apiGet('/http/status')") > loadBlock.indexOf('if (!withoutDsh)'),
+  loadBlock.replace(/\s+/g, ' ').slice(0, 160),
+)
 check('scopes card: an empty list still renders the card', !/if \(list\.length === 0\) return null/.test(scopesCard), scopesCard.slice(0, 80))
 check('scopes card: the empty state has a line of its own', /empty \? t\('scopes\.empty'\)/.test(scopesCard))
 check('scopes card: the folded line counts conversations and rules', /fmt\(t\('scopes\.summary'\), \{ n: list\.length, rules \}\)/.test(scopesCard))
