@@ -717,6 +717,14 @@ async function main() {
       )
       check('the page may not be framed', /frame-ancestors 'none'/.test(String(pageHtml.headers['content-security-policy'])))
       check('no referrer leaves the page', String(pageHtml.headers['referrer-policy'] || '') === 'no-referrer')
+      /* A browser asks for /favicon.ico on its own. Without one the console
+         fills with a 404 on every load, and the CSP would refuse a remote icon
+         anyway, so the page carries its own and asks the network for nothing. */
+      check(
+        'the page declares an inline icon, so no browser asks for /favicon.ico',
+        /<link[^>]+rel="icon"[^>]+href="data:image\/svg\+xml,/.test(pageHtml.text),
+        (pageHtml.text.match(/<link[^>]+rel="icon"[^>]*>/) || [''])[0].slice(0, 80),
+      )
 
       const client = await raw(app.port, { path: '/client.js' })
       check('client.js is served to the browser too', client.status === 200 && client.text.length > 1000, `status=${client.status}`)
