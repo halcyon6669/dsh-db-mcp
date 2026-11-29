@@ -54,6 +54,17 @@ DB_MCP_PATH set the same four options through the environment.
 TRANSPORTS = {"stdio", "sse", "streamable-http"}
 DEFAULT_PATH = "/dsh-db-mcp"
 
+# Who may bypass the connect retry window. The panel's Test button is a person
+# asking *now*, so it must not be answered from a window an earlier automatic
+# attempt left behind. Nothing on the wire can distinguish that press from an
+# agent's call: both arrive as `test_connection` with `manual`, and the schema
+# has to keep advertising the argument because the panel sends it. The only
+# place the difference is real is *who started this process*. The Host sets
+# this variable for the stdio child it spawns itself, which is the child the
+# panel's Test button talks to; the HTTP child and an outside client's stdio
+# entry never carry it, so `manual` from them changes nothing.
+HOST_STDIO_MARKER = "DB_MCP_HOST_STDIO"
+
 
 def _transport_args(argv: list[str]) -> dict:
     """Parse the transport flags without pulling in argparse at import time."""
@@ -129,6 +140,22 @@ mcp = FastMCP(
     port=ARGS["port"],
     streamable_http_path=ARGS["path"],
 )
+
+
+def manual_probe_allowed() -> bool:
+    """Whether this process was started by the Host for the panel's own use.
+
+    The retry window exists so a burst of automatic attempts does not each wait
+    out the same connect deadline; a person pressing Test should always get a
+    real attempt. `manual` on the wire cannot express that difference — an agent
+    or any outside client can send it too — so the answer comes from how this
+    process was started: only the Host's own stdio child carries the marker, and
+    only over stdio. The HTTP endpoint is a listening port by definition, and an
+    outside client's stdio entry is spawned from a config file we do not control.
+    """
+    if ARGS["transport"] != "stdio":
+        return False
+    return (os.environ.get(HOST_STDIO_MARKER) or "").strip() == "1"
 
 
 def _row_default() -> int:
@@ -412,11 +439,15 @@ def test_connection(
     Returns the server banner, the connected user, the database/schema and how
     long the login took.
 
-    `manual` is set by the panel's Test button and is not something an agent
-    needs: it clears the retry window a previous timeout left on that datasource,
-    so an explicit press always gets a real attempt. Without it the window still
-    answers immediately, which is what keeps a burst of automatic attempts from
-    each waiting out the same deadline.
+    `manual` is set by the panel's Test button: it clears the retry window a
+    previous timeout left on that datasource, so an explicit press always gets a
+    real attempt. Without it the window still answers immediately, which is what
+    keeps a burst of automatic attempts from each waiting out the same deadline.
+
+    Only the Host's own stdio child — the one the panel talks to — honours it.
+    Over HTTP, or from a client that spawned this process from its own config,
+    `manual` is accepted and ignored, so no outside caller can decide to skip the
+    window.
     """
     try:
         if kind and config is not None:
@@ -425,7 +456,7 @@ def test_connection(
         else:
             profile, secrets = store.resolve(datasource)
             secret = password if password is not None else store.password_of(profile, secrets)
-        result = engines.probe(profile, secret, manual=manual is True)
+        result = engines.probe(profile, secret, manual=manual is True and manual_probe_allowed())
         return {**result, "datasource": _source(profile)}
     except Exception as error:  # noqa: BLE001 - reported as structured data
         payload = _error(error)

@@ -410,6 +410,26 @@ function safeParameters(inputSchema) {
 }
 
 /**
+ * The schema the agent sees for one tool.
+ *
+ * `test_connection` carries `manual` for the panel's Test button, and the panel
+ * is not an agent: it reaches this bridge through `callTool`, which passes the
+ * flag through untouched. Nothing good comes of advertising it here — a model
+ * that sent `manual: true` would be asking to skip a retry window it has no
+ * business knowing about — so it is dropped from the published parameters too,
+ * not just from the arguments (see `withoutManualPress`).
+ */
+function agentParameters(tool, parameters) {
+  if (tool.name !== 'test_connection') return parameters;
+  if (!parameters.properties || !parameters.properties.manual) return parameters;
+  const { manual, ...properties } = parameters.properties;
+  void manual;
+  const next = { ...parameters, properties };
+  if (Array.isArray(next.required)) next.required = next.required.filter((name) => name !== 'manual');
+  return next;
+}
+
+/**
  * Whether one call counts as a success in the audit log.
  *
  * A tool reports a failure two ways: by raising (the Host catches it and passes
@@ -426,6 +446,24 @@ export function auditOk(outcome, error) {
   const parsed = outcome && outcome.parsed;
   if (parsed && typeof parsed === 'object' && parsed.ok === false) return false;
   return true;
+}
+
+/**
+ * Drop `manual` from a call an agent made.
+ *
+ * The same stdio child serves two callers: the panel's Test button, meaning "a
+ * person is asking now, so skip the retry window", and the agent, which is not a
+ * person and has no business skipping it. The Python child cannot tell them apart
+ * — it only knows the Host started it — so the distinction has to be made here,
+ * where the caller is known. `execute` is the agent's only way in; the panel
+ * reaches the same tool through `callTool`, which is untouched.
+ */
+export function withoutManualPress(name, args) {
+  if (name !== 'test_connection') return args;
+  if (!args || typeof args !== 'object' || !('manual' in args)) return args;
+  const { manual, ...rest } = args;
+  void manual;
+  return rest;
 }
 
 /**
@@ -755,7 +793,7 @@ export function createBridge({
       return service.register({
         name,
         description,
-        parameters: safeParameters(tool.inputSchema),
+        parameters: agentParameters(tool, safeParameters(tool.inputSchema)),
         timeoutMs: TOOL_TIMEOUT_MS,
         isConcurrencySafe: () => true,
         output: {
@@ -767,7 +805,7 @@ export function createBridge({
           const allowed = await allowedSources(exec);
           const scoped = applyScope(allowed, tool.name, call);
           if (scoped.error) return scoped.error;
-          const result = await invoke(tool.name, scoped.args);
+          const result = await invoke(tool.name, withoutManualPress(tool.name, scoped.args));
           let value = result.parsed;
           if (!value) value = result.text ? { ok: true, text: result.text } : { ok: true, content: result.content ?? [] };
           if (allowed && tool.name === 'list_datasources' && Array.isArray(value.datasources)) {
@@ -837,6 +875,12 @@ export function createBridge({
           PYTHONIOENCODING: 'utf-8',
           PYTHONUTF8: '1',
           DB_MCP_RUNTIME: runtimeDir,
+          /* This is the child the panel's Test button talks to, and the only one
+             whose `manual` argument is honoured: the server checks for this
+             marker, so the HTTP child below and any client that spawns
+             `server/main.py` from its own config cannot bypass the retry window
+             by sending `manual` themselves. */
+          DB_MCP_HOST_STDIO: '1',
         },
         label: `db-mcp (${candidate})`,
       });

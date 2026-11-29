@@ -137,7 +137,11 @@ The cap and the retry pause are both **per datasource**:
   database. A person pressing Test in the panel is asking a question now, so
   `test_connection` with `manual: true` clears the window for that source first and
   really connects; if that attempt times out too, the window is armed again. The panel
-  always sends the flag, an agent never needs to.
+  always sends the flag, an agent never needs to — and could not make it count if it
+  did: the server honours it only in the stdio child the Host started
+  (`DB_MCP_HOST_STDIO=1`), so the HTTP endpoint and any client-spawned entry ignore it,
+  and the Host strips it from the agent's path before the call leaves. The published
+  schema does not offer it either.
 
 Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into

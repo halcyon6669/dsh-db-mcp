@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
 import { createHost } from '../src/host.js'
-import { auditOk } from '../src/tools.js'
+import { auditOk, withoutManualPress } from '../src/tools.js'
 
 let passed = 0
 let failed = 0
@@ -156,6 +156,18 @@ try {
     auditOk({ parsed: { rows: 0 } }, null) === true && auditOk({ parsed: null }, null) === true,
   )
   check('no outcome at all is a success', auditOk(undefined, null) === true)
+
+  // The panel's Test button and the agent share one tool. Only the panel reaches
+  // it through `callTool`; the agent goes through `execute`, which drops the flag
+  // before the call is made. The Python side then decides from how it was
+  // started, so an outside client's `manual` is inert too.
+  const agentCall = withoutManualPress('test_connection', { datasource: 'shop', manual: true })
+  check('the agent cannot ask to skip the retry window', !('manual' in agentCall) && agentCall.datasource === 'shop')
+  check(
+    'other tools are handed through untouched',
+    withoutManualPress('execute_sql', { sql: 'select 1', manual: true }).manual === true,
+  )
+  check('a call without the flag is not rewritten', withoutManualPress('test_connection', { datasource: 'shop' }).datasource === 'shop')
 
   const env = await get('/python/env')
   check(
