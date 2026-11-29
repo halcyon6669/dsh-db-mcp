@@ -19,12 +19,14 @@
  * a page that merely stops drawing a button still has a route behind it.
  */
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { SESSION_HEADER, start } from '../ui/server.mjs'
+import { resolveTestPython } from './python.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const root = join(here, '..')
@@ -348,6 +350,60 @@ function fakeDbeaver(dir) {
 function deadPid() {
   const child = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
   return child.pid
+}
+
+/** A socket that accepts a connection and then says nothing, ever. */
+function silentListener() {
+  const sockets = new Set()
+  const server = createServer((socket) => {
+    sockets.add(socket)
+    socket.on('error', () => {})
+    socket.on('close', () => sockets.delete(socket))
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', () => {
+      resolve({
+        port: server.address().port,
+        close: () =>
+          new Promise((done) => {
+            for (const socket of sockets) socket.destroy()
+            server.close(() => done())
+          }),
+      })
+    })
+  })
+}
+
+/**
+ * Point a sandbox runtime at the interpreter that has the server's drivers.
+ *
+ * `createHost` looks for `<runtime>/.venv` before falling back to `python` on
+ * PATH, so a link is enough — the same discovery a real user's runtime gets
+ * from `dsh-db-mcp setup`, without paying for a second venv per test. The link
+ * is removed before the sandbox is deleted, because a recursive delete that
+ * followed it would take the real venv with it.
+ */
+function linkVenv(runtime) {
+  const found = resolveTestPython()
+  if (!found || !/\.venv[\\/]/.test(found.python)) return null
+  const venvRoot = dirname(dirname(found.python))
+  const link = join(runtime, '.venv')
+  try {
+    symlinkSync(venvRoot, link, 'junction')
+  } catch {
+    return null
+  }
+  return {
+    python: found.python,
+    remove: () => {
+      try {
+        unlinkSync(link)
+      } catch {
+        /* already gone */
+      }
+    },
+  }
 }
 
 function alive(pid) {
@@ -769,6 +825,95 @@ async function main() {
       check('the page sees the two calls', audit.json && audit.json.entries && audit.json.entries.length >= 2, JSON.stringify(audit.json && audit.json.entries && audit.json.entries.length))
     } finally {
       if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 9b. the Test button is a person: it skips the retry window ------- */
+  {
+    /* A source whose server accepts the connection and then says nothing. The
+       point is not that it fails — it is WHEN: the first automatic attempt pays
+       the connect timeout and arms the window, a second automatic attempt is
+       answered from the window immediately, and a press of Test pays the timeout
+       again because a person asked for a fresh try. Timing is the only way to
+       tell the three apart, so the numbers below are the assertions. */
+    const ATTEMPT_MS = 1000
+    const box = sandbox()
+    const silent = await silentListener()
+    let app
+    let venv
+    try {
+      writeFileSync(
+        join(box.runtime, 'datasources.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          datasources: [
+            {
+              id: 'cold',
+              name: 'Cold',
+              kind: 'mysql',
+              config: { host: '127.0.0.1', port: silent.port, database: 'probe', user: 'probe' },
+              readOnly: true,
+              isDefault: true,
+            },
+          ],
+        }),
+        'utf8',
+      )
+      writeFileSync(
+        join(box.runtime, 'settings.json'),
+        JSON.stringify({ allowWrite: false, catalog: { connectTimeoutMs: 2000, connectCooldownMs: 60_000 } }),
+        'utf8',
+      )
+      venv = linkVenv(box.runtime)
+      if (!venv && process.env.DB_MCP_TEST_STRICT === '1') {
+        /* CI installs the runtime venv on purpose. If it is missing here, the
+           case would quietly pass by not running — exactly the green green that
+           `dev/python.mjs` exists to prevent. */
+        check('the Test button skips the retry window', false, 'DB_MCP_TEST_STRICT=1 but no runtime venv interpreter was found')
+      } else if (!venv) {
+        skip('the Test button skips the retry window', 'no interpreter with the server drivers is available')
+      } else {
+        app = await start({ dir: box.runtime })
+        /* Wait for the child before timing anything: process start is not what
+           this test measures. */
+        await api(app, '/health', { headers: page(app) })
+
+        const automatic = () =>
+          api(app, '/mcp/call', {
+            method: 'POST',
+            headers: page(app),
+            body: { tool: 'test_connection', arguments: { datasource: 'cold' } },
+          })
+        const press = () =>
+          api(app, '/datasources/test', { method: 'POST', headers: page(app), body: { id: 'cold' } })
+
+        const startedFirst = Date.now()
+        const first = await automatic()
+        const firstMs = Date.now() - startedFirst
+        check('an automatic attempt waits for the connection', firstMs >= ATTEMPT_MS, `ms=${firstMs}`)
+        check('that attempt reports a timeout, not a retry window', !/秒后可重试|retry in about/.test(first.text), first.text.slice(0, 160))
+
+        const startedSecond = Date.now()
+        const second = await automatic()
+        const secondMs = Date.now() - startedSecond
+        check('a second automatic attempt is answered from the window', secondMs < ATTEMPT_MS, `ms=${secondMs}`)
+        check('the window answer names itself', /秒后可重试|retry in about/.test(second.text), second.text.slice(0, 160))
+
+        const startedPress = Date.now()
+        const pressed = await press()
+        const pressMs = Date.now() - startedPress
+        check('the panel Test button waits for the connection again', pressMs >= ATTEMPT_MS, `ms=${pressMs}`)
+        check(
+          'the press is a real attempt, not the window talking',
+          pressed.status === 200 && !/秒后可重试|retry in about/.test(pressed.text),
+          `status=${pressed.status} body=${pressed.text.slice(0, 160)}`,
+        )
+      }
+    } finally {
+      if (app) await app.close()
+      if (venv) venv.remove()
+      await silent.close()
       box.remove()
     }
   }
