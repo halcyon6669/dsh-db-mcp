@@ -27,6 +27,9 @@
   "homepage": "https://github.com/halcyon6669/dsh-db-mcp#readme",
   "type": "module",
   "icon": "icon.svg",
+  "bin": {
+    "dsh-db-mcp": "./bin/dsh-db-mcp.js"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -35,6 +38,7 @@
   },
   "files": [
     "index.js",
+    "bin/*.js",
     "src/*.js",
     "client.js",
     "locale/*.json",
