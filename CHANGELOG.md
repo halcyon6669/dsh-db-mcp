@@ -92,6 +92,18 @@ report of each version in more detail.
   switch still lands off.
 
 ### Changed
+- **A stored password no longer follows a source that has been pointed somewhere else.**
+  Editing a source's engine, host, port, database or user used to leave the saved password
+  in place, so the next test or query sent the old host's password to the new one; and
+  `/datasources/test` with an `id` always used the stored secret, which meant an Edit form
+  that had been repointed still logged in with the old password and a freshly typed one was
+  ignored outright. Now a target change deletes the stored password on save (the answer
+  carries `secret: { cleared, moved, needsPassword }` and the panel says so), a password
+  typed in the same save is the one stored, and a test uses a typed password in preference
+  to the stored one. Renaming a source or flipping `readOnly`/`allowDdl` is not a target
+  change and keeps the secret. **This changes the DSH panel too, on purpose**: its password
+  hint now appears only while the target is unchanged, and a moved target asks for the
+  password again instead of quietly reusing it.
 - **Audit: an old or hand-written stdio entry without `DB_MCP_AUDIT=1` does not log.**
   The Python child only writes audit lines when that variable is set. Entries written by
   older releases, or a hand-written `python server/main.py` entry, lack it and therefore

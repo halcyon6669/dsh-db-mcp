@@ -89,6 +89,12 @@ A connection already registered â€” same kind, hosts, port, database and user â€
 refused with the id that already holds it, so importing twice does not produce a
 duplicate.
 
+A stored password belongs to the connection it was typed for. `edit` asks for the
+target first, and when you change the engine, host, port, database or user it drops
+the stored password and tells you to enter it again; pressing Enter in that situation
+saves the new target without a password rather than sending the old one to a new
+server. A password you type during the same `edit` is the one that gets stored.
+
 ## Testing
 
 `test <id>` runs the real login through the same Python drivers the tools use, not

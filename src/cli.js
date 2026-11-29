@@ -430,6 +430,12 @@ async function commandEdit(flags, positional) {
   const body = unwrap(await host.cli.addDatasource(payload), "datasource save");
   const saved = body.datasource || body;
   stdout(`updated ${saved.id}`);
+  // The connection target moved, so the stored password no longer belongs to it.
+  // Say so: the next `test` will otherwise fail for a reason that looks unrelated.
+  if (body.secret && body.secret.needsPassword === true) {
+    stderr("The connection changed, so the stored password was cleared. Set it again with:");
+    stderr(`  printf '%s\\n' "$DB_PASSWORD" | dsh-db-mcp edit ${saved.id} --password-stdin`);
+  }
   if (flags.json) stdout(JSON.stringify(body, null, 2));
 }
 
