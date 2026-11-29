@@ -1,31 +1,39 @@
 /**
- * Tests for the prototype web server that stands in for DSH.
+ * Tests for the standalone web server behind `dsh-db-mcp ui`.
  *
- * Two rules, both about not touching what somebody actually uses:
+ * The point of this page is that it works without DSH. The point of these tests
+ * is that "without DSH" does not also mean "without any of the guards DSH gets
+ * from living inside it": a page on 127.0.0.1 is reachable by every other
+ * program on the machine and by every other web page in the same browser, so
+ * the token, the Host check and the Origin check are the whole difference
+ * between a management page and a remote-controlled one.
  *
- *   1. no runtime directory means "stop", not "use ~/.dsh/db-mcp". A page that
- *      silently opens the real registry is one careless command away from an
- *      edit nobody meant to make, so the failure has to be loud and early.
- *   2. the import scan reads the directory it was given. The real DBeaver
- *      workspace holds live credentials; a demo must be able to run against a
- *      fabricated one, and this proves the flag is wired all the way through to
- *      the route that answers the panel.
+ * Two kinds of check live here:
  *
- * Both are exercised against the real server — the process, not the module's
- * source — because the exit status and stderr are part of the contract.
+ *   - HTTP behaviour, driven in-process through `start()` so a request can be
+ *     written by hand with a wrong Host, a missing Origin or no token;
+ *   - process behaviour, driven by spawning the real entry point, because the
+ *     terminal requirement and the exit status are part of the contract.
+ *
+ * Every check that hides something asserts the REFUSAL, not the hidden control:
+ * a page that merely stops drawing a button still has a route behind it.
  */
-import { spawn } from 'node:child_process'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { SESSION_HEADER, start } from '../ui/server.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const serverFile = join(here, '..', 'ui', 'server.mjs')
+const root = join(here, '..')
+const serverFile = join(root, 'ui', 'server.mjs')
 
 let passed = 0
 let failed = 0
 const failures = []
+const skipped = []
 
 function check(name, condition, detail) {
   if (condition) {
@@ -38,76 +46,277 @@ function check(name, condition, detail) {
   }
 }
 
-function sandbox() {
-  const dir = mkdtempSync(join(tmpdir(), 'dbmcp-ui-'))
-  return { dir, remove: () => rmSync(dir, { recursive: true, force: true }) }
+function skip(name, why) {
+  skipped.push(`${name} — ${why}`)
+  console.log(`  skip ${name} — ${why}`)
 }
 
-/** Run the server until it exits or says where it listens. */
-function run(args, env = {}) {
-  return new Promise((resolve) => {
-    const child = spawn(process.execPath, [serverFile, ...args], {
-      cwd: join(here, '..'),
-      env: { ...process.env, ...env },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    })
-    let stdout = ''
-    let stderr = ''
-    let settled = false
-    const finish = (code, signal) => {
-      if (settled) return
-      settled = true
-      resolve({ code, signal, stdout, stderr })
-    }
-    child.stdout.on('data', (chunk) => {
-      stdout += String(chunk)
-      const match = /prototype ui: (http:\/\/\S+)/.exec(stdout)
-      if (match) {
-        child.kill()
-        finish(0, 'listening')
-        child.__url = match[1]
-      }
-    })
-    child.stderr.on('data', (chunk) => {
-      stderr += String(chunk)
-    })
-    child.on('exit', (code, signal) => finish(code, signal))
-    setTimeout(() => {
-      child.kill()
-      finish(null, 'timeout')
-    }, 20000)
-    child.url = () => child.__url
+function sandbox() {
+  const dir = mkdtempSync(join(tmpdir(), 'dbmcp-ui-'))
+  const runtime = join(dir, 'runtime')
+  mkdirSync(runtime, { recursive: true })
+  return { dir, runtime, remove: () => rmSync(dir, { recursive: true, force: true }) }
+}
+
+/**
+ * One request written by hand: node's `fetch` refuses to set `Host` and adds an
+ * `Origin` of its own, and those two headers are exactly what has to be varied.
+ */
+function raw(port, { method = 'GET', path = '/', headers = {}, body = null } = {}) {
+  return new Promise((resolve, reject) => {
+    const payload = body === null ? null : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        method,
+        path,
+        headers: {
+          ...(payload ? { 'content-type': 'application/json', 'content-length': payload.length } : {}),
+          ...headers,
+        },
+      },
+      (response) => {
+        let text = ''
+        response.on('data', (chunk) => {
+          text += String(chunk)
+        })
+        response.on('end', () => {
+          let json = null
+          try {
+            json = JSON.parse(text)
+          } catch {
+            json = null
+          }
+          resolve({ status: response.statusCode, headers: response.headers, text, json })
+        })
+      },
+    )
+    req.on('error', reject)
+    if (payload) req.write(payload)
+    req.end()
   })
 }
 
-/** Start it and keep it running long enough to talk to. */
-function start(args, env = {}) {
-  return new Promise((resolve, reject) => {
+/** The headers a legitimate page would send: the token, and this exact origin. */
+function page(app, extra = {}) {
+  return { [SESSION_HEADER]: app.token, origin: app.origin, ...extra }
+}
+
+function api(app, path, options = {}) {
+  return raw(app.port, {
+    path: `/plugins/db-mcp/api${path}`,
+    ...options,
+    headers: { ...(options.headers || {}) },
+  })
+}
+
+/**
+ * Run `ui/shell.js` the way a browser would, against a fake DOM and a recording
+ * fetch. Returns a handle whose `settle()` reports what the shell ended up
+ * doing, and the headers it put on the panel's own first request.
+ *
+ * `window` is the context's global object on purpose: the shell is written for
+ * a browser, where `window.location`, `window.fetch` and the bare `fetch` are
+ * the same thing. A context that made them different would test a different
+ * program.
+ */
+async function openShell({ hash = '', stored = null, answer = { status: 200, body: {} } } = {}) {
+  const element = () => ({
+    children: [],
+    style: {},
+    textContent: '',
+    attributes: {},
+    setAttribute(name, value) {
+      this.attributes[name] = String(value)
+    },
+    getAttribute(name) {
+      return this.attributes[name]
+    },
+    appendChild(child) {
+      this.children.push(child)
+      return child
+    },
+    querySelector(selector) {
+      const marker = selector.replace(/^\[|\]$/g, '')
+      return this.children.find((child) => marker in child.attributes) || null
+    },
+  })
+
+  const pageRoot = element()
+  const record = { exchanges: 0, hashAtExchange: null, apiHeaders: [], apiCalls: 0 }
+
+  const storage = new Map()
+  if (stored !== null) storage.set('db-mcp-ui-token', stored)
+
+  const context = {
+    console,
+    setTimeout,
+    clearTimeout,
+    URL,
+    Headers,
+    JSON,
+    Promise,
+    Error,
+    String,
+    Object,
+    Array,
+    Set,
+    Math,
+    Number,
+    Date,
+    RegExp,
+    isNaN,
+    parseInt,
+    encodeURIComponent,
+    decodeURIComponent,
+    navigator: { language: 'en-US' },
+    document: {
+      readyState: 'complete',
+      documentElement: { style: { colorScheme: 'light', setProperty: () => {} } },
+      getElementById: (id) => (id === 'root' ? pageRoot : null),
+      createElement: () => element(),
+      addEventListener: () => {},
+    },
+    localStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => storage.set(key, String(value)),
+      removeItem: (key) => storage.delete(key),
+    },
+  }
+
+  const location = {
+    hash,
+    pathname: '/',
+    search: '',
+    origin: 'http://127.0.0.1:1',
+    href: `http://127.0.0.1:1/${hash}`,
+  }
+  const history = {
+    replaceState: (_state, _title, url) => {
+      location.href = `http://127.0.0.1:1${url}`
+      location.hash = ''
+      location.pathname = String(url || '/').split('?')[0]
+      location.search = url && url.includes('?') ? '?' + url.split('?')[1] : ''
+    },
+  }
+
+  context.window = context
+  context.location = location
+  context.history = history
+  /* The shell refuses to run at all without the two React globals, and this
+     harness is about the session, not about rendering. A module-shaped stub is
+     enough: mount() failing afterwards is swallowed by boot().catch, which is
+     exactly the "panel never rendered" case these checks do not assert. */
+  context.React = { createElement: () => null }
+  context.ReactDOM = { createRoot: () => ({ render: () => {} }) }
+
+  /* The one network boundary: the shell's ticket exchange, and whatever the
+     panel asks for afterwards. Both record what actually crossed. */
+  context.fetch = async (input, init = {}) => {
+    const url = typeof input === 'string' ? input : input && input.url
+    const options = init || {}
+    const path = (() => {
+      try {
+        return new URL(url, location.origin).pathname
+      } catch {
+        return ''
+      }
+    })()
+
+    if (path === '/ui/session') {
+      record.exchanges += 1
+      record.hashAtExchange = context.location.hash
+      const body = answer && answer.body ? answer.body : {}
+      return {
+        ok: answer.status === 200,
+        status: answer.status,
+        json: async () => body,
+      }
+    }
+
+    record.apiCalls += 1
+    const headers = new Headers(options.headers || {})
+    const token = headers.get('x-db-mcp-token')
+    record.apiHeaders.push(token)
+    const status = scenarioStatus
+    return {
+      ok: status === 200,
+      status,
+      json: async () => ({ ok: status === 200 }),
+    }
+  }
+
+  /* A panel request to this path answers the way the chosen scenario says the
+     server would: a good token works, a stale one is 401. */
+  let scenarioStatus = 200
+  if (stored !== null && answer.status === 401) scenarioStatus = 401
+
+  const vm = await import('node:vm')
+  vm.createContext(context)
+  const source = readFileSync(join(root, 'ui', 'shell.js'), 'utf8')
+  let thrown = null
+  try {
+    vm.runInContext(source, context, { filename: 'ui/shell.js' })
+  } catch (error) {
+    thrown = error
+  }
+
+  return {
+    async settle() {
+      /* Let boot() run: startSession resolves, then mount() fails because no
+         client.js was loaded — that failure is the harness's, not the shell's,
+         so it is swallowed by boot().catch and must not be read as a refusal. */
+      for (let tick = 0; tick < 8; tick += 1) await new Promise((resolve) => setTimeout(resolve, 0))
+      if (thrown) throw thrown
+
+      /* Now make the request the panel would make first. This is what proves
+         the wrapper, not just the exchange. */
+      record.headerSent = false
+      try {
+        await context.window.fetch('/plugins/db-mcp/api/health', { headers: { accept: 'application/json' } })
+        record.headerSent = record.apiHeaders.length > 0 && record.apiHeaders[record.apiHeaders.length - 1] !== null
+      } catch {
+        record.headerSent = false
+      }
+
+      return {
+        header: record.apiHeaders.length ? record.apiHeaders[record.apiHeaders.length - 1] : null,
+        headerSent: record.headerSent === true,
+        apiHeaders: record.apiHeaders,
+        exchanges: record.exchanges,
+        hash: context.location.hash,
+        storedAfter: storage.has('db-mcp-ui-token') ? storage.get('db-mcp-ui-token') : null,
+        refused: Boolean(pageRoot.querySelector('[data-dbmcp-startup-error]')),
+        expired: Boolean(pageRoot.querySelector('[data-dbmcp-session-error]')),
+      }
+    },
+    dispose() {
+      storage.clear()
+    },
+  }
+}
+
+/** Run the real entry point until it exits. */
+function runProcess(args, env = {}) {
+  return new Promise((resolve) => {
     const child = spawn(process.execPath, [serverFile, ...args], {
-      cwd: join(here, '..'),
+      cwd: root,
       env: { ...process.env, ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     let stdout = ''
     let stderr = ''
-    const timer = setTimeout(() => {
-      child.kill()
-      reject(new Error(`the server did not start: ${stderr || stdout}`))
-    }, 30000)
+    const timer = setTimeout(() => child.kill(), 20000)
     child.stdout.on('data', (chunk) => {
       stdout += String(chunk)
-      const match = /prototype ui: (http:\/\/\S+)/.exec(stdout)
-      if (match) {
-        clearTimeout(timer)
-        resolve({ child, url: match[1], stderr: () => stderr })
-      }
     })
     child.stderr.on('data', (chunk) => {
       stderr += String(chunk)
     })
-    child.on('exit', (code) => {
+    child.on('exit', (code, signal) => {
       clearTimeout(timer)
-      reject(new Error(`the server exited ${code}: ${stderr}`))
+      resolve({ code, signal, stdout, stderr })
     })
   })
 }
@@ -135,127 +344,545 @@ function fakeDbeaver(dir) {
   return dir
 }
 
+/** A pid that is certainly gone: a child we started and let exit. */
+function deadPid() {
+  const child = spawnSync(process.execPath, ['-e', ''], { stdio: 'ignore' })
+  return child.pid
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code !== 'ESRCH'
+  }
+}
+
 async function main() {
   console.log('ui/server.mjs')
 
-  /* --- 1. no runtime directory: refuse, do not assume ------------------- */
+  /* --- 1. without a directory it refuses and explains -------------------- */
   {
     /* CI exports DB_MCP_RUNTIME for the whole job, and the server treats that
-       variable as an explicit choice — so the "nothing was named" case has to
-       clear it here rather than inherit the runner's. */
-    const unnamed = { DB_MCP_RUNTIME: '' }
-    const plain = await run([], unnamed)
+       variable as an explicit choice — so "nothing was named" has to clear it
+       here rather than inherit the runner's. */
+    const plain = await runProcess([], { DB_MCP_RUNTIME: '' })
     check('no --dir exits non-zero', plain.code !== 0, `code=${plain.code} signal=${plain.signal}`)
     check(
-      'no --dir names the flag and the variable',
-      /--dir/.test(plain.stderr) && /DB_MCP_RUNTIME/.test(plain.stderr),
+      'no --dir needs a terminal, because the start link is one-time',
+      /interactive terminal/.test(plain.stderr),
       plain.stderr.trim().split('\n')[0],
+    )
+    check('no --dir prints no address on stdout', !/http:\/\/127\.0\.0\.1/.test(plain.stdout), plain.stdout.trim())
+
+    /* The refusal has to name both ways of naming it, and the lack of a
+       default, or the message does not tell the reader what to do. */
+    let direct = null
+    try {
+      await start({})
+    } catch (error) {
+      direct = error
+    }
+    check('start() without a directory rejects', Boolean(direct), direct ? 'rejected' : 'resolved')
+    check(
+      'the rejection names --dir and the variable',
+      Boolean(direct) && /--dir/.test(direct.message) && /DB_MCP_RUNTIME/.test(direct.message),
+      direct ? direct.message : '',
     )
     check(
-      'no --dir says why there is no default',
-      /no default/.test(plain.stderr),
-      plain.stderr.trim().split('\n')[0],
+      'the rejection says there is no default',
+      Boolean(direct) && /no default/.test(direct.message),
+      direct ? direct.message : '',
     )
-    check('no --dir starts nothing', !/prototype ui:/.test(plain.stdout), plain.stdout.trim())
-    check('no --dir prints nothing on stdout', plain.stdout.trim() === '', JSON.stringify(plain.stdout))
+    check('the rejection carries a code a caller can branch on', Boolean(direct) && direct.code === 'no_runtime_dir')
 
-    const empty = await run(['--dir', ''], unnamed)
-    check('an empty --dir is refused too', empty.code !== 0, `code=${empty.code}`)
+    let empty = null
+    try {
+      await start({ dir: '' })
+    } catch (error) {
+      empty = error
+    }
+    check('an empty --dir is refused too', Boolean(empty) && empty.code === 'no_runtime_dir')
   }
 
-  /* --- 1b. the variable counts as naming it ----------------------------- */
+  /* --- 2. the token is the only way in ---------------------------------- */
   {
     const box = sandbox()
-    const runtime = join(box.dir, 'runtime')
-    mkdirSync(runtime, { recursive: true })
     let app
     try {
-      app = await start([], { DB_MCP_RUNTIME: runtime, DB_MCP_TEST_STRICT: '' })
-      check('DB_MCP_RUNTIME alone is enough to start', Boolean(app.url), app.url)
-      const health = await (await fetch(`${app.url}plugins/db-mcp/api/health`)).json()
+      app = await start({ dir: box.runtime })
+      check('the start URL carries the ticket in the fragment', /\/#t=[\w-]+$/.test(app.startUrl), app.startUrl)
       check(
-        'the variable decides the directory',
-        JSON.stringify(health).includes(runtime.replace(/\\/g, '\\\\')),
-        JSON.stringify(health).slice(0, 160),
+        'the ticket never reaches the server',
+        !(await raw(app.port, { path: '/plugins/db-mcp/api/datasources' })).text.includes(app.ticket),
       )
+
+      const noToken = await api(app, '/datasources')
+      check(
+        'GET without a token is refused, not served',
+        noToken.status === 401 && noToken.json && noToken.json.code === 'bad_token',
+        `status=${noToken.status} body=${noToken.text.slice(0, 120)}`,
+      )
+
+      const wrong = await api(app, '/datasources', { headers: { [SESSION_HEADER]: 'nope' } })
+      check('a wrong token is refused', wrong.status === 401 && wrong.json.code === 'bad_token', `status=${wrong.status}`)
+
+      const swapped = await raw(app.port, {
+        path: '/plugins/db-mcp/api/datasources',
+        headers: { authorization: `Bearer ${app.token}` },
+      })
+      check(
+        'a token in the wrong place does not count',
+        swapped.status === 401,
+        `status=${swapped.status}`,
+      )
+
+      const exchange = await raw(app.port, {
+        method: 'POST',
+        path: '/ui/session',
+        headers: { origin: app.origin },
+        body: { ticket: app.ticket },
+      })
+      check('the ticket exchanges for a token once', exchange.status === 200 && exchange.json.token === app.token, `status=${exchange.status}`)
+      check('the exchange reports it happened', app.exchanged === true)
+
+      const replay = await raw(app.port, {
+        method: 'POST',
+        path: '/ui/session',
+        headers: { origin: app.origin },
+        body: { ticket: app.ticket },
+      })
+      check(
+        'the same start link cannot be used twice',
+        replay.status === 403 && replay.json.code === 'bad_ticket',
+        `status=${replay.status} body=${replay.text.slice(0, 120)}`,
+      )
+
+      const forged = await raw(app.port, {
+        method: 'POST',
+        path: '/ui/session',
+        headers: { origin: app.origin },
+        body: { ticket: 'not-the-ticket' },
+      })
+      check('a forged ticket is refused', forged.status === 403 && forged.json.code === 'bad_ticket', `status=${forged.status}`)
+
+      const served = await api(app, '/datasources', { headers: page(app) })
+      check('the token lets the page read', served.status === 200 && Array.isArray(served.json.datasources), `status=${served.status}`)
     } finally {
-      if (app) app.child.kill()
+      if (app) await app.close()
       box.remove()
     }
   }
 
-  /* --- 2. a fabricated DBeaver directory is what the scan reads --------- */
+  /* --- 3. Host and Origin: a rebound name or another page gets nothing --- */
   {
     const box = sandbox()
-    const runtime = join(box.dir, 'runtime')
-    const workspace = fakeDbeaver(join(box.dir, 'dbeaver'))
-    mkdirSync(runtime, { recursive: true })
     let app
     try {
-      app = await start(['--dir', runtime, '--dbeaver', workspace])
-      const answer = await fetch(`${app.url}plugins/db-mcp/api/dbeaver/scan`)
-      const body = await answer.json()
-      check('the route answers', answer.status === 200, `status=${answer.status}`)
-      /* The response nests the rows: each file holds its connections. */
-      const connections = (body.sources || []).flatMap((source) => source.connections || [])
+      app = await start({ dir: box.runtime })
+      const foreign = await raw(app.port, {
+        path: '/plugins/db-mcp/api/datasources',
+        headers: { host: 'evil.example', [SESSION_HEADER]: app.token },
+      })
+      check(
+        'a foreign Host header is refused even with the token',
+        foreign.status === 421,
+        `status=${foreign.status} body=${foreign.text.slice(0, 120)}`,
+      )
+
+      const loopbackName = await raw(app.port, {
+        path: '/plugins/db-mcp/api/datasources',
+        headers: { host: `localhost:${app.port}`, [SESSION_HEADER]: app.token },
+      })
+      check(
+        'localhost is not 127.0.0.1 here, so it is refused too',
+        loopbackName.status === 421,
+        `status=${loopbackName.status}`,
+      )
+
+      const noOrigin = await api(app, '/settings', { method: 'POST', headers: { [SESSION_HEADER]: app.token }, body: { auditLog: true } })
+      check(
+        'a write without an Origin is refused',
+        noOrigin.status === 403 && noOrigin.json.code === 'bad_origin',
+        `status=${noOrigin.status} body=${noOrigin.text.slice(0, 120)}`,
+      )
+
+      const wrongOrigin = await api(app, '/settings', {
+        method: 'POST',
+        headers: { [SESSION_HEADER]: app.token, origin: 'http://evil.example' },
+        body: { auditLog: true },
+      })
+      check('a write from another origin is refused', wrongOrigin.status === 403 && wrongOrigin.json.code === 'bad_origin', `status=${wrongOrigin.status}`)
+
+      const goodOrigin = await api(app, '/settings', { method: 'POST', headers: page(app), body: { auditLog: true } })
+      check('the page itself may write', goodOrigin.status === 200 && goodOrigin.json.ok === true, `status=${goodOrigin.status}`)
+
+      const sessionNoOrigin = await raw(app.port, { method: 'POST', path: '/ui/session', body: { ticket: app.ticket } })
+      check('the exchange needs an Origin as well', sessionNoOrigin.status === 403 && sessionNoOrigin.json.code === 'bad_origin', `status=${sessionNoOrigin.status}`)
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 4. what DSH adds is refused at the API, not just hidden ---------- */
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      const health = await api(app, '/health', { headers: page(app) })
+      check('health answers without a Python process', health.status === 200, `status=${health.status}`)
+      check('health says this page runs standalone', health.json && health.json.standalone === true, JSON.stringify(health.json && health.json.standalone))
+
+      const routes = [
+        ['GET', '/scopes'],
+        ['POST', '/scopes'],
+        ['POST', '/scopes/delete'],
+        ['POST', '/scopes/clear'],
+        ['POST', '/http/start'],
+        ['POST', '/http/stop'],
+        ['GET', '/http/status'],
+      ]
+      for (const [method, path] of routes) {
+        const answer = await api(app, path, {
+          method,
+          headers: page(app),
+          ...(method === 'POST' ? { body: {} } : {}),
+        })
+        check(
+          `${method} ${path} is refused as DSH-only`,
+          answer.status === 404 && answer.json && answer.json.code === 'dsh_only',
+          `status=${answer.status} body=${answer.text.slice(0, 100)}`,
+        )
+      }
+
+      const httpEntry = await api(app, '/clients/configure', {
+        method: 'POST',
+        headers: page(app),
+        body: { client: 'claude-desktop', transport: 'http' },
+      })
+      check(
+        'only the stdio entry can be written',
+        httpEntry.status === 400 && httpEntry.json.code === 'dsh_only',
+        `status=${httpEntry.status} body=${httpEntry.text.slice(0, 120)}`,
+      )
+
+      const tools = await api(app, '/tools', { headers: page(app) })
+      check('the tool list still answers', tools.status === 200 && Array.isArray(tools.json.tools), `status=${tools.status}`)
+      check('the tool list is not empty', Boolean(tools.json && tools.json.tools && tools.json.tools.length), `${tools.json && tools.json.tools && tools.json.tools.length}`)
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 5. static files are public, and only the ones we ship ------------ */
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      const pageHtml = await raw(app.port, { path: '/' })
+      check('the shell is served', pageHtml.status === 200 && /text\/html/.test(String(pageHtml.headers['content-type'])), `status=${pageHtml.status}`)
+      check(
+        'the page carries a content security policy that forbids inline script',
+        /script-src 'self'/.test(String(pageHtml.headers['content-security-policy'])) &&
+          !/unsafe-eval/.test(String(pageHtml.headers['content-security-policy'])),
+        String(pageHtml.headers['content-security-policy']),
+      )
+      check('the page may not be framed', /frame-ancestors 'none'/.test(String(pageHtml.headers['content-security-policy'])))
+      check('no referrer leaves the page', String(pageHtml.headers['referrer-policy'] || '') === 'no-referrer')
+
+      const client = await raw(app.port, { path: '/client.js' })
+      check('client.js is served to the browser too', client.status === 200 && client.text.length > 1000, `status=${client.status}`)
+
+      for (const path of ['/../server/main.py', '/..%2fserver%2fmain.py', '/assets/../../src/host.js', '/ui/server.mjs']) {
+        const escape = await raw(app.port, { path })
+        check(`a path outside the shell is not served: ${path}`, escape.status === 404, `status=${escape.status}`)
+      }
+
+      const post = await raw(app.port, { method: 'POST', path: '/' })
+      check('a static path is read-only', post.status === 405, `status=${post.status}`)
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 6. one instance per runtime, and a stale record is not a lock ---- */
+  {
+    const box = sandbox()
+    let first
+    let second = null
+    let secondError = null
+    try {
+      first = await start({ dir: box.runtime })
+      const record = JSON.parse(readFileSync(join(box.runtime, 'ui.json'), 'utf8'))
+      check('the running instance is recorded', record.pid === process.pid && record.port === first.port, JSON.stringify(record))
+
+      try {
+        second = await start({ dir: box.runtime })
+      } catch (error) {
+        secondError = error
+      }
+      check('a second instance on the same directory is refused', Boolean(secondError), second ? `started on ${second.port}` : 'refused')
+      check('the refusal says another instance is running', Boolean(secondError) && secondError.code === 'already_running', secondError ? secondError.code : '')
+      check(
+        'the refusal names the address that is running',
+        Boolean(secondError) && String(secondError.message).includes(String(first.port)),
+        secondError ? secondError.message : '',
+      )
+
+      await first.close()
+      first = null
+      check('closing removes the record', !existsSync(join(box.runtime, 'ui.json')))
+
+      /* A record left behind by a killed process must not block the next start
+         forever — that turns a crash into "the page never opens again". */
+      writeFileSync(
+        join(box.runtime, 'ui.json'),
+        JSON.stringify({ pid: deadPid(), port: 65535, url: 'http://127.0.0.1:65535/', runtime: box.runtime, startedAt: Date.now() }),
+        'utf8',
+      )
+      const after = await start({ dir: box.runtime })
+      check('a stale record does not block a fresh start', after.port > 0, `port=${after.port}`)
+      await after.close()
+
+      const broken = sandbox()
+      try {
+        writeFileSync(join(broken.runtime, 'ui.json'), '{not json', 'utf8')
+        const recovered = await start({ dir: broken.runtime })
+        check('an unreadable record does not block a fresh start either', recovered.port > 0, `port=${recovered.port}`)
+        await recovered.close()
+      } finally {
+        broken.remove()
+      }
+    } finally {
+      if (first) await first.close()
+      if (second) await second.close()
+      box.remove()
+    }
+  }
+
+  /* --- 7. the listener count, and where the port comes from -------------- */
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      check('it listens on loopback only', app.origin.startsWith('http://127.0.0.1:'), app.origin)
+
+      /* The bridge must not have armed the shared HTTP endpoint: that is the
+         second listener this page would otherwise inherit from DSH. Asked
+         through the route a page would use, so it is the behaviour and not the
+         source that is being checked. */
+      const httpStatus = await api(app, '/http/status', { headers: page(app) })
+      check('the DSH HTTP endpoint was never started', httpStatus.status === 404 && httpStatus.json.code === 'dsh_only', `status=${httpStatus.status}`)
+
+      if (process.platform === 'win32') {
+        const script =
+          `$p = Get-NetTCPConnection -State Listen -OwningProcess ${process.pid} -ErrorAction SilentlyContinue; ` +
+          `($p | Select-Object -ExpandProperty LocalPort) -join ','`
+        const found = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' })
+        const ports = String(found.stdout || '')
+          .trim()
+          .split(',')
+          .map((value) => Number(value))
+          .filter((value) => Number.isInteger(value) && value > 0)
+        check(
+          'this process listens on one port: the one it printed',
+          ports.length === 1 && ports[0] === app.port,
+          `ports=${JSON.stringify(ports)} printed=${app.port}`,
+        )
+      } else {
+        /* No portable way to enumerate our own listening sockets from Node, and
+           a guess would be worse than an honest gap. Listed as skipped. */
+        skip('this process listens on one port: the one it printed', 'needs Get-NetTCPConnection (Windows)')
+      }
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 8. the fake DBeaver workspace is the one that is scanned ---------- */
+  {
+    const box = sandbox()
+    const workspace = fakeDbeaver(join(box.dir, 'dbeaver'))
+    let app
+    try {
+      app = await start({ dir: box.runtime, dbeaverRoots: [workspace] })
+      const scan = await api(app, '/dbeaver/scan', { headers: page(app) })
+      check('the scan route answers', scan.status === 200, `status=${scan.status}`)
+      const connections = (scan.json.sources || []).flatMap((source) => source.connections || [])
       const names = connections.map((connection) => connection.name)
       check('the fabricated connection is listed', names.includes('sandbox'), JSON.stringify(names))
       check('nothing from the real workspace leaks in', connections.length === 1, JSON.stringify(names))
-      check(
-        'the imported-looking row is marked importable',
-        connections.every((connection) => connection.importable !== false),
-        JSON.stringify(connections.map((connection) => connection.importable)),
-      )
-      const roots = body.roots || []
-      check(
-        'the scan reports the fabricated root',
-        roots.some((root) => String(root).includes('dbeaver')),
-        JSON.stringify(roots),
-      )
-      check(
-        'the shell is served from the same process',
-        (await fetch(app.url)).status === 200,
-      )
+      const roots = scan.json.roots || []
+      check('the scan reports the fabricated root', roots.some((root) => String(root).includes('dbeaver')), JSON.stringify(roots))
     } finally {
-      if (app) app.child.kill()
+      if (app) await app.close()
       box.remove()
     }
   }
 
-  /* --- 3. the runtime directory is the one that was named --------------- */
+  /* --- 9. one audit line per call, and the panel still skips the wait ---- */
   {
     const box = sandbox()
-    const runtime = join(box.dir, 'runtime')
-    mkdirSync(runtime, { recursive: true })
     let app
     try {
-      app = await start(['--dir', runtime])
-      const listing = await (await fetch(`${app.url}plugins/db-mcp/api/datasources`)).json()
-      check('an empty runtime starts with no sources', (listing.datasources || []).length === 0)
-      const health = await (await fetch(`${app.url}plugins/db-mcp/api/health`)).json()
+      app = await start({ dir: box.runtime })
+      const auditFile = join(box.runtime, 'logs', 'audit.jsonl')
+      const call = () =>
+        api(app, '/mcp/call', {
+          method: 'POST',
+          headers: page(app),
+          body: { tool: 'list_datasources', arguments: {} },
+        })
+      const first = await call()
+      await call()
+      /* The host appends the line asynchronously, after the answer is sent. */
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      const lines = existsSync(auditFile)
+        ? readFileSync(auditFile, 'utf8')
+            .split('\n')
+            .filter((line) => line.trim())
+            .map((line) => JSON.parse(line))
+        : []
+      check('a panel call still reaches the server', first.status === 200, `status=${first.status} body=${first.text.slice(0, 120)}`)
+      check('two calls write two audit lines, not four', lines.length === 2, `${lines.length} lines`)
       check(
-        'health names the runtime directory it was given',
-        String(health.runtimeDir || health.dir || '').includes(runtime) ||
-          JSON.stringify(health).includes(runtime.replace(/\\/g, '\\\\')),
-        JSON.stringify(health).slice(0, 160),
+        'the lines say they came from the panel',
+        lines.length === 2 && lines.every((line) => line.client === 'panel'),
+        JSON.stringify(lines.map((line) => line.client)),
       )
-      const deps = await (await fetch(`${app.url}plugins/db-mcp/api/python/env`)).json()
       check(
-        'the Python view names the same directory',
-        JSON.stringify(deps).includes(runtime.replace(/\\/g, '\\\\')),
-        JSON.stringify(deps).slice(0, 160),
+        'the lines name the tool',
+        lines.length === 2 && lines.every((line) => /list_datasources/.test(String(line.tool))),
+        JSON.stringify(lines.map((line) => line.tool)),
       )
+
+      const audit = await api(app, '/audit?limit=5', { headers: page(app) })
+      check('the page can read the same lines back', audit.status === 200 && Array.isArray(audit.json.entries), `status=${audit.status}`)
+      check('the page sees the two calls', audit.json && audit.json.entries && audit.json.entries.length >= 2, JSON.stringify(audit.json && audit.json.entries && audit.json.entries.length))
     } finally {
-      if (app) app.child.kill()
+      if (app) await app.close()
       box.remove()
+    }
+  }
+
+  /* --- 10. closing ends the child, and idle closes by itself ------------ */
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      const health = await api(app, '/health', { headers: page(app) })
+      const pid = health.json && health.json.mcp && health.json.mcp.pid
+      check('a Python child was started for the panel', Number.isInteger(pid) && pid > 0, `pid=${pid}`)
+      const wasAlive = Number.isInteger(pid) && alive(pid)
+      await app.close()
+      app = null
+      await new Promise((resolve) => setTimeout(resolve, 500))
+      check('closing the page ends the Python child', wasAlive && !alive(pid), `pid=${pid} alive-before=${wasAlive} alive-after=${alive(pid)}`)
+      check('the runtime record is gone after close', !existsSync(join(box.runtime, 'ui.json')))
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime, idleMs: 400 })
+      const closed = await Promise.race([
+        new Promise((resolve) => app.server.once('close', () => resolve(true))),
+        new Promise((resolve) => setTimeout(() => resolve(false), 8000)),
+      ])
+      check('an unused page closes itself', closed === true, `closed=${closed}`)
+      check('the idle close leaves no record behind', !existsSync(join(box.runtime, 'ui.json')))
+    } finally {
+      if (app) await app.close().catch(() => {})
+      box.remove()
+    }
+  }
+
+  /* The browser half of the session is the part no HTTP test can reach: the
+     ticket lives in the URL fragment, the shell trades it for a header token,
+     and every request the panel makes has to carry that token without the panel
+     knowing a token exists. `shell.js` is therefore RUN — in a context where
+     `window` is the global the way it is in a browser — against a fake DOM and
+     a recording fetch. Regexing the source would prove it was written; this
+     proves it behaves. */
+  for (const scenario of [
+    {
+      name: 'a good start link trades its ticket for the token',
+      hash: '#t=good-ticket',
+      stored: null,
+      answer: { status: 200, body: { ok: true, token: 'token-from-good-ticket' } },
+      expect: { header: 'token-from-good-ticket', refused: false, expired: false, exchanges: 1 },
+    },
+    {
+      name: 'a spent start link says so and does not start the panel',
+      hash: '#t=spent-ticket',
+      stored: null,
+      answer: {
+        status: 403,
+        body: { ok: false, error: 'this start link is no longer valid; restart `dsh-db-mcp ui` and open the address it prints' },
+      },
+      expect: { header: null, refused: true, expired: false, exchanges: 1 },
+    },
+    {
+      name: 'a token from an earlier server is refused by name, not retried',
+      hash: '',
+      stored: 'token-from-an-earlier-server',
+      answer: { status: 401, body: { ok: false, error: 'missing or wrong session token' } },
+      expect: { header: 'token-from-an-earlier-server', refused: false, expired: true, exchanges: 0 },
+    },
+  ]) {
+    const browser = await openShell(scenario)
+    try {
+      const result = await browser.settle()
+      check(
+        `shell: ${scenario.name}`,
+        result.header === scenario.expect.header &&
+          result.refused === scenario.expect.refused &&
+          result.expired === scenario.expect.expired &&
+          result.exchanges === scenario.expect.exchanges,
+        JSON.stringify(result),
+      )
+      if (scenario.expect.header) {
+        check(
+          'shell: the panel request carries the token in a header',
+          result.headerSent === true,
+          `headers=${JSON.stringify(result.apiHeaders)}`,
+        )
+      }
+      if (scenario.expect.refused) {
+        check('shell: the fragment is wiped even when the link is refused', result.hash === '', `hash=${result.hash}`)
+      }
+      if (scenario.expect.expired) {
+        check('shell: the stale token is forgotten', result.storedAfter === null, `stored=${result.storedAfter}`)
+      }
+    } finally {
+      browser.dispose()
     }
   }
 
   console.log(`\n${passed} passed, ${failed} failed`)
+  if (skipped.length) {
+    console.log(`${skipped.length} skipped:`)
+    for (const line of skipped) console.log(`  - ${line}`)
+  }
   if (failed) {
-    for (const line of failures) console.log(`  - ${line}`)
+    for (const line of failures) console.log(`  FAILED: ${line}`)
     process.exit(1)
   }
+  process.exit(0)
 }
 
 main().catch((error) => {

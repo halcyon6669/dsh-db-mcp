@@ -36,7 +36,7 @@ const requireShim = (id) => {
 
 new Function('window', 'require', source)(fakeWindow, requireShim)
 const mod = captured.factory(requireShim)
-const { SourceForm, SchemaView, MainPanel, emptyDraft, draftFromSource } = mod.__test
+const { SourceForm, SchemaView, MainPanel, emptyDraft, draftFromSource, DangerConfirm } = mod.__test
 
 const t = (key) => key
 
@@ -111,6 +111,54 @@ function render(name, factory, options) {
     check(`${name}: label ${label}`, found.length > 0)
   }
   return tree
+}
+
+/* The accident guard that stands between a stray click and a writable
+   database. With an empty box it must refuse, name the word to type, and offer
+   a way out that is not the confirm button. */
+{
+  let confirmed = 0
+  let cancelled = 0
+  const tree = render('danger confirm', () =>
+    DangerConfirm({
+      t,
+      word: 'sales',
+      title: 'Make sales writable',
+      lines: ['sales will accept writes', 'not a security boundary'],
+      onConfirm: () => {
+        confirmed += 1
+      },
+      onCancel: () => {
+        cancelled += 1
+      },
+    }),
+  )
+  if (tree) {
+    const input = collect(tree, (node) => node.type === 'input')
+    check('danger confirm: one box, empty to start', input.length === 1 && input[0].props.value === '')
+    check('danger confirm: the box does not help autofill', input[0].props.autoComplete === 'off')
+    check('danger confirm: the box starts focused', input[0].props.autoFocus === true)
+    const buttons = collect(tree, (node) => node.type === 'button')
+    check('danger confirm: two buttons', buttons.length === 2, `got ${buttons.length}`)
+    check(
+      'danger confirm: a confirm that is refusing until the word is typed',
+      buttons[0].props.disabled === true && buttons[0].props.className.includes('is-danger'),
+    )
+    check('danger confirm: cancel is not the danger style', !buttons[1].props.className.includes('is-danger'))
+    check('danger confirm: neither button fires on its own', confirmed === 0 && cancelled === 0)
+    check(
+      'danger confirm: the word to type is named',
+      texts(tree).some((line) => line === 'danger.word'),
+    )
+    check(
+      'danger confirm: the title says what is being allowed',
+      texts(tree).includes('Make sales writable'),
+    )
+    check(
+      'danger confirm: every consequence line is shown',
+      texts(tree).includes('sales will accept writes') && texts(tree).includes('not a security boundary'),
+    )
+  }
 }
 
 const noop = () => {}
@@ -840,7 +888,20 @@ check(
 // sent explicitly so the Host does not have to guess from the client's shape.
 const clientsCard = source.slice(source.indexOf('const renderClientRow ='), source.indexOf('const renderTools = ()'))
 check('clients: each row offers both a stdio and an HTTP button', /onClick: \(\) => configureClient\(client, 'stdio'\)/.test(clientsCard) && /onClick: \(\) => configureClient\(client, 'http'\)/.test(clientsCard))
-check('clients: the chosen transport is sent to the Host', /apiPost\('\/clients\/configure', \{ client: client\.id, transport \}\)/.test(source))
+check(
+  'clients: the chosen transport is sent to the Host',
+  /apiPost\('\/clients\/configure', \{\s*client: client\.id,\s*transport,/.test(source),
+)
+/* Standalone writes the launcher-based stdio entry, the same one
+   `dsh-db-mcp client-config` writes: the client has to keep starting the
+   installed package after an upgrade, and an npx cache path would not. The
+   extra field is only ever sent by the standalone page; DSH's request is
+   unchanged, which is why the flag rides on `standalone` and not on the
+   transport. */
+check(
+  'clients: the standalone page asks for the launcher entry',
+  /\.\.\.\(standalone \? \{ launcher: true \} : \{\}\),/.test(source),
+)
 check('clients: the busy state is per client and transport', /clientBusy === `\$\{client\.id\}:stdio`/.test(clientsCard) && /clientBusy === `\$\{client\.id\}:http`/.test(clientsCard))
 check('clients: a configured row shows which transport it uses', /transportLabel\(client\.transport\)/.test(clientsCard) && /const transportLabel = \(transport\) =>\s*\n\s*transport === 'stdio' \? 'stdio' : String\(transport \|\| ''\)\.toUpperCase\(\)/.test(source))
 
@@ -1566,7 +1627,14 @@ if (writeTree) {
    made a feature that only the agent writes invisible until it was already in
    use; the card now always renders and says so in one line. */
 const scopesCard = source.slice(source.indexOf('const renderScopes = ()'), source.indexOf('let body'))
-check('scopes card: it lives on the data source list', /tab !== 'list' \? null : renderScopes\(\)/.test(source))
+check(
+  'scopes card: it lives on the data source list',
+  /tab !== 'list' \|\| standalone \? null : renderScopes\(\)/.test(source),
+)
+/* The card describes a conversation DSH narrowed, so a page with no DSH has
+   nothing to show there — and the route behind it answers 404 rather than
+   letting a hand-written request see an empty list that looks like "no
+   limits". */
 check('scopes card: the tools tab no longer carries it', !/tab !== 'tools' \? null : renderScopes\(\)/.test(source))
 check('scopes card: an empty list still renders the card', !/if \(list\.length === 0\) return null/.test(scopesCard), scopesCard.slice(0, 80))
 check('scopes card: the empty state has a line of its own', /empty \? t\('scopes\.empty'\)/.test(scopesCard))
