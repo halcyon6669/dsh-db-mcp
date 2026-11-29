@@ -410,6 +410,25 @@ function safeParameters(inputSchema) {
 }
 
 /**
+ * Whether one call counts as a success in the audit log.
+ *
+ * A tool reports a failure two ways: by raising (the Host catches it and passes
+ * `error`) or by returning `{"ok": false, "error": {...}}` as ordinary data.
+ * The second shape is what a refused write looks like, and the MCP envelope's
+ * own `isError` stays false for it, so the payload has to be consulted — the
+ * Python writer in `server/audit.py` reads it the same way, and both writers
+ * must agree or the same call would be logged two different ways depending on
+ * who spawned the server.
+ */
+export function auditOk(outcome, error) {
+  if (error) return false;
+  if (outcome && outcome.isError === true) return false;
+  const parsed = outcome && outcome.parsed;
+  if (parsed && typeof parsed === 'object' && parsed.ok === false) return false;
+  return true;
+}
+
+/**
  * @param {object} options
  * @param {any} options.ctx host context (needs `tools` and `logger`/`console`)
  * @param {object} options.config plugin config
@@ -481,7 +500,7 @@ export function createBridge({
       at: new Date().toISOString(),
       tool: `${TOOL_PREFIX}${name}`,
       datasource: typeof call.datasource === 'string' ? call.datasource : null,
-      ok: !error && !(outcome && outcome.isError === true),
+      ok: auditOk(outcome, error),
       ms: Date.now() - startedAt,
       // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
       // An outside client never reaches the Host — the Python child logs it and
@@ -496,7 +515,13 @@ export function createBridge({
       // A write reports how many rows it touched; a read reports how many came back.
       const rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
       if (typeof rows === 'number') entry.rows = rows;
-      if (parsed && parsed.error && parsed.error.code) entry.code = parsed.error.code;
+      // A refusal travels as data, so the code and the sentence live in the
+      // payload — the same fields the Python writer lifts out of it.
+      const failure = parsed && parsed.error;
+      if (failure && typeof failure === 'object') {
+        if (failure.code) entry.code = failure.code;
+        if (failure.message) entry.error = String(failure.message);
+      }
     }
     try {
       void audit(entry);

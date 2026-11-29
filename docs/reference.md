@@ -892,6 +892,12 @@ without the variable and has its calls recorded by the Host, so a call never pro
 lines. `auditLog: false` in `settings.json` stops the Python writer too — it re-reads the
 file on every call, so no restart is needed.
 
+`ok` is `false` when the call raised *and* when it returned `{"ok": false, "error": {...}}`
+as data — a refused write comes back the second way, with the MCP envelope's own `isError`
+still `false`, so a reader that only looked at the envelope would file a refusal as a
+success. Both writers lift `code` and `error` out of that payload, so a line says why a
+statement did not run and not merely that it did.
+
 Only the shape of a statement is logged: string literals inside it are replaced by
 `?` before the line is written, but the code does not parse SQL — an unusual
 literal spelling may still appear. **Treat the audit file as a sensitive file:**

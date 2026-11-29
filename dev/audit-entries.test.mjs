@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 import { McpClient } from '../src/mcp.js'
 import { childEnvironment } from '../src/mcp.js'
+import { createBridge } from '../src/tools.js'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
 const runtimeDir = process.env.DB_MCP_RUNTIME || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'db-mcp')
@@ -80,6 +81,37 @@ async function main() {
     check('outside stdio: one line per call', lines.length - before === 1, `delta=${lines.length - before}`)
     check('outside stdio: client comes from the handshake', /^dsh-db-mcp\b/.test(String(lines.at(-1)?.client)), String(lines.at(-1)?.client))
 
+    // A refused call travels back as data (`{"ok": false, ...}`) with the MCP
+    // envelope still saying `isError: false`. The line has to say `ok: false`;
+    // the Host now applies the same rule, so the two writers agree.
+    before = lines.length
+    client = new McpClient({
+      command: python,
+      args: [entry],
+      cwd: join(packageDir, 'server'),
+      env: env({ DB_MCP_AUDIT: '1' }),
+    })
+    await client.start()
+    const refused = await client.callTool('execute_sql', { datasource: 'ghost', sql: 'select 1' })
+    await client.stop()
+    lines = readLines(dir)
+    check('outside stdio: a refusal still writes one line', lines.length - before === 1, `delta=${lines.length - before}`)
+    check(
+      'outside stdio: a refusal is recorded as a failure',
+      lines.at(-1)?.ok === false,
+      JSON.stringify(lines.at(-1)),
+    )
+    check(
+      'outside stdio: the refusal code is lifted out of the payload',
+      typeof lines.at(-1)?.code === 'string' && lines.at(-1).code.length > 0,
+      JSON.stringify(lines.at(-1)),
+    )
+    check(
+      'outside stdio: the envelope itself claimed success',
+      refused?.isError !== true && refused?.parsed?.ok === false,
+      JSON.stringify({ isError: refused?.isError, ok: refused?.parsed?.ok }),
+    )
+
     // 2) HTTP-style child: same env the Host gives its HTTP child.
     before = lines.length
     client = new McpClient({
@@ -108,6 +140,37 @@ async function main() {
     await client.stop()
     lines = readLines(dir)
     check('DSH stdio: Python writes no line', lines.length - before === 0, `delta=${lines.length - before}`)
+
+    // 4) The Host's own writer, driven for real: this is the half that used to
+    // record a refusal as `ok: true`, because a refusal arrives as data and the
+    // MCP envelope's `isError` stays false. The line it builds has to agree with
+    // the one Python would have written for the same call.
+    const collected = [];
+    const service = { register: () => () => {} };
+    const bridge = createBridge({
+      ctx: { effect: (fn) => fn(), get: () => service, tools: service },
+      config: { pythonPath: python },
+      packageDir,
+      runtimeDir: dir,
+      settings: async () => ({ allowWrite: false, disabledTools: [], limits: {} }),
+      audit: (entry) => collected.push(entry),
+    });
+    try {
+      const result = await bridge.call('execute_sql', { datasource: 'ghost', sql: 'select 1' }, { client: 'dsh-agent' });
+      check('Host writer: the call itself reports the refusal', result.value?.ok === false, JSON.stringify(result.value).slice(0, 120))
+      check('Host writer: exactly one line for the call', collected.length === 1, `lines=${collected.length}`)
+      check('Host writer: a refusal is recorded as a failure', collected[0]?.ok === false, JSON.stringify(collected[0]))
+      check('Host writer: the code comes from the payload', collected[0]?.code === 'user_error', JSON.stringify(collected[0]))
+      check(
+        'Host writer: the sentence comes from the payload',
+        typeof collected[0]?.error === 'string' && collected[0].error.length > 0,
+        JSON.stringify(collected[0]),
+      )
+      check('Host writer: the caller is named', collected[0]?.client === 'dsh-agent', String(collected[0]?.client))
+      check('Host writer: nothing reached the shared file', readLines(dir).length === lines.length, `lines=${readLines(dir).length}`)
+    } finally {
+      await bridge.dispose?.().catch(() => {})
+    }
   } finally {
     await rm(dir, { recursive: true, force: true })
   }

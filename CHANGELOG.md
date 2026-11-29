@@ -22,6 +22,15 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **A refused call is no longer logged as a success when the Host writes the line.** The
+  two writers disagreed: the Python one already read the payload a tool returns
+  (`{"ok": false, "error": {"code", "message"}}`) and recorded the failure, while the
+  Host's writer only looked at the MCP envelope — whose `isError` stays `false` for a
+  refusal — so `execute_sql` blocked by the write switch, by `readOnly` or by `allowDdl`
+  appeared in `logs/audit.jsonl` as `"ok": true`. The Host now applies the same rule and
+  copies `code` and `error` from the payload, so the same call reads the same way whichever
+  process spawned the server. `dev/audit-entries.test.mjs` drives both writers over a real
+  refusal.
 - **`server/catalog-limits.json` now ships in the package.** It is the single place
   `server/store.py`, `src/host.js` and the panel read the refresh limits from, but
   `files` listed only `server/*.py` and `server/requirements.txt`, so `npm pack` left

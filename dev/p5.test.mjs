@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
 import { createHost } from '../src/host.js'
+import { auditOk } from '../src/tools.js'
 
 let passed = 0
 let failed = 0
@@ -113,6 +114,24 @@ try {
   const limited = await get('/audit?limit=1')
   check('limit is honoured', limited.body.entries.length === 1)
   check('total stays accurate when the page is smaller', limited.body.total === 2)
+
+  // A tool reports a refusal as ordinary data (`{"ok": false, "error": {...}}`)
+  // rather than by raising, and the MCP envelope's own `isError` stays false.
+  // Both writers — this Host and the Python child — have to read the payload, or
+  // the same refused write lands in the log as a success depending on who spawned
+  // the server. These checks pin the Host half of that rule.
+  check(
+    'a refusal carried as data is not recorded as a success',
+    auditOk({ parsed: { ok: false, error: { code: 'user_error', message: 'refused' } } }, null) === false,
+  )
+  check('a plain success is recorded as one', auditOk({ parsed: { ok: true, rows: 2 } }, null) === true)
+  check('a raised failure stays a failure', auditOk(null, new Error('boom')) === false)
+  check('an MCP error envelope stays a failure', auditOk({ isError: true, parsed: null }, null) === false)
+  check(
+    'payloads without an ok flag are left alone',
+    auditOk({ parsed: { rows: 0 } }, null) === true && auditOk({ parsed: null }, null) === true,
+  )
+  check('no outcome at all is a success', auditOk(undefined, null) === true)
 
   const env = await get('/python/env')
   check(
