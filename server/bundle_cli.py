@@ -331,9 +331,15 @@ def refresh_with_watchdog(profile: dict, payload: dict | None = None, schema: st
     optimizer-only limit does not stop a wall-clock-long read). The watchdog is
     the second layer: it runs the whole refresh on a daemon thread and, when the
     budget plus a margin elapses, returns the tables finished so far and marks
-    every remaining one ``notChecked`` with the ``budget`` reason. The thread is
-    left to die with the process — it cannot be killed safely in Python, but it
-    is a daemon and its partial `progress` never writes after our answer.
+    every remaining one ``notChecked`` with the ``budget`` reason.
+
+    The abandoned thread cannot be killed safely in Python. In the shipped path the
+    caller is the CLI child, which writes its answer and exits, so the thread dies
+    with the process and nothing is written late. A caller that stays alive (a test,
+    or a future in-process use) does get a late write: the driver eventually answers,
+    the abandoned `refresh` finishes and saves what it read. That write is a *merge*
+    (`_write_catalog` re-reads the file first), so it adds rows and never erases one
+    the watchdog already reported — the cache can simply gain tables a moment later.
     """
     import threading
 

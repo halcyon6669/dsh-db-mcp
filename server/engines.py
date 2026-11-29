@@ -13,6 +13,7 @@ import decimal
 import os
 import sqlite3
 import ssl
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
@@ -518,7 +519,179 @@ def _connect_timeout_hint(seconds: int) -> str:
     )
 
 
-def _with_connect_deadline(open_connection, seconds: int):
+# A blocked socket read cannot be interrupted from Python, so an attempt the
+# caller stopped waiting for has to be abandoned — the thread stays alive until
+# its driver finally gives up. That is tolerable once; it is not tolerable as an
+# unbounded habit, because each one holds a socket and a driver's buffers until
+# the network stack or the server decides otherwise. So abandoned attempts are
+# counted, capped, and made to clean up after themselves: a connection that
+# arrives after the caller left is closed by the thread that obtained it.
+#
+# The cap is per datasource, not per process. A single unreachable host can burn
+# through any process-wide budget on its own, and the failure it causes would then
+# be "another source cannot connect either" — the opposite of what a cap should do.
+ABANDONED_CONNECT_LIMIT = 8
+
+_abandoned_lock = threading.Lock()
+_abandoned_threads: dict[int, tuple[threading.Thread, str | None]] = {}
+_abandoned_total = 0
+
+
+def abandoned_connect_snapshot() -> dict:
+    """How many abandoned attempts are still running, and how many there ever were.
+
+    `unfinished` is live state of this process; `total` counts every abandonment
+    since it started. The diagnostics page reads the persisted form of the same
+    two numbers (`store.connect_health`), because the panel is a different process.
+    """
+    with _abandoned_lock:
+        return {"unfinished": _prune_abandoned_locked(), "total": _abandoned_total}
+
+
+def _prune_abandoned_locked() -> int:
+    """Forget the abandoned threads that have meanwhile finished; return the count."""
+    for ident, (thread, _) in list(_abandoned_threads.items()):
+        if not thread.is_alive():
+            _abandoned_threads.pop(ident, None)
+    return len(_abandoned_threads)
+
+
+def _unfinished_for(datasource: str | None) -> int:
+    """How many abandoned attempts this datasource already has outstanding.
+
+    The persisted trail is the authority, so a `bundle_cli.py` child and the MCP
+    server count against the same per-source budget. The in-process registry is the
+    fallback for the case where the runtime directory is unreadable — a cap must
+    never be the reason a connect fails with a filesystem error.
+    """
+    try:
+        return store.connect_attempts_for(datasource)
+    except Exception:  # noqa: BLE001 - see the docstring: fall back, never fail here
+        with _abandoned_lock:
+            _prune_abandoned_locked()
+            return sum(1 for _, name in _abandoned_threads.values() if name == datasource)
+
+
+# A source that just timed out is very likely to time out again: the panel's own
+# retry button, a scene walk over several tables, or a burst of tool calls would
+# each open a fresh thread and wait out the full deadline for the same answer.
+# For a short window the failure is returned immediately instead, with the time
+# left, and no thread is started. The window is per datasource and in-process: it
+# is a hint about a host that just failed to answer, not shared state.
+_connect_cooldown: dict[str, tuple[float, str, str]] = {}
+_cooldown_lock = threading.Lock()
+
+
+def _cooldown_seconds() -> float:
+    """How long a timed-out datasource is remembered as unreachable, in seconds."""
+    try:
+        milliseconds = store.catalog_limits().get("connectCooldownMs")
+    except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
+        milliseconds = None
+    try:
+        value = int(milliseconds)
+    except (TypeError, ValueError):
+        value = 15_000
+    return max(0, value) / 1000.0
+
+
+def _cooling_down(datasource: str | None) -> "DbError | None":
+    """The immediate failure to return while a datasource is in its cooldown."""
+    if not datasource:
+        return None
+    with _cooldown_lock:
+        entry = _connect_cooldown.get(datasource)
+        if entry is None:
+            return None
+        until, message, hint = entry
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            # The window is over: the next attempt is a real one again.
+            _connect_cooldown.pop(datasource, None)
+            return None
+    seconds = max(1, int(remaining) + (0 if remaining == int(remaining) else 1))
+    return DbError(
+        "db_error",
+        f"{message} · {seconds} 秒后可重试 / retry in about {seconds}s",
+        hint,
+    )
+
+
+def _start_cooldown(datasource: str | None, message: str, hint: str) -> None:
+    """Remember a datasource that just failed to answer, for the cooldown window."""
+    if not datasource:
+        return
+    seconds = _cooldown_seconds()
+    if seconds <= 0:
+        return
+    with _cooldown_lock:
+        _connect_cooldown[datasource] = (time.monotonic() + seconds, message, hint)
+
+
+def forget_connect_cooldown(datasource: str | None = None) -> None:
+    """Drop the cooldown for one datasource, or for all of them.
+
+    Called when a connect succeeds and by the tests; the panel's restart button does
+    not need it because a restart is a new process with an empty window.
+    """
+    with _cooldown_lock:
+        if datasource is None:
+            _connect_cooldown.clear()
+        else:
+            _connect_cooldown.pop(datasource, None)
+
+
+def _abandoned_limit_hint() -> str:
+    return (
+        "等这些尝试自己超时，或在面板里重启 MCP 服务 / "
+        "wait for them to time out, or restart the MCP server in the panel"
+    )
+
+
+def _close_quietly(value) -> bool:
+    """Close a connection that arrived after its caller had already given up.
+
+    A driver returns `(connection, close)`; some helpers return a bare connection.
+    Either way the object is the only handle on a live socket, and nobody else
+    knows it exists, so this is the last place it can be released.
+    """
+    close = None
+    if isinstance(value, tuple) and len(value) == 2 and callable(value[1]):
+        close = value[1]
+    elif callable(getattr(value, "close", None)):
+        close = value.close
+    if close is None:
+        return False
+    try:
+        close()
+    except Exception:  # noqa: BLE001 - the attempt is already lost; nobody is left to tell
+        return False
+    return True
+
+
+def _finish_attempt(box: dict) -> None:
+    """Run at the end of the connect thread, kept or abandoned.
+
+    The lock is what makes "did the caller give up on me?" answerable: the caller
+    registers an abandonment under the same lock this reads `done`/`abandoned`
+    under, so either it sees the result in `box`, or this thread sees that it was
+    abandoned and closes what it got.
+    """
+    with _abandoned_lock:
+        box["done"] = True
+        registered = _abandoned_threads.pop(threading.get_ident(), None) is not None
+        token = box.pop("token", None)
+    if token:
+        # The persisted trail is what the panel reads; clear the entry now that
+        # nothing is holding that socket any more.
+        store.note_connect_finished(token)
+    if registered:
+        value = box.get("value")
+        if value is not None:
+            _close_quietly(value)
+
+
+def _with_connect_deadline(open_connection, seconds: int, datasource: str | None = None):
     """Run one driver connect under a hard deadline, whatever the driver honours.
 
     A driver's own `connect_timeout` only bounds the TCP handshake. A server that
@@ -530,31 +703,61 @@ def _with_connect_deadline(open_connection, seconds: int):
 
     So the deadline is enforced here instead of trusted: the connect runs on a
     daemon thread and, if it has not returned in time, the caller raises. The
-    thread is abandoned — a blocked socket read cannot be interrupted from
-    Python — but it is a daemon, it holds no lock we need, and the process that
-    would have used the connection is the one asking for this answer. Closing a
-    socket we do not yet have would be a lie, so the thread is left to die when
-    its own driver gives up.
-    """
-    import threading
+    thread is abandoned, but not silently: it is counted (per datasource, with a
+    cap, and reported), and when its driver finally answers, it closes the
+    connection itself — a socket nobody can use must not stay open on the server.
 
-    box: dict = {}
+    A datasource that just timed out is failed immediately for the cooldown window
+    instead of waiting out the deadline again, and that path starts no thread.
+    """
+    global _abandoned_total
+
+    cooling = _cooling_down(datasource)
+    if cooling is not None:
+        raise cooling
+
+    limit = ABANDONED_CONNECT_LIMIT
+    unfinished = _unfinished_for(datasource)
+    if unfinished >= limit:
+        # Refusing here is the point of the cap: opening a ninth thread would not
+        # answer any faster, it would only add another socket nobody is reading.
+        # It is per datasource, so one unreachable host cannot stop another one.
+        where = f"对 {datasource} " if datasource else ""
+        raise DbError(
+            "db_error",
+            f"{where}有 {unfinished} 个连接尝试仍未结束（上限 {limit}）/ "
+            f"{unfinished} connection attempts are still unfinished (limit {limit})",
+            _abandoned_limit_hint(),
+        )
+
+    box: dict = {"abandoned": False, "done": False}
 
     def run():
         try:
             box["value"] = open_connection()
-        except BaseException as error:  # noqa: BLE001 - re-raised in the caller
+        except BaseException as error:  # noqa: BLE001 - re-raised in the caller when it is still waiting
             box["error"] = error
+        finally:
+            _finish_attempt(box)
 
     thread = threading.Thread(target=run, daemon=True)
     thread.start()
     thread.join(timeout=max(1, seconds) + 0.5)
-    if thread.is_alive():
-        raise DbError(
-            "db_error",
-            f"the connection did not answer within {seconds}s",
-            _connect_timeout_hint(seconds),
-        )
+    with _abandoned_lock:
+        finished = box.get("done") is True
+        if not finished:
+            # Register the abandonment and its persisted id together: the thread
+            # may finish the moment this lock is released, and it must find the
+            # token it is supposed to clear.
+            box["abandoned"] = True
+            _abandoned_threads[thread.ident] = (thread, datasource)
+            _abandoned_total += 1
+            box["token"] = store.note_connect_abandoned(seconds, datasource)
+    if not finished:
+        message = f"the connection did not answer within {seconds}s"
+        hint = _connect_timeout_hint(seconds)
+        _start_cooldown(datasource, message, hint)
+        raise DbError("db_error", message, hint)
     if "error" in box:
         raise box["error"]
     return box["value"]
@@ -565,24 +768,42 @@ def connect(profile: dict, password: str | None, timeout_ms: int | None = None):
 
     `timeout_ms` is a connect deadline, not a statement deadline — it bounds a
     socket that accepts but never answers. Every socket driver gets it in its
-    native unit (whole seconds), and each connect also runs under
-    `_with_connect_deadline` because only PostgreSQL's driver honours the
-    handshake read. SQLite opens a file and has no connect timeout.
+    native unit (whole seconds) and also runs under `_with_connect_deadline`:
+    only PostgreSQL's driver turns its own `connect_timeout` into a bound on the
+    handshake *read*, and the wrapper is what makes the deadline true for the
+    others too — as well as the one place where the per-source cap and the
+    cooldown after a timeout can be applied. SQLite opens a file, so it has
+    neither a connect timeout nor a place in that bookkeeping.
     """
     kind = profile.get("kind")
     config = profile.get("config") or {}
     seconds = _connect_timeout_seconds(timeout_ms)
+    # The cap and the cooldown are per datasource, so every driver below is told
+    # which one it is trying to reach.
+    datasource = store._source_key(profile)
     if kind == "sqlite":
-        return _connect_sqlite(profile, config)
-    if kind == "postgres":
-        return _connect_postgres(profile, config, password, seconds)
-    if kind == "gauss":
-        return _with_connect_deadline(lambda: _connect_gauss(profile, config, password, seconds), seconds)
-    if kind == "mysql":
-        return _with_connect_deadline(lambda: _connect_mysql(profile, config, password, seconds), seconds)
-    if kind == "oracle":
-        return _with_connect_deadline(lambda: _connect_oracle(profile, config, password, seconds), seconds)
-    raise DbError("user_error", f"unsupported datasource kind: {kind}")
+        result = _connect_sqlite(profile, config)
+    elif kind == "postgres":
+        result = _with_connect_deadline(
+            lambda: _connect_postgres(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "gauss":
+        result = _with_connect_deadline(
+            lambda: _connect_gauss(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "mysql":
+        result = _with_connect_deadline(
+            lambda: _connect_mysql(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "oracle":
+        result = _with_connect_deadline(
+            lambda: _connect_oracle(profile, config, password, seconds), seconds, datasource
+        )
+    else:
+        raise DbError("user_error", f"unsupported datasource kind: {kind}")
+    # It answered, so any window that was open on it is over.
+    forget_connect_cooldown(datasource)
+    return result
 
 
 def _connect_sqlite(profile: dict, config: dict):
