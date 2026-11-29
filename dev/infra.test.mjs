@@ -277,6 +277,35 @@ check(
   publishYml.includes('Environment:') ? 'header names an environment' : 'no Environment line in the header',
 )
 
+/* A tag can name any commit — a side branch, a squash that was never merged,
+   one that was force-pushed away. Publishing from such a commit spends the
+   version on a tarball no commit on `main` can reproduce, and the only repair
+   is another release. The workflow blocks that with `merge-base --is-ancestor`,
+   which is worth nothing if the step is quietly edited out, if the checkout
+   goes back to a shallow clone (then every tag looks unmerged), or if the
+   step is moved after the suites (then it fails late, after a long run).
+   Comparing byte offsets in the file text is enough to pin the ordering: the
+   ancestry step must appear before the first `npm run test:` in the file. */
+const ancestryStep = /- name: The tagged commit is on main\b/.exec(publishYml)
+const ancestryBody = ancestryStep
+  ? publishYml.slice(ancestryStep.index, publishYml.indexOf('- name:', ancestryStep.index + 10))
+  : ''
+check(
+  'publish: the tag has to name a commit on main',
+  Boolean(ancestryStep) && /git merge-base --is-ancestor/.test(ancestryBody),
+  ancestryStep ? 'step exists but does not call merge-base --is-ancestor' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the ancestry check runs before any test suite',
+  Boolean(ancestryStep) && ancestryStep.index < publishYml.search(/npm run test:/),
+  ancestryStep ? `step at byte ${ancestryStep.index}` : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the checkout fetches enough history to answer the ancestry check',
+  /uses: actions\/checkout@v\d+[\s\S]{0,400}?fetch-depth:\s*0/.test(publishYml),
+  'the default shallow clone would make every tag look unmerged',
+)
+
 /**
  * The panel's Test button and an agent's `test_connection` call reach the same
  * Python tool, so the only thing separating them is a flag on the request. If

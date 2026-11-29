@@ -52,6 +52,39 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The ancestry check below walks history, so the shallow default (one
+          # commit) is not enough: `merge-base --is-ancestor` would answer "no"
+          # for every tag simply because it cannot see main's commits.
+          fetch-depth: 0
+
+      - name: The tagged commit is on main
+        # A tag can point anywhere: a side branch, a squash that was never
+        # merged, a commit someone force-pushed away. Publishing from one of
+        # those puts a tarball on the registry that no commit on `main` can
+        # reproduce or fix — the version is spent and the only repair is a new
+        # release. So the tag has to name a commit that is already in main's
+        # history, checked before any suite runs.
+        #
+        # `workflow_dispatch` has no tag, so it is exempt: that trigger exists
+        # to re-run a release that already passed this gate.
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "not a tag (${GITHUB_REF_TYPE}), nothing to compare against main"
+            exit 0
+          fi
+          git fetch --no-tags --quiet origin main
+          if git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "${GITHUB_REF_NAME} -> ${GITHUB_SHA} is on main"
+          else
+            echo "::error::${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not in main's history."
+            echo "A release is cut from main: merge the branch first, then tag the merge commit."
+            base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+            echo "main is at $(git rev-parse --short origin/main); the nearest commit the two share is ${base:-none}."
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@v4

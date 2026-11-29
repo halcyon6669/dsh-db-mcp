@@ -96,7 +96,9 @@ report of each version in more detail.
   installed command and its `setup`/`client-config`, uninstall it) — a missing `files` entry
   is caught before a version exists that cannot be unpublished. The job still defines no
   `environment:`, because the trusted publisher recorded on npmjs.org leaves that field blank
-  and an environment in the token would make the exchange fail.
+  and an environment in the token would make the exchange fail. Before any of that it also
+  refuses a tag whose commit is not in `main`'s history (`git merge-base --is-ancestor`), so a
+  tag pushed from a side branch cannot spend a version on a tarball `main` cannot reproduce.
 - **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
   installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
   the panel does — same files, same encryption, same 0600 permissions, nothing to

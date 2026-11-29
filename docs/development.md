@@ -384,6 +384,15 @@ not with a message about the environment. If a human gate is ever wanted, the or
 the environment on GitHub with required reviewers, *then* edit the trusted publisher on
 npmjs.org to name the same one, *then* add `environment:` here.
 
+Before either of those, the job refuses a tag that does not name a commit on `main`
+(`git merge-base --is-ancestor`). A tag can point anywhere — a side branch, a squash that was
+never merged, a commit someone force-pushed away — and publishing from one of those spends the
+version on a tarball no commit on `main` can reproduce, which no unpublish or deprecate undoes.
+The check is the first step after checkout, it fetches full history (`fetch-depth: 0`) so the
+answer is real, and `workflow_dispatch` is exempt because it has no tag to compare. The failure
+message names the tag, the commit, where `main` is and the commit the two share, so the fix is
+obvious: merge first, then tag the merge commit.
+
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.
 
