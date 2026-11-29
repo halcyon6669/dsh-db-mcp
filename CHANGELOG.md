@@ -541,6 +541,30 @@ by this section.
   "连接超时（N 秒），可在设置里调整" so the caller knows the wait is adjustable.
   This applies to **all** tools, not only the directory refresh. SQLite opens a
   file and has no connect deadline.
+- **A connect attempt the plugin stops waiting for is closed, capped and counted.**
+  A driver that clears its own socket timeout during the startup read cannot be
+  interrupted, so the connect runs on a thread with its own clock; when that clock
+  expires the attempt is abandoned. It is no longer abandoned silently: if the
+  driver finally returns, that thread closes the connection it obtained (a socket
+  nobody can use must not stay open on the server); the running / cumulative counts
+  are written to `connect-health.json` and shown on the diagnostics page as *Stalled
+  connects*; a single stalled attempt is normal, while a number that keeps growing
+  means the datasource drops connections.
+  The cap is counted **per datasource**: at most 8 attempts to one source may be
+  unfinished at once, and a further attempt to that source fails immediately with
+  "对 <source> 有 N 个连接尝试仍未结束" instead of piling up another unread socket.
+  A source that is down therefore cannot use up the budget of one that works.
+  A timeout also opens a **retry pause** on that source (`connectCooldownMs`, 15 s,
+  0 turns it off): inside the window its next attempts fail at once with
+  "· N 秒后可重试" and start no thread, so a retry button, a scene walk or a burst of
+  tool calls do not each wait out the deadline again. The window lapses by itself and
+  a successful connect clears it.
+  Both processes that touch `connect-health.json` (the MCP server and a
+  `bundle_cli.py` child) write it under a lock file and replace it atomically, so a
+  reader never sees a half-written document and no update is lost. An entry is
+  dropped as soon as the process that recorded it is gone, with a five-minute age
+  limit as the backstop for a reused pid — a stalled attempt left over by a restart
+  can no longer keep the diagnostics page warning forever.
 - **A directory refresh no longer uses one fixed 30-second statement timeout.**
   Each table's statement is now bounded by the smaller of the per-table limit and
   the run budget left at that moment, applied through each engine's own native
@@ -560,6 +584,23 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **One unreachable data source can no longer use up the connect budget of another.**
+  A connection attempt that outlives its deadline does not stop: the driver is blocked
+  in a system call Python cannot interrupt, so the thread is left to finish on its own
+  and close whatever it finally obtained. Those attempts were capped per process
+  (eight), which meant a single host that accepts and never answers could exhaust the
+  budget on its own and the next source — a perfectly good one — was refused for
+  reasons that had nothing to do with it. The cap is now counted **per datasource**,
+  read from a persisted trail (`connect-health.json`) so the MCP server and a
+  `bundle_cli.py` child share one budget instead of two. A timeout also opens a short
+  **retry pause** on that source only (`connectCooldownMs`, 15 s by default, `0` turns
+  it off): inside the window a new attempt fails at once with `… · N 秒后可重试`
+  instead of opening another thread to wait out the same deadline, and the window
+  lapses by itself — a successful connect clears it immediately. The panel shows the
+  counts on **Runtime → Stalled connects**. Because two processes now write that file,
+  every mutation takes a lock beside it and replaces the document atomically, and an
+  entry is dropped when the process that recorded it is gone or when it is older than
+  five minutes (the second signal covers a pid the system has since reused).
 - **A JDBC URL with a sub-protocol no longer loses its database.** TDSQL for MySQL
   connections reach DBeaver as `jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263/psudtb01`,
   and the URL parser's scheme pattern was `[a-z0-9+]` — no hyphen, and no slot for

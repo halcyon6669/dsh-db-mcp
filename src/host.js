@@ -61,6 +61,9 @@ const SETTINGS_FILE = "settings.json";
 // means "no limit": every source stays reachable.
 const SCOPES_FILE = "sessions.json";
 const AUDIT_FILE = "logs/audit.jsonl";
+// Named here as well as in `server/store.py`: the host only reads the file, and
+// the name is the one thing both halves have to agree on.
+const CONNECT_HEALTH_FILE = "connect-health.json";
 const AUDIT_LIMIT_BYTES = 512 * 1024;
 const PYTHON_CACHE_MS = 30_000;
 const MAX_BODY_BYTES = 1024 * 1024;
@@ -1832,6 +1835,23 @@ export function createHost(options = {}) {
     };
   }
 
+  async function readConnectHealth() {
+    // Written by the Python side every time a connect attempt outlives the wait
+    // the plugin gives it. Read-only here and never pruned: the writer also
+    // prunes on read, and a panel that dropped lines on its own would disagree
+    // with the process that actually owns the count.
+    const read = await readJson(join(dir, CONNECT_HEALTH_FILE));
+    const value = cleanRecord(read.value);
+    const abandoned = Number(value.abandoned);
+    const pending = cleanRecord(value.pending);
+    return {
+      file: join(dir, CONNECT_HEALTH_FILE),
+      error: read.error || null,
+      abandoned: Number.isFinite(abandoned) && abandoned > 0 ? Math.trunc(abandoned) : 0,
+      unfinished: Object.keys(pending).length,
+    };
+  }
+
   async function writeSettings(patch) {
     const current = await readSettings();
     const port = Number(
@@ -2945,6 +2965,7 @@ export function createHost(options = {}) {
       groups: registry.groups || [],
       settings: await readSettings(),
       catalog: await readCatalogHealth(),
+      connects: await readConnectHealth(),
       http: bridge.httpStatus(),
       mcp: {
         serverName: trimmed(config.mcpServerName) || "db",

@@ -81,6 +81,30 @@ async function freePort() {
 try {
   const health = await get('/health')
   check('health exposes settings', Boolean(health.body && health.body.settings), JSON.stringify(health.body.settings))
+  check(
+    'health reports stalled connects as zero before any happen',
+    health.body?.connects?.abandoned === 0 && health.body?.connects?.unfinished === 0,
+    JSON.stringify(health.body?.connects),
+  )
+
+  // The count is read from the file the MCP server writes, so this is the whole
+  // path the diagnostics card depends on: no server process involved.
+  await writeFile(
+    join(dir, 'connect-health.json'),
+    JSON.stringify({ abandoned: 3, pending: { c_one: { at: '2026-01-01T00:00:00.000Z', seconds: 10 } } }),
+    'utf8',
+  )
+  const stalled = await get('/health')
+  check(
+    'health reports the stalled connects and the ones still running',
+    stalled.body?.connects?.abandoned === 3 && stalled.body?.connects?.unfinished === 1,
+    JSON.stringify(stalled.body?.connects),
+  )
+  check(
+    'a stalled connect file is not an error',
+    stalled.body?.connects?.error === null,
+    JSON.stringify(stalled.body?.connects),
+  )
 
   const defaults = await get('/settings')
   check('settings default to read-only', defaults.body.settings.allowWrite === false)
