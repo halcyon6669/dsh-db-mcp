@@ -276,6 +276,9 @@ window.__ModuleLoader__.load({
         'catalog.connectTimeoutMs': 'Connection',
         'catalog.connectTimeoutMsUnit': 'ms',
         'catalog.connectTimeoutMsHint': 'How long a driver waits for a server that accepts but never answers. Applies to every tool, not just refresh; whole seconds.',
+        'catalog.watchdogMarginMs': 'Stop margin',
+        'catalog.watchdogMarginMsUnit': 'ms',
+        'catalog.watchdogMarginMsHint': 'After the whole-run budget, the watchdog waits this long before returning a partial answer and stopping the refresher. The hard wall-clock limit.',
         'catalog.saved': 'Catalog limit saved.',
         'scopes.title': 'Conversation limits',
         'scopes.empty': 'No conversation is limited — every session can reach every data source.',
@@ -364,6 +367,10 @@ window.__ModuleLoader__.load({
         'share.refreshCatalog': 'Refresh directory',
         'share.refreshCatalogHint': 'Read table and column metadata for the tables this bundle mentions — no row data. Click to refresh the cached directory.',
         'share.catalogRefreshed': 'Directory refreshed: {read} read, {missing} gone, {skipped} not read.',
+        'share.refreshTimedOut': 'Refresh timed out — {n} table(s) were read; the rest were left unchecked.',
+        'share.reason.budget': 'not read before the time budget ran out',
+        'share.reason.connection': 'the connection failed before this table could be read',
+        'share.reason.statement': 'the read failed or timed out',
         'share.schemaLabel': 'Schema',
         'share.schemaPlaceholder': 'the one this source is configured with',
         'share.schemaHint': 'Leave it blank to read the schema the data source is configured with. The directory is cached per schema.',
@@ -921,6 +928,9 @@ window.__ModuleLoader__.load({
         'catalog.connectTimeoutMs': '连接',
         'catalog.connectTimeoutMsUnit': '毫秒',
         'catalog.connectTimeoutMsHint': '服务端接受连接却不回应时驱动等待的时长。作用于所有工具，不只刷新；驱动按整秒生效。',
+        'catalog.watchdogMarginMs': '停止余量',
+        'catalog.watchdogMarginMsUnit': '毫秒',
+        'catalog.watchdogMarginMsHint': '整轮预算之后，看门狗再等这么久就返回部分结果并终止刷新，这是墙钟硬限制。',
         'catalog.saved': '目录限制已保存。',
         'scopes.title': '会话访问范围',
         'scopes.empty': '没有会话被限制——每个会话都能访问所有数据源。',
@@ -1009,6 +1019,10 @@ window.__ModuleLoader__.load({
         'share.refreshCatalog': '刷新目录',
         'share.refreshCatalogHint': '只读这个包里提到的表的元数据，不读业务数据。点击可刷新缓存的目录。',
         'share.catalogRefreshed': '目录已刷新：读到 {read} 张，缺 {missing} 张，未查 {skipped} 张。',
+        'share.refreshTimedOut': '刷新超时——已读 {n} 张，其余未检查。',
+        'share.reason.budget': '时间预算耗尽前未能读取',
+        'share.reason.connection': '读取该表前连接失败',
+        'share.reason.statement': '读取失败或超时',
         'share.schemaLabel': 'schema',
         'share.schemaPlaceholder': '留空＝数据源配置的那个',
         'share.schemaHint': '留空就读数据源配置里的 schema。目录按 schema 分别缓存。',
@@ -3704,6 +3718,15 @@ window.__ModuleLoader__.load({
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);
         line-height: 1.4;
+      }
+      /* Why each table was not read. A plain list, indented enough to read as a
+         detail of the line above it rather than a second paragraph. */
+      .dbmcp-share-reasons {
+        margin: 4px 0 0;
+        padding-left: 18px;
+        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
+        line-height: 1.5;
       }
       /* The tools list is the one switch on this page that an outside client
          never feels, so it says so where the switch is rather than only in the
@@ -7331,6 +7354,7 @@ function groupTables(tables) {
         perTableMs: [t('catalog.perTableMs'), t('catalog.perTableMsUnit'), t('catalog.perTableMsHint')],
         totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
         connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
+        watchdogMarginMs: [t('catalog.watchdogMarginMs'), t('catalog.watchdogMarginMsUnit'), t('catalog.watchdogMarginMsHint')],
       }
 
       const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
@@ -7527,17 +7551,25 @@ function groupTables(tables) {
             checked: (data.checked || []).slice(0),
             missing: (data.missing || []).slice(0),
             notChecked: (data.notChecked || []).slice(0),
+            // Per-table reason, so a name in the unread list can say whether the
+            // budget ran out, the connection broke, or that one read failed.
+            reasons: data.notCheckedReasons || {},
             savedAt: data.savedAt || null,
             schema: data.schema || null,
             timing: data.timing || null,
             limits: data.limits || null,
+            timedOut: Boolean(data.timedOut),
           })
+          // The watchdog can return a partial answer when a query hangs. Say so
+          // plainly rather than letting a short "refreshed" line imply it finished.
           setShareNotice(
-            fmt(t('share.catalogRefreshed'), {
-              read: (data.checked || []).length,
-              missing: (data.missing || []).length,
-              skipped: (data.notChecked || []).length,
-            }),
+            data.timedOut
+              ? fmt(t('share.refreshTimedOut'), { n: (data.checked || []).length })
+              : fmt(t('share.catalogRefreshed'), {
+                  read: (data.checked || []).length,
+                  missing: (data.missing || []).length,
+                  skipped: (data.notChecked || []).length,
+                }),
           )
         } catch (error) {
           setShareError(String((error && error.message) || error))
@@ -9153,6 +9185,10 @@ function groupTables(tables) {
         const scenes = (sharePreview && sharePreview.scenes) || []
         const downgraded = (sharePreview && sharePreview.downgraded) || []
         // Literal t() calls so the i18n dead-key check can see every reason.
+        // The first eight are the *import* reasons: why a sender's confirmation
+        // was lowered to pending. The last three are a refresh's own reasons and
+        // are labelled in the refresh block below — one map keeps the dead-key
+        // check able to see all of them.
         const downgradeReason = {
           missing_table: t('share.reason.missing_table'),
           missing_column: t('share.reason.missing_column'),
@@ -9162,6 +9198,17 @@ function groupTables(tables) {
           stale_cache: t('share.reason.stale_cache'),
           ambiguous_schema: t('share.reason.ambiguous_schema'),
           column_in_other_schema: t('share.reason.column_in_other_schema'),
+          budget: t('share.reason.budget'),
+          connection: t('share.reason.connection'),
+          statement: t('share.reason.statement'),
+        }
+        // Why one table was not read. The server sends a per-table reason
+        // (`budget` / `connection` / `statement`); without this a reader sees a
+        // list of names and cannot tell a timeout from a broken connection.
+        const refreshReason = (name) => {
+          const reasons = (shareRefresh && shareRefresh.reasons) || {}
+          const code = reasons[name]
+          return code && downgradeReason[code] ? ` — ${downgradeReason[code]}` : ''
         }
         // How old is the cached directory? The server stamps it on every write;
         // a stamp older than seven days is only a hint, never enough to vouch
@@ -9263,12 +9310,26 @@ function groupTables(tables) {
                   : null,
                 (shareRefresh.notChecked || []).length
                   ? h(
-                      'p',
+                      'div',
                       { className: 'dbmcp-share-skipped' },
-                      fmt(t('share.refreshNotChecked'), {
-                        n: shareRefresh.notChecked.length,
-                        names: shareRefresh.notChecked.join(', '),
-                      }),
+                      h(
+                        'p',
+                        null,
+                        fmt(t('share.refreshNotChecked'), {
+                          n: shareRefresh.notChecked.length,
+                          names: shareRefresh.notChecked.join(', '),
+                        }),
+                      ),
+                      // One line per table that was not read, with the reason it
+                      // was not: "budget" and "connection" mean different things
+                      // to the person deciding whether to click refresh again.
+                      h(
+                        'ul',
+                        { className: 'dbmcp-share-reasons' },
+                        shareRefresh.notChecked.map((name) =>
+                          h('li', { key: `unread-${name}` }, `${name}${refreshReason(name)}`),
+                        ),
+                      ),
                     )
                   : null,
                 shareRefresh.schema

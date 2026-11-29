@@ -781,6 +781,23 @@ check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(s
 // "Not read" must never read as "absent" or a join looks wrong when it is unknown.
 check('share: the refresh echoes what it read, missed and never got to', /setShareRefresh\(\{/.test(source) && /share\.refreshChecked/.test(source) && /share\.refreshNotChecked/.test(source) && /share\.refreshMissing/.test(source))
 check('share: an unread table is called unread, never missing', /t\('share\.refreshNotChecked'\)/.test(source) && /notChecked/.test(source) && /t\('share\.reason\.not_checked'\)/.test(source))
+// The server sends a per-table reason for every unread table. A list of bare
+// names made "the budget ran out" and "the connection broke" look the same, so
+// the panel has to carry the reasons through and print one next to each name.
+check(
+  'share: an unread table says why it was not read',
+  /reasons: data\.notCheckedReasons \|\| \{\}/.test(source) &&
+    /const refreshReason = \(name\) => \{/.test(source) &&
+    /shareRefresh\.notChecked\.map\(\(name\) =>/.test(source) &&
+    /`\$\{name\}\$\{refreshReason\(name\)\}`/.test(source) &&
+    /t\('share\.reason\.budget'\)/.test(source) &&
+    /t\('share\.reason\.connection'\)/.test(source) &&
+    /t\('share\.reason\.statement'\)/.test(source),
+)
+check(
+  'share: the timeout says how many were read and stops implying a full run',
+  /timedOut: Boolean\(data\.timedOut\)/.test(source) && /t\('share\.refreshTimedOut'\)/.test(source),
+)
 check('share: the schema being read can be named and is shown', /shareSchema/.test(source) && /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget,\s*schema: schemaValue\(\)/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
 check('share: two schemas that disagree are ambiguous, not a guess', /ambiguous_schema:/.test(source) && /t\('share\.reason\.ambiguous_schema'\)/.test(source))
 check(
@@ -789,6 +806,20 @@ check(
     /item\.detail \? ` \(\$\{item\.detail\}\)`/.test(source),
 )
 check('share: the preview names the schema it was checked against', /sharePreview\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
+// A hung refresh must not look like a finished one, and every notChecked reason
+// the server can emit must have a label — the watchdog adds budget, connection
+// and statement on top of the catalog reasons.
+check(
+  'share: a timed-out refresh says how far it got',
+  /timedOut: Boolean\(data\.timedOut\)/.test(source) &&
+    /data\.timedOut\s*\n?\s*\? fmt\(t\('share\.refreshTimedOut'\)/.test(source),
+)
+check(
+  'share: budget, connection and statement reasons have labels',
+  /budget: t\('share\.reason\.budget'\)/.test(source) &&
+    /connection: t\('share\.reason\.connection'\)/.test(source) &&
+    /statement: t\('share\.reason\.statement'\)/.test(source),
+)
 check('runtime: a catalog write failure is shown, not swallowed', /t\('diag\.catalogFailures'\)/.test(source) && /catalogHealth/.test(source) && /t\('diag\.catalogLastFailure'\)/.test(source))
 /* "Read the docs" is a better answer when it lands on a folder: the row names
    the docs directory the package ships and the button opens it. */

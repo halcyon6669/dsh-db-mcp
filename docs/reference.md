@@ -113,7 +113,8 @@ before you rely on the number:
 | SQLite | progress handler | the local VM loop |
 
 So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and it
-does not cover waiting or non-`SELECT` statements.
+does not cover waiting or non-`SELECT` statements. The refresh watchdog described
+in `docs/development.md` is the layer that bounds the whole run regardless.
 
 Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into

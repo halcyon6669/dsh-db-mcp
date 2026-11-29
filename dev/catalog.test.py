@@ -31,6 +31,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -68,15 +70,32 @@ class FakeEngine:
         self.schemas: list[str | None] = []
         self.failing: dict[str, Exception] = {}
         self.connect_error: Exception | None = None
+        self.connect_errors: list[Exception | None] = []  # consumed one per connect
+        self.connect_calls = 0
+        self.closed = 0
+        self.timeouts: list[int | None] = []
+        self.describe_timeouts: list[int | None] = []
+        self.blocking: dict[str, threading.Event] = {}
 
-    def connect(self, profile, password):  # noqa: ARG002 - signature parity
-        if self.connect_error is not None:
+    def connect(self, profile, password, timeout_ms=None):  # noqa: ARG002 - signature parity
+        self.connect_calls += 1
+        self.timeouts.append(timeout_ms)
+        if self.connect_errors:
+            error = self.connect_errors.pop(0)
+            if error is not None:
+                raise error
+        elif self.connect_error is not None:
             raise self.connect_error
-        return object(), lambda: None
+        connection = object()
+        return connection, lambda: setattr(self, "closed", self.closed + 1)
 
-    def describe_table(self, profile, connection, table, schema=None):  # noqa: ARG002
+    def describe_table(self, profile, connection, table, schema=None, timeout_ms=None):  # noqa: ARG002
         self.asked.append(table)
         self.schemas.append(schema)
+        self.describe_timeouts.append(timeout_ms)
+        gate = self.blocking.get(table.casefold())
+        if gate is not None:
+            gate.wait()  # released by the watchdog test; never returns on its own
         wanted = table.casefold() if self.casefold else table
         for key, error in self.failing.items():
             if key.casefold() == table.casefold():
@@ -383,21 +402,13 @@ class RefreshLimits(unittest.TestCase):
         cannot hide behind the numbers it produces.
         """
         shipped = json.loads((PACKAGE / "server" / "catalog-limits.json").read_text(encoding="utf-8"))
-        self.assertEqual(
-            shipped["defaults"],
-            {"perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000},
-        )
-        self.assertEqual(
-            shipped["bounds"],
-            {
-                "perTableMs": [500, 60000],
-                "totalMs": [1000, 600000],
-                "connectTimeoutMs": [1000, 120000],
-            },
-        )
-        # Read through the module and compare key by key: a fourth limit is a
-        # legitimate addition, and an exact-dict assertion would fail for a
-        # reason that has nothing to do with the numbers this test is about.
+        self.assertEqual(shipped["defaults"], {
+            "perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000, "watchdogMarginMs": 5000,
+        })
+        self.assertEqual(shipped["bounds"], {
+            "perTableMs": [500, 60000], "totalMs": [1000, 600000],
+            "connectTimeoutMs": [1000, 120000], "watchdogMarginMs": [1000, 60000],
+        })
         self.assertEqual(store.catalog_limits(), shipped["defaults"])
 
     def test_the_numbers_can_be_changed_in_the_settings_file(self):
@@ -499,6 +510,119 @@ class RefreshTiming(unittest.TestCase):
     def test_a_run_with_nothing_to_read_reports_zeroes_rather_than_raising(self):
         result = bundle_cli.refresh(self.profile, payload={"schemaVersion": 1, "edges": [], "scenes": []})
         self.assertEqual(result["timing"], {"count": 0, "p50": 0, "p95": 0, "max": 0, "mean": 0})
+
+
+class RefreshResilience(unittest.TestCase):
+    """The budget must be honoured at the driver and the process level.
+
+    An earlier refresh compared elapsed time only *after* a call returned. A
+    connect or describe that never came back therefore ignored both limits, and
+    one poisoned connection was reused for every table after the first error.
+    These tests pin the four things that must actually happen: a connect timeout
+    is handed to the driver, each statement gets the smaller of the table limit
+    and the time left in the budget, a failed call costs the connection (the next
+    table reconnects), and a watcher returns a partial answer on the wall clock.
+    """
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.profile = _profile()
+        self.engine = FakeEngine(
+            {
+                "t_order": {"id": "integer"},
+                "t_line": {"order_id": "integer"},
+                "t_payment": {"id": "integer"},
+            }
+        )
+        self.saved_engines = bundle_cli.engines
+        bundle_cli.engines = self.engine
+        self.gates: list[threading.Event] = []
+
+    def tearDown(self):
+        for gate in self.gates:
+            gate.set()  # never leave a daemon describe_table stuck
+        bundle_cli.engines = self.saved_engines
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def _settings(self, **catalog) -> None:
+        (Path(self.tmp.name) / "settings.json").write_text(json.dumps({"catalog": catalog}), encoding="utf-8")
+
+    def _payload(self) -> dict:
+        return _bundle(("t_order", "id"), ("t_line", "order_id"), ("t_payment", "id"), ("t_order", "id"))
+
+    # -- item 1: connect timeout -------------------------------------------------
+
+    def test_the_connect_timeout_is_configurable_and_reaches_the_driver(self):
+        shipped = json.loads((PACKAGE / "server" / "catalog-limits.json").read_text(encoding="utf-8"))
+        self.assertEqual(shipped["defaults"].get("connectTimeoutMs"), 10000)
+        self._settings(connectTimeoutMs=2500)
+        self.assertEqual(store.catalog_limits().get("connectTimeoutMs"), 2500)
+        bundle_cli.refresh(self.profile, payload=self._payload())
+        self.assertEqual(self.engine.timeouts[0], 2500, "the driver is told the configured deadline")
+
+    def test_the_statement_timeout_uses_the_smaller_of_table_limit_and_remaining_budget(self):
+        # A 2 s run budget with a 5 s per-table limit: the first read may only
+        # take about 2 s, not the fixed 30 s the engine used to apply. The clock
+        # stays at zero so only the budget's ceiling — not elapsed time — decides.
+        bundle_cli.refresh(
+            self.profile,
+            payload=self._payload(),
+            timeout_ms=2_000,
+            clock=lambda: 0,
+        )
+        self.assertTrue(self.engine.describe_timeouts, "a timeout is passed to each read")
+        self.assertLessEqual(self.engine.describe_timeouts[0], 2_000)
+        self.assertGreater(self.engine.describe_timeouts[0], 0)
+
+    # -- item 4: a spent connection is never reused ------------------------------
+
+    def test_an_error_costs_the_connection_and_the_next_table_reconnects(self):
+        self.engine.failing["t_order"] = RuntimeError("the driver went away")
+        result = bundle_cli.refresh(self.profile, payload=self._payload())
+        self.assertIn("t_line", result["checked"])
+        self.assertGreaterEqual(self.engine.connect_calls, 2, "a fresh connection is opened for the next table")
+        self.assertGreaterEqual(self.engine.closed, 1, "the poisoned connection is closed")
+
+    def test_a_reconnect_failure_marks_the_rest_not_checked_with_a_connection_reason(self):
+        self.engine.failing["t_order"] = RuntimeError("the driver went away")
+        self.engine.connect_errors = [None, engines.DbError("db_error", "reconnect refused")]
+        result = bundle_cli.refresh(self.profile, payload=self._payload())
+        # The table that failed is itself not checked (with a statement reason);
+        # what this pins is that the *remaining* ones are marked connection, not
+        # silently retried on the refused link or reported as absent.
+        self.assertNotIn("t_order", result["checked"])
+        self.assertIn("t_line", result["notChecked"])
+        self.assertIn("t_payment", result["notChecked"])
+        reasons = result.get("notCheckedReasons") or {}
+        self.assertEqual(reasons.get("t_line"), "connection")
+        self.assertEqual(reasons.get("t_payment"), "connection")
+
+    # -- item 3: the watchdog is the wall-clock guarantee ------------------------
+
+    def test_the_watchdog_returns_on_deadline_with_checked_and_budget_reason(self):
+        gate = threading.Event()
+        self.gates.append(gate)
+        self.engine.blocking["t_line"] = gate
+        started = time.monotonic()
+        result = bundle_cli.refresh_with_watchdog(
+            self.profile,
+            payload=self._payload(),
+            timeout_ms=200,
+            margin_ms=300,
+        )
+        elapsed_ms = (time.monotonic() - started) * 1000
+        self.assertLess(elapsed_ms, 2_000, "the watchdog returns near the deadline, not after the block")
+        self.assertTrue(result.get("timedOut"))
+        self.assertEqual(result["checked"], ["t_order"])
+        self.assertIn("t_line", result["notChecked"])
+        reasons = result.get("notCheckedReasons") or {}
+        self.assertEqual(reasons.get("t_line"), "budget")
 
 
 if __name__ == "__main__":

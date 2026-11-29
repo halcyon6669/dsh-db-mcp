@@ -2331,6 +2331,15 @@
         color: var(--dsw-alias-label-secondary);
         line-height: 1.4;
       }
+      /* Why each table was not read. A plain list, indented enough to read as a
+         detail of the line above it rather than a second paragraph. */
+      .dbmcp-share-reasons {
+        margin: 4px 0 0;
+        padding-left: 18px;
+        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
+        line-height: 1.5;
+      }
       /* The tools list is the one switch on this page that an outside client
          never feels, so it says so where the switch is rather than only in the
          safety page. A hanging rule keeps it readable as a caveat. */

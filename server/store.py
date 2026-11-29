@@ -106,11 +106,12 @@ def load_settings() -> dict:
 CATALOG_LIMITS_FILE = Path(__file__).resolve().parent / "catalog-limits.json"
 
 _FALLBACK_LIMITS = {
-    "defaults": {"perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000},
+    "defaults": {"perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000, "watchdogMarginMs": 5000},
     "bounds": {
         "perTableMs": [500, 60000],
         "totalMs": [1000, 600000],
         "connectTimeoutMs": [1000, 120000],
+        "watchdogMarginMs": [1000, 60000],
     },
 }
 

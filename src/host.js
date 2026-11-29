@@ -1657,8 +1657,11 @@ export function createHost(options = {}) {
   );
 
   const CATALOG_LIMIT_FALLBACK = {
-    defaults: { perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000 },
-    bounds: { perTableMs: [500, 60000], totalMs: [1000, 600000], connectTimeoutMs: [1000, 120000] },
+    defaults: { perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000, watchdogMarginMs: 5000 },
+    bounds: {
+      perTableMs: [500, 60000], totalMs: [1000, 600000],
+      connectTimeoutMs: [1000, 120000], watchdogMarginMs: [1000, 60000],
+    },
   };
 
   let catalogLimitCache = null;
@@ -2611,11 +2614,36 @@ export function createHost(options = {}) {
       let out = "";
       let err = "";
       let settled = false;
+      let timer = null;
       const finish = (value) => {
         if (settled) return;
         settled = true;
+        if (timer) clearTimeout(timer);
         resolve(value);
       };
+      // A refresh has a hard wall-clock budget: budget + margin for the watchdog
+      // plus a little for process startup. The child is a daemon-less Python
+      // process — if it ignores the deadline we kill it so no orphan survives a
+      // failed refresh. Only refresh_catalog carries a deadline; the other ops
+      // (export/preview/import/undo) are pure and quick.
+      if (command.op === "refresh_catalog") {
+        const limits = catalogLimits(command.catalog);
+        const margin = limits.watchdogMarginMs ?? 5000;
+        const budgetMs = Number(command.timeoutMs) > 0 ? Number(command.timeoutMs) : limits.totalMs;
+        const killAfter = budgetMs + margin + 3000;
+        timer = setTimeout(() => {
+          child.kill();
+          finish({
+            ok: true,
+            timedOut: true,
+            checked: [],
+            missing: [],
+            notChecked: [],
+            notCheckedReasons: {},
+            error: { code: "budget", message: `the refresh exceeded ${killAfter} ms and was stopped` },
+          });
+        }, killAfter);
+      }
       child.stdout.on("data", (chunk) => {
         out += String(chunk);
       });

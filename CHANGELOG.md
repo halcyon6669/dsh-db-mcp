@@ -541,6 +541,12 @@ by this section.
   "连接超时（N 秒），可在设置里调整" so the caller knows the wait is adjustable.
   This applies to **all** tools, not only the directory refresh. SQLite opens a
   file and has no connect deadline.
+- **A directory refresh no longer uses one fixed 30-second statement timeout.**
+  Each table's statement is now bounded by the smaller of the per-table limit and
+  the run budget left at that moment, applied through each engine's own native
+  mechanism, and the whole refresh has a watchdog for the hard wall-clock limit.
+  Callers that relied on the old 30-second ceiling should read the new per-call
+  limits from `catalog-limits.json`.
 - **How old files are handled on upgrade.** Existing `relations/*.json` and
   `scenes/*.json` are read as-is — no migration step, no file rewrite on load. An
   old edge has no `timings`, `indexed` or `rowEstimate`: it keeps its saved

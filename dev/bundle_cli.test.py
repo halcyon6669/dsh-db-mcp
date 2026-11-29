@@ -239,6 +239,18 @@ class RefreshCatalogCli(unittest.TestCase):
         self.assertEqual(plan["imported"], 1)
         self.assertEqual(plan["catalogSchema"], None)
 
+    def test_the_cli_reports_it_did_not_time_out_and_gives_reasons(self):
+        # The watchdog is now always in the path, so even a quick refresh states
+        # plainly that it finished, and every notChecked table carries a reason.
+        result = _invoke(
+            {"op": "refresh_catalog", "datasource": "shop", "payload": self._payload()},
+            self.dir,
+        )
+        self.assertTrue(result.get("ok"), result)
+        self.assertFalse(result.get("timedOut"))
+        self.assertIsInstance(result.get("notCheckedReasons"), dict)
+        self.assertIn("connectTimeoutMs", result.get("limits") or {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

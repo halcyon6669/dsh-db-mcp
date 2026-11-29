@@ -2884,6 +2884,7 @@ function groupTables(tables) {
         perTableMs: [t('catalog.perTableMs'), t('catalog.perTableMsUnit'), t('catalog.perTableMsHint')],
         totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
         connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
+        watchdogMarginMs: [t('catalog.watchdogMarginMs'), t('catalog.watchdogMarginMsUnit'), t('catalog.watchdogMarginMsHint')],
       }
 
       const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
@@ -3080,17 +3081,25 @@ function groupTables(tables) {
             checked: (data.checked || []).slice(0),
             missing: (data.missing || []).slice(0),
             notChecked: (data.notChecked || []).slice(0),
+            // Per-table reason, so a name in the unread list can say whether the
+            // budget ran out, the connection broke, or that one read failed.
+            reasons: data.notCheckedReasons || {},
             savedAt: data.savedAt || null,
             schema: data.schema || null,
             timing: data.timing || null,
             limits: data.limits || null,
+            timedOut: Boolean(data.timedOut),
           })
+          // The watchdog can return a partial answer when a query hangs. Say so
+          // plainly rather than letting a short "refreshed" line imply it finished.
           setShareNotice(
-            fmt(t('share.catalogRefreshed'), {
-              read: (data.checked || []).length,
-              missing: (data.missing || []).length,
-              skipped: (data.notChecked || []).length,
-            }),
+            data.timedOut
+              ? fmt(t('share.refreshTimedOut'), { n: (data.checked || []).length })
+              : fmt(t('share.catalogRefreshed'), {
+                  read: (data.checked || []).length,
+                  missing: (data.missing || []).length,
+                  skipped: (data.notChecked || []).length,
+                }),
           )
         } catch (error) {
           setShareError(String((error && error.message) || error))
@@ -4706,6 +4715,10 @@ function groupTables(tables) {
         const scenes = (sharePreview && sharePreview.scenes) || []
         const downgraded = (sharePreview && sharePreview.downgraded) || []
         // Literal t() calls so the i18n dead-key check can see every reason.
+        // The first eight are the *import* reasons: why a sender's confirmation
+        // was lowered to pending. The last three are a refresh's own reasons and
+        // are labelled in the refresh block below — one map keeps the dead-key
+        // check able to see all of them.
         const downgradeReason = {
           missing_table: t('share.reason.missing_table'),
           missing_column: t('share.reason.missing_column'),
@@ -4715,6 +4728,17 @@ function groupTables(tables) {
           stale_cache: t('share.reason.stale_cache'),
           ambiguous_schema: t('share.reason.ambiguous_schema'),
           column_in_other_schema: t('share.reason.column_in_other_schema'),
+          budget: t('share.reason.budget'),
+          connection: t('share.reason.connection'),
+          statement: t('share.reason.statement'),
+        }
+        // Why one table was not read. The server sends a per-table reason
+        // (`budget` / `connection` / `statement`); without this a reader sees a
+        // list of names and cannot tell a timeout from a broken connection.
+        const refreshReason = (name) => {
+          const reasons = (shareRefresh && shareRefresh.reasons) || {}
+          const code = reasons[name]
+          return code && downgradeReason[code] ? ` — ${downgradeReason[code]}` : ''
         }
         // How old is the cached directory? The server stamps it on every write;
         // a stamp older than seven days is only a hint, never enough to vouch
@@ -4816,12 +4840,26 @@ function groupTables(tables) {
                   : null,
                 (shareRefresh.notChecked || []).length
                   ? h(
-                      'p',
+                      'div',
                       { className: 'dbmcp-share-skipped' },
-                      fmt(t('share.refreshNotChecked'), {
-                        n: shareRefresh.notChecked.length,
-                        names: shareRefresh.notChecked.join(', '),
-                      }),
+                      h(
+                        'p',
+                        null,
+                        fmt(t('share.refreshNotChecked'), {
+                          n: shareRefresh.notChecked.length,
+                          names: shareRefresh.notChecked.join(', '),
+                        }),
+                      ),
+                      // One line per table that was not read, with the reason it
+                      // was not: "budget" and "connection" mean different things
+                      // to the person deciding whether to click refresh again.
+                      h(
+                        'ul',
+                        { className: 'dbmcp-share-reasons' },
+                        shareRefresh.notChecked.map((name) =>
+                          h('li', { key: `unread-${name}` }, `${name}${refreshReason(name)}`),
+                        ),
+                      ),
                     )
                   : null,
                 shareRefresh.schema

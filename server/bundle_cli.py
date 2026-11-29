@@ -119,8 +119,32 @@ def _timing_summary(elapsed: list[int]) -> dict:
     }
 
 
+def _write_catalog(profile: dict, schema: str | None, read: list,
+                   checked: list, not_checked: list) -> dict:
+    """Merge this run's reads into the cache; never reset what another read kept."""
+    catalog = store.load_catalog(profile, schema) or {"tables": {}}
+    tables = catalog.get("tables")
+    if not isinstance(tables, dict):
+        tables = {}
+        catalog["tables"] = tables
+    for name, columns in read:
+        entry = tables.get(name)
+        if not isinstance(entry, dict):
+            entry = {}
+            tables[name] = entry
+        known = entry.get("columns")
+        if not isinstance(known, dict):
+            known = {}
+            entry["columns"] = known
+        known.update(columns)
+    previous = [str(item) for item in (catalog.get("unread") or []) if item]
+    keep = [item for item in previous if item.casefold() not in {name.casefold() for name in checked}]
+    catalog["unread"] = sorted({*keep, *not_checked}, key=str.casefold)
+    return store.save_catalog(profile, catalog, schema=schema, read=read)
+
+
 def refresh(profile: dict, payload: dict | None = None, schema: str | None = None,
-            timeout_ms: int | None = None, clock=None, timer=None) -> dict:
+            timeout_ms: int | None = None, clock=None, timer=None, progress: dict | None = None) -> dict:
     """Read the tables a bundle mentions and say what happened to each.
 
     Three outcomes, kept apart on purpose:
@@ -148,49 +172,124 @@ def refresh(profile: dict, payload: dict | None = None, schema: str | None = Non
     limits = store.catalog_limits()
     budget = int(timeout_ms) if isinstance(timeout_ms, int) and timeout_ms > 0 else limits["totalMs"]
     per_table = limits["perTableMs"]
+    connect_timeout = limits.get("connectTimeoutMs")
     now = clock or (lambda: int(time.time() * 1000))
     # A separate clock for timings: `clock` is wall-clock milliseconds and is what
     # tests drive to simulate a deadline; measuring one table's cost must not eat
     # the same ticks, so the timer defaults to a monotonic reading of its own.
     timer = timer or (lambda: int(time.perf_counter() * 1000))
     started = now()
+    total = len(wanted)
 
-    password = store.password_of(profile, store.load_secrets())
-    connection, close = engines.connect(profile, password)
     checked: list[str] = []
     missing: list[str] = []
     not_checked: list[str] = []
+    reasons: dict[str, str] = {}
     read: list = []
     elapsed: list[int] = []
+    connection = None
+    close = None
+    broken = False  # once the link is lost or a reconnect fails, stop trying
+    ever_connected = False  # the very first connect is a hard error; a later one is per-table
+    if progress is not None:
+        # The watchdog reads this from another thread if we never come back.
+        progress["checkedTables"] = checked
+
+    def close_connection():
+        nonlocal connection, close
+        if close is not None:
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - cleanup never loses the answer
+                pass
+        connection = None
+        close = None
+
+    def open_connection():
+        nonlocal connection, close, ever_connected
+        password = store.password_of(profile, store.load_secrets())
+        connection, close = engines.connect(profile, password, timeout_ms=connect_timeout)
+        ever_connected = True
+
     try:
-        for name in wanted:
-            if budget is not None and now() - started > budget:
+        for index, name in enumerate(wanted):
+            if progress is not None:
+                progress["checked"] = len(checked)
+                progress["done"] = index
+                progress["total"] = total
+            elapsed_total = now() - started  # one wall-clock read per table
+            if budget is not None and elapsed_total > budget:
+                for rest in wanted[index:]:
+                    not_checked.append(rest)
+                    reasons[rest] = "budget"
+                break
+            if broken:
                 not_checked.append(name)
+                reasons[name] = "connection"
                 continue
+
+            # A fresh connection per table after any failure: one aborted
+            # transaction (PG/gauss) or closed socket (Oracle) must never be
+            # reused for the next read.
+            if connection is None:
+                try:
+                    open_connection()
+                except Exception as error:  # noqa: BLE001 - reconnect failure ends the run
+                    if not ever_connected:
+                        # A datasource that cannot be opened at all is a hard error,
+                        # not an empty refresh — the caller can fix the connection.
+                        raise error
+                    not_checked.append(name)
+                    reasons[name] = "connection"
+                    broken = True
+                    continue
+
+            # The driver only gets the slice of the budget this table may use:
+            # the smaller of its own limit and what is actually left in the run.
+            remaining = None if budget is None else max(1, budget - elapsed_total)
+            call_timeout = per_table if remaining is None else min(per_table, remaining)
+            try:
+                if hasattr(engines, "set_statement_timeout"):
+                    engines.set_statement_timeout(profile, connection, call_timeout)
+            except Exception:  # noqa: BLE001 - a driver that refuses still has the watchdog
+                pass
+
             described = None
             absent = False
+            failed = False
             began = timer()
             for variant in _case_variants(name):
                 try:
-                    described = engines.describe_table(profile, connection, variant, schema)
+                    described = engines.describe_table(profile, connection, variant, schema, timeout_ms=call_timeout)
                     break
                 except Exception as error:  # noqa: BLE001 - one table never loses the rest
                     if _is_absent(error):
                         absent = True
                         continue
                     absent = False
+                    failed = True
                     break
             spent = max(0, timer() - began)
+            if failed:
+                # The connection may be poisoned; discard it so the next table
+                # opens a clean one. The failed table is "not checked", never
+                # "missing" — nothing proved the table absent.
+                close_connection()
+                not_checked.append(name)
+                reasons[name] = "statement"
+                continue
             if described is None:
                 if absent:
                     missing.append(name)
                 else:
                     not_checked.append(name)
+                    reasons[name] = "not_checked"
                 continue
             if spent > per_table:
                 # It answered, but nothing that slow belongs in a cache refreshed
                 # from a panel click — the next run may well time out instead.
                 not_checked.append(name)
+                reasons[name] = "budget"
                 continue
             elapsed.append(spent)
             columns = {}
@@ -200,40 +299,91 @@ def refresh(profile: dict, payload: dict | None = None, schema: str | None = Non
             read.append((str(described.get("table") or name), columns))
             checked.append(name)
     finally:
-        close()
+        close_connection()
 
+    saved = _write_catalog(profile, schema, read, checked, not_checked)
     catalog = store.load_catalog(profile, schema) or {"tables": {}}
     tables = catalog.get("tables")
     if not isinstance(tables, dict):
         tables = {}
-        catalog["tables"] = tables
-    # Keep what other reads already put here; a partial refresh is not a reset.
-    for name, columns in read:
-        entry = tables.get(name)
-        if not isinstance(entry, dict):
-            entry = {}
-            tables[name] = entry
-        known = entry.get("columns")
-        if not isinstance(known, dict):
-            known = {}
-            entry["columns"] = known
-        known.update(columns)
-    previous = [str(item) for item in (catalog.get("unread") or []) if item]
-    keep = [item for item in previous if item.casefold() not in {name.casefold() for name in checked}]
-    catalog["unread"] = sorted({*keep, *not_checked}, key=str.casefold)
-    saved = store.save_catalog(profile, catalog, schema=schema, read=read)
+    if progress is not None:
+        progress["checked"] = len(checked)
+        progress["done"] = total
     return {
         "ok": True,
         "checked": checked,
         "missing": missing,
         "notChecked": not_checked,
+        "notCheckedReasons": reasons,
         "savedAt": saved.get("savedAt"),
         "tableCount": len(tables),
         "schema": schema,
         "timing": _timing_summary(elapsed),
-        "limits": {"perTableMs": per_table, "totalMs": budget},
+        "limits": {"perTableMs": per_table, "totalMs": budget, "connectTimeoutMs": connect_timeout},
     }
 
+
+def refresh_with_watchdog(profile: dict, payload: dict | None = None, schema: str | None = None,
+                          timeout_ms: int | None = None, margin_ms: int | None = None) -> dict:
+    """Give `refresh` a hard wall-clock deadline that a hung driver cannot ignore.
+
+    A per-call driver timeout can fail (an older server refuses the setting, an
+    optimizer-only limit does not stop a wall-clock-long read). The watchdog is
+    the second layer: it runs the whole refresh on a daemon thread and, when the
+    budget plus a margin elapses, returns the tables finished so far and marks
+    every remaining one ``notChecked`` with the ``budget`` reason. The thread is
+    left to die with the process — it cannot be killed safely in Python, but it
+    is a daemon and its partial `progress` never writes after our answer.
+    """
+    import threading
+
+    payload = payload if isinstance(payload, dict) else {}
+    limits = store.catalog_limits()
+    budget = int(timeout_ms) if isinstance(timeout_ms, int) and timeout_ms > 0 else limits["totalMs"]
+    margin = int(margin_ms) if isinstance(margin_ms, int) and margin_ms >= 0 else limits.get("watchdogMarginMs", 5000)
+    deadline = budget + margin
+
+    progress: dict = {"checked": 0, "done": 0, "total": len(_wanted_tables(payload)), "checkedTables": []}
+    outcome: dict = {}
+
+    def worker():
+        try:
+            outcome["result"] = refresh(profile, payload, schema, timeout_ms=timeout_ms, progress=progress)
+        except Exception as error:  # noqa: BLE001 - the watchdog still returns a partial answer
+            outcome["error"] = f"{type(error).__name__}: {error}"
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    thread.join(timeout=deadline / 1000.0)
+
+    wanted = _wanted_tables(payload)
+    if not thread.is_alive():
+        result = dict(outcome.get("result") or {})
+        if result:
+            result["timedOut"] = False
+            return result
+        return _fail("db_error", outcome.get("error") or "the refresh returned no answer")
+
+    # Deadline passed: assemble the partial result from what the worker reported.
+    checked = list(progress.get("checkedTables") or [])
+    done = int(progress.get("done") or 0)
+    not_checked = [name for name in wanted if name not in checked]
+    reasons = {name: "budget" for name in not_checked}
+    return {
+        "ok": True,
+        "timedOut": True,
+        "checked": checked,
+        "missing": [],
+        "notChecked": not_checked,
+        "notCheckedReasons": reasons,
+        "savedAt": None,
+        "tableCount": done,
+        "schema": schema,
+        "timing": {"count": 0, "p50": 0, "p95": 0, "max": 0, "mean": 0},
+        "limits": {"perTableMs": limits["perTableMs"], "totalMs": budget,
+                   "connectTimeoutMs": limits.get("connectTimeoutMs"),
+                   "watchdogMarginMs": margin},
+    }
 
 
 def _fail(code: str, message: str, hint: str | None = None) -> dict:
@@ -266,11 +416,15 @@ def run(command: dict) -> dict:
             schema = command.get("schema")
             if not isinstance(schema, str) or not schema.strip():
                 schema = store.catalog_schema(profile)
-            return refresh(
+            # The host gives this CLI call the same wall-clock deadline the watchdog
+            # uses. If the driver layer cannot stop a hung query, the watchdog still
+            # returns a partial answer within budget + margin and the process exits.
+            return refresh_with_watchdog(
                 profile,
                 payload=payload,
                 schema=schema,
                 timeout_ms=command.get("timeoutMs"),
+                margin_ms=command.get("marginMs"),
             )
         except Exception as error:  # noqa: BLE001 - keep the one-line protocol
             return _fail("db_error", f"{type(error).__name__}: {error}")
