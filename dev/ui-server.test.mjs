@@ -614,10 +614,14 @@ async function main() {
         )
       }
 
+      /* Claude Desktop ships on Windows and macOS only, so naming it here made
+         this assertion hold on two platforms and 404 (`unknown client`) on
+         Linux — a platform difference leaking into a test about transports.
+         Claude Code is in the list everywhere. */
       const httpEntry = await api(app, '/clients/configure', {
         method: 'POST',
         headers: page(app),
-        body: { client: 'claude-desktop', transport: 'http' },
+        body: { client: 'claude-code', transport: 'http' },
       })
       check(
         'only the stdio entry can be written',
