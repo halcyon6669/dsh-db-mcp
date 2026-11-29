@@ -234,6 +234,14 @@ the window lapses on its own; a successful connect clears it. This is what keeps
 panel's retry button, a scene walk over several tables, and a burst of tool calls from
 each waiting out the full deadline for an answer the previous attempt already got.
 
+The pause gates **automatic** attempts only, so the panel's Test button has to say what
+it is: `test_connection` takes `manual`, `engines.probe(..., manual=True)` clears the
+window for that source before connecting, and the host sets the flag on the single
+route, the batch route and the inline test-before-save. Only a person can press that
+button, and a remembered answer is the one thing they are not asking for; if the manual
+attempt times out as well, `connect` arms the window again on its way out. An agent's
+call omits the flag and keeps obeying the window — that is the whole point of it.
+
 The counts land in `connect-health.json` and show up on the diagnostics page. Two
 processes write that file — the MCP server and a `bundle_cli.py` child the host spawns
 — so every mutation takes a lock file next to it (`msvcrt.locking` on Windows,
@@ -245,6 +253,14 @@ that pid is gone (a process killed mid-attempt can never clear its own entry, so
 without this a restart would leave a permanent warning on the page) or when it is
 older than `CONNECT_ENTRY_TTL` (5 minutes — the backstop for a pid the system has
 since reused for something unrelated).
+
+The pid check has to be wrong in one direction only. `os.kill(pid, 0)` and
+`OpenProcess` both fail when they merely lack the right to ask, and a program may not
+open a process that belongs to another user or runs elevated — reading that as "dead"
+would delete a live process's entry on every read. So only a definite *absence* counts
+as gone: `ProcessLookupError` on POSIX, `ERROR_INVALID_PARAMETER` (87) from
+`OpenProcess` on Windows. Any other failure — access denied, an error code we do not
+recognise — counts as **alive**, and the age TTL is what eventually clears the record.
 
 All four are manual on purpose: they need a real engine or a deliberately broken peer,
 and none belongs in a suite that has to stay green on a machine with no database.

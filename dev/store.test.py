@@ -286,6 +286,92 @@ class ConnectHealth(unittest.TestCase):
         self.assertEqual(store.connect_health()["unfinished"], 0)
         self.assertEqual(store.connect_attempts_for("reused"), 0)
 
+    # --- telling "gone" apart from "not allowed to ask" -------------------- #
+    #
+    # The two answers look alike from the outside: a failed probe. But only one of
+    # them is evidence that the writer is gone. A pid we are not allowed to open is
+    # a live process on the other side of an access check, and dropping its entry
+    # would hide a stalled connect that is still holding a socket.
+    #
+    # The per-platform halves are called directly: switching `os.name` to reach the
+    # other branch would change how `pathlib` builds paths, and the temporary
+    # runtime directory is a Path.
+
+    def test_a_windows_probe_that_is_denied_permission_counts_as_alive(self):
+        """OpenProcess failing with access-denied is not "no such process"."""
+
+        class FakeKernel32:
+            """Enough of kernel32 for the probe: the process is there, but not ours."""
+
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802 - the Win32 name
+                # Win32 reports "the process exists but you may not open it" as a
+                # null handle with ERROR_ACCESS_DENIED as the last error.
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 5
+
+        self.assertTrue(store._pid_alive_windows(4242, kernel32=FakeKernel32()), "denied is not dead")
+
+    def test_a_windows_probe_that_says_the_process_does_not_exist_counts_as_dead(self):
+        """ERROR_INVALID_PARAMETER is Win32's "no process with that id"."""
+
+        class FakeKernel32:
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 87
+
+        self.assertFalse(store._pid_alive_windows(4243, kernel32=FakeKernel32()), "an id nobody has is dead")
+
+    def test_a_windows_probe_with_an_unreadable_error_counts_as_alive(self):
+        # Anything we do not recognise is treated as "probably alive": the entry is
+        # retired by its age anyway, and a wrong "dead" hides a real stalled connect.
+        class FakeKernel32:
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 1234
+
+        self.assertTrue(store._pid_alive_windows(4247, kernel32=FakeKernel32()))
+
+    def test_a_posix_probe_that_is_denied_permission_counts_as_alive(self):
+        import errno
+
+        def denied(pid, signal):
+            raise PermissionError(errno.EPERM, "operation not permitted")
+
+        self.assertTrue(store._pid_alive_posix(4244, kill=denied), "someone else's process is still a process")
+
+    def test_a_posix_probe_that_has_no_such_process_counts_as_dead(self):
+        def missing(pid, signal):
+            raise ProcessLookupError(3, "no such process")
+
+        self.assertFalse(store._pid_alive_posix(4245, kill=missing))
+
+    def test_an_entry_from_a_process_we_may_not_open_is_kept(self):
+        """The end-to-end reason item 2 matters: a denied probe must not retire it."""
+
+        saved = store._pid_alive
+
+        def denied(pid):
+            return store._pid_alive_posix(pid, kill=lambda p, s: (_ for _ in ()).throw(PermissionError(1, "denied")))
+
+        store._pid_alive = denied
+        self.addCleanup(setattr, store, "_pid_alive", saved)
+        try:
+            token = store.note_connect_abandoned(10, "not-ours")
+            doc = json.loads(store.connect_health_path().read_text(encoding="utf-8"))
+            doc["pending"][token]["pid"] = 4246
+            doc["pending"][token]["at"] = store._stamp()
+            store.connect_health_path().write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(store.connect_health()["unfinished"], 1, "not ours is not gone")
+            self.assertEqual(store.connect_attempts_for("not-ours"), 1)
+        finally:
+            store._pid_alive = saved
+
     # --- the write story: two processes, no lost update -------------------- #
 
     def test_two_processes_alternating_writes_lose_no_update(self):

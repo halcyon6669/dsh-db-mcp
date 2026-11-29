@@ -133,6 +133,11 @@ The cap and the retry pause are both **per datasource**:
   default; 0 turns it off). Inside the window a new attempt returns the same failure
   at once — `the connection did not answer within 10s · N 秒后可重试` — and starts no
   thread. The window lapses by itself, and a successful connect clears it.
+- The pause only gates **automatic** attempts: an agent tool call that has to reach the
+  database. A person pressing Test in the panel is asking a question now, so
+  `test_connection` with `manual: true` clears the window for that source first and
+  really connects; if that attempt times out too, the window is armed again. The panel
+  always sends the flag, an agent never needs to.
 
 Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into
@@ -160,7 +165,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
 | `explain_query` | `sql`, `datasource?` | `{ sql, plan }` (engine-specific text) |
 | `get_ddl` | `table`, `datasource?`, `schema?` | `{ ddl, source: 'sqlite_master' \| 'columns' }` |
-| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
+| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
 `session_scope` is not an MCP tool: the Host registers it next to the twenty bridged

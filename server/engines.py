@@ -1464,10 +1464,21 @@ def _probe_message(kind: str, identity: dict) -> str:
     return " · ".join(parts)
 
 
-def probe(profile: dict, password: str | None) -> dict:
-    """Log in for real, run one trivial query, and report server, user and schema."""
+def probe(profile: dict, password: str | None, manual: bool = False) -> dict:
+    """Log in for real, run one trivial query, and report server, user and schema.
+
+    `manual` marks the panel's own "test connection" press, and it changes exactly
+    one thing: the retry window is cleared before this attempt runs. An agent's
+    tool call keeps obeying the window (that is what it is for — a scene walk must
+    not wait out the same deadline many times), but a person pressing the button is
+    asking for a fresh answer now, and the only way to tell a real failure from a
+    remembered one is to try. If this attempt also times out, `connect` re-arms the
+    window like any other.
+    """
     started = time.perf_counter()
     kind = profile.get("kind")
+    if manual:
+        forget_connect_cooldown(store._source_key(profile))
     connection, close = connect(profile, password)
     try:
         identity = _probe_identity(kind, connection, profile)
