@@ -165,17 +165,48 @@ dsh-db-mcp client-config codex --print    # 只打印，不写
 
 ### 启动器去哪里找包
 
-按顺序，遇到第一个真有包的就停下：
+怎么找取决于包是怎么装的，`install.json` 里记着是这三种里的哪一种：
 
-1. 你设的 `DB_MCP_PACKAGE_DIR`；
-2. 运行目录里的 `install.json`——由 `client-config` 写入，存的是目录，从不存版本号；
-3. `npm root -g` + `dsh-db-mcp`，覆盖 `npm install -g` 的情况，即使指针文件没了也能找到。
+| 记录的方式 | 含义 | 启动器怎么解析 |
+| --- | --- | --- |
+| `source` | 你自己在改的源码，或用 `file:` 装的 | 始终用记录下来的目录 |
+| `project` | 某个项目 `node_modules` 里的依赖 | 始终用记录下来的目录 |
+| `global` | `npm install -g` | 每次启动都用**当前这个 Node** 的全局目录 |
 
-三条都不成立时，它在 stderr 上非零退出并打印 *cannot find the dsh-db-mcp package;
-run `npm install -g dsh-db-mcp` and then `dsh-db-mcp client-config` again*，stdout
-一个字节都不写。**npx 缓存路径是被有意拒绝的**：`~/.npm/_npx/<hash>` 按哈希命名且会
-被回收，指向它的配置在升级或清理之后必然失效。`client-config` 拒绝写这样的路径，
-启动器也拒绝用这样的路径。
+前两种是别的程序无从重新发现的目录，记录下来的路径就是答案，也就一直是答案。
+
+全局安装不一样：它属于当时那个 Node，`nvm use` 一换就搬了家，而一个月前记下的路径，
+指的是一个月前那个 Node。所以这种模式下记录的路径被丢掉，每次启动重新问：
+
+1. 你设的 `DB_MCP_PACKAGE_DIR`——设错了是报错，不是回退；
+2. 运行启动器的那个 Node 的 `npm root -g`，自定义 `npm_config_prefix` 也算数；
+3. `node.exe` 所在目录下的 `node_modules`，给 PATH 上没有 `npm` 的机器兜底；
+4. 还不行就停下。
+
+它绝不会退回到属于另一个 Node 的副本。当前 Node 没有包，答案就是没有，消息会把话说清：
+写出当前 Node 版本和它的可执行文件、列出找过哪些目录、给出能修好的两条命令：
+
+```
+dsh-db-mcp: cannot find dsh-db-mcp for node v24.12.0
+(/usr/local/nvm/versions/node/v24.12.0/bin/node).
+Looked in:
+  /usr/local/nvm/versions/node/v24.12.0/lib/node_modules/dsh-db-mcp
+a copy installed for another node version does not count. Install it for this one and
+run client-config again:
+  npm install -g dsh-db-mcp
+  dsh-db-mcp client-config
+```
+
+这就是"解析"而不是"记录"的意义：`nvm use` 之后，要么那个 Node 有包并且真的跑它，
+要么你被明确告知，而不是悄悄跑起磁盘上恰好还留着的旧副本。
+
+`npm` 是通过 shell 问的。从 Node 的 CVE-2024-27980 缓解措施起，在 Windows 上直接
+spawn `npm.cmd` 会抛 `EINVAL`，所以原来那条兜底在 Windows 上是死代码。
+
+`setup` 和 `client-config` 会重写 `install.json`；`mcp` 从不写，因为客户端会反复启动
+启动器，否则它们会在这个文件上互相打架。**npx 缓存路径是被有意拒绝的**：
+`~/.npm/_npx/<hash>` 按哈希命名且会被回收，指向它的配置在升级或清理之后必然失效。
+`client-config` 拒绝写这样的路径，启动器也拒绝用这样的路径。
 
 这正是升级不需要重配的原因：`npm install -g dsh-db-mcp@latest` 原地替换，客户端下次
 启动就解析到新副本，什么都不用改。卸载之后条目会指向空处，于是按上面的消息明确报错，

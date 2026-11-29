@@ -12,10 +12,10 @@
  * for the protocol — diagnostics always go to stderr.
  */
 import { createHost } from "./host.js";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { execSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
@@ -252,6 +252,9 @@ async function commandSetup(flags) {
   stderr("");
   stderr(`venv:   ${env.venvPython}`);
   if (env.packages) stderr(`packages: ${env.packages}`);
+  // setup may be the first command a new install runs, and it knows where this
+  // copy lives — record it so client-config does not have to be reached first.
+  if (!isNpxCache(PACKAGE_ROOT)) writeInstallPointer(host, PACKAGE_ROOT);
   stdout("setup complete");
 }
 
@@ -715,14 +718,79 @@ async function commandMcp(flags) {
 }
 
 /**
- * Record where this copy of the package lives, so the launcher can find it
- * after an upgrade without the client config ever naming a version. An npx
- * cache path is refused here for the same reason it is refused below.
+ * Where this copy of the package lives, and how it got there.
+ *
+ * The mode decides how the launcher treats `packageRoot`. A project or source
+ * checkout is a directory the user picked and nothing else can rediscover, so
+ * the recorded path is authoritative. A global install belongs to whichever
+ * node is current, and `nvm use` moves it — so the launcher ignores the
+ * recorded path for that mode and asks the running node instead. Recording the
+ * mode is what lets the launcher tell those two cases apart.
+ */
+/**
+ * Which of the three ways this copy was installed: a global install, a
+ * dependency of a project, or a source checkout somebody is editing.
+ *
+ * `fileURLToPath(new URL("..", …))` keeps a trailing separator on Windows, so
+ * the path is normalised before it is compared with the global directories.
+ */
+function installMode(packageRoot) {
+  const normalized = packageRoot.replace(/[\\/]+$/, "");
+  if (!normalized.endsWith(`${sep}node_modules${sep}dsh-db-mcp`)) return "source";
+  const modulesDir = dirname(normalized);
+  for (const root of globalModuleDirs()) {
+    if (samePath(root, modulesDir)) return "global";
+  }
+  return "project";
+}
+
+/** An npx cache directory is keyed by a hash and gets collected. */
+function isNpxCache(packageRoot) {
+  return /[\\/]_npx[\\/]/.test(packageRoot);
+}
+
+/** The global node_modules dirs of this node, npm first. */
+function globalModuleDirs() {
+  const roots = [];
+  try {
+    const out = execSync("npm root -g", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out) roots.push(out);
+  } catch {}
+  const binDir = dirname(process.execPath);
+  roots.push(
+    process.platform === "win32"
+      ? join(binDir, "node_modules")
+      : join(binDir, "..", "lib", "node_modules"),
+  );
+  return roots;
+}
+
+function samePath(a, b) {
+  const norm = (value) => {
+    let full = resolve(value);
+    // A global node_modules is often a junction (on Windows: node\ -> nvm\<ver>),
+    // so the two sides describe one directory under two spellings.
+    try {
+      full = realpathSync(full);
+    } catch {}
+    return process.platform === "win32" ? full.toLowerCase() : full;
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * Record where this copy lives so the launcher can find it after an upgrade
+ * without the client config ever naming a version. An npx cache path is refused
+ * by the launcher for the same reason it is refused in client-config.
  */
 function writeInstallPointer(host, packageRoot) {
   const pointer = host.cli.installFile;
   const record = {
     packageRoot,
+    mode: installMode(packageRoot),
     version: host.version,
     platform: process.platform,
     architecture: process.arch,
@@ -761,7 +829,7 @@ async function commandClientConfig(flags, positional) {
   /* An npx cache directory is keyed by a hash and gets collected, so a config
      pointing into it stops working after an upgrade or a cache clean. Refuse it
      instead of writing something that will break later. */
-  if (/[\\/]_npx[\\/]/.test(PACKAGE_ROOT)) {
+  if (isNpxCache(PACKAGE_ROOT)) {
     fail(
       [
         "this copy of dsh-db-mcp is running from the npx cache, which is not a stable location.",
@@ -899,16 +967,27 @@ async function main() {
 }
 
 /* Only run when executed as a program. A test imports this file for the pure
-   helpers (matchesConfirmWord), and importing must not dispatch a command. */
+   helpers (matchesConfirmWord), and importing must not dispatch a command.
+   Both sides are resolved through the filesystem first: a global node_modules
+   is often a junction (Windows: node\ -> nvm\<ver>) or a symlink (POSIX), and
+   ESM reports the real path while argv keeps the one it was given. Comparing
+   the two spellings literally makes the program decide it was imported and do
+   nothing at all — which it did, silently, until a launcher test caught it. */
 const invokedDirectly = (() => {
   const entry = process.argv[1];
   if (!entry) return false;
-  try {
-    return fileURLToPath(import.meta.url) === entry ||
-      fileURLToPath(import.meta.url) === `${entry}`.replace(/^\\\\\?\\/, "");
-  } catch {
-    return false;
-  }
+  const real = (value) => {
+    try {
+      return realpathSync(value);
+    } catch {
+      return value;
+    }
+  };
+  const self = real(fileURLToPath(import.meta.url));
+  const given = real(String(entry).replace(/^\\\\\?\\/, ""));
+  return process.platform === "win32"
+    ? self.toLowerCase() === given.toLowerCase()
+    : self === given;
 })();
 
 if (invokedDirectly) {

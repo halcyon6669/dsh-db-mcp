@@ -17,11 +17,11 @@ $DSH_HOME/db-mcp/
   logs/mcp.log       # masked log
   logs/audit.jsonl   # one line per MCP tool call, rotates at 512 KiB
   .venv/             # plugin-local venv: mcp, psycopg, py-opengauss, PyMySQL, oracledb, cryptography
-  install.json       # only with the CLI: where the package was found, written by client-config
+  install.json       # only with the CLI: where the package was found and how it was installed
   dsh-db-mcp-launcher.mjs  # only with the CLI: the script a client entry starts
 ```
 
-The last two appear when `dsh-db-mcp client-config` has run — see
+The last two appear once `dsh-db-mcp setup` or `client-config` has run — see
 [cli.md](cli.md#where-the-launcher-looks). They hold a directory and a small script, never
 a secret, and the plugin ignores them.
 

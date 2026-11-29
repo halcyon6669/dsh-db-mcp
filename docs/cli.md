@@ -182,20 +182,57 @@ directory that resolves the installed package **at every start** and then hands 
 
 ### Where the launcher looks
 
-In order, and it stops at the first that holds a real package:
+How a package is found depends on how it was installed, and `install.json` records
+which of the three it is:
 
-1. `DB_MCP_PACKAGE_DIR`, if you set it;
-2. `install.json` in the runtime directory — written by `client-config`, and it holds
-   a directory, never a version;
-3. `npm root -g` + `dsh-db-mcp`, which covers `npm install -g` even if the pointer is
-   gone.
+| Recorded mode | What it means | How the launcher resolves it |
+| --- | --- | --- |
+| `source` | a checkout you edit, or a `file:` install | the recorded directory, always |
+| `project` | a dependency in some project's `node_modules` | the recorded directory, always |
+| `global` | `npm install -g` | **the running Node's** global directory, every start |
 
-If none of them resolves, it exits non-zero with *cannot find the dsh-db-mcp package;
-run `npm install -g dsh-db-mcp` and then `dsh-db-mcp client-config` again* on stderr,
-and writes nothing to stdout. **An npx cache path is refused** on purpose:
-`~/.npm/_npx/<hash>` is keyed by a hash and gets collected, so a config pointing into
-it breaks after an upgrade or a clean. `client-config` refuses to write such a path, and
-the launcher refuses to use one.
+The first two are directories nothing else can rediscover, so the recorded path is the
+answer and stays the answer.
+
+A global install is different, because it belongs to whichever Node is current:
+`nvm use` moves it, and a path recorded last month names the Node that was current last
+month. So for that mode the recorded path is thrown away and the question is asked
+again at every start:
+
+1. `DB_MCP_PACKAGE_DIR`, if you set it — a wrong value is an error, not a fallback;
+2. `npm root -g` of the Node that is running the launcher, which also honours a custom
+   `npm_config_prefix`;
+3. `<dir of node.exe>/node_modules`, for a machine with no `npm` on `PATH`;
+4. otherwise it stops.
+
+It never falls back to a copy belonging to a different Node. If the current Node has no
+package, that is the answer, and the message says so — naming the Node version and its
+executable, listing the directories it looked in, and giving the two commands that fix
+it:
+
+```
+dsh-db-mcp: cannot find dsh-db-mcp for node v24.12.0
+(/usr/local/nvm/versions/node/v24.12.0/bin/node).
+Looked in:
+  /usr/local/nvm/versions/node/v24.12.0/lib/node_modules/dsh-db-mcp
+a copy installed for another node version does not count. Install it for this one and
+run client-config again:
+  npm install -g dsh-db-mcp
+  dsh-db-mcp client-config
+```
+
+That is the whole point of resolving rather than recording: after an `nvm use` you
+either have the package for that Node — and it runs — or you get told, instead of
+silently running an older copy that happens to still be on disk.
+
+`npm` is asked through a shell. Spawning `npm.cmd` directly throws `EINVAL` on Windows
+since Node's CVE-2024-27980 mitigation, so the old fallback was dead code there.
+
+`setup` and `client-config` rewrite `install.json`; `mcp` never does, because a client
+that starts the launcher many times would otherwise race itself on that file.
+**An npx cache path is refused** on purpose: `~/.npm/_npx/<hash>` is keyed by a hash and
+gets collected, so a config pointing into it breaks after an upgrade or a clean.
+`client-config` refuses to write such a path, and the launcher refuses to use one.
 
 That is what makes an upgrade invisible: `npm install -g dsh-db-mcp@latest` replaces
 the package in place, the next client start resolves the new copy, and nothing has to

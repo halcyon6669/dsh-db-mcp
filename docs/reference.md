@@ -269,11 +269,13 @@ data source.
 
 Two files belong to the command line and are ignored by the plugin:
 
-`install.json` records where `dsh-db-mcp` found the package when `client-config` ran:
+`install.json` records where `dsh-db-mcp` found the package when `setup` or
+`client-config` last ran, and which of the three install shapes it was:
 
 ```json
 {
   "packageRoot": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\dsh-db-mcp",
+  "mode": "global",
   "version": "1.0.0",
   "platform": "win32",
   "architecture": "x64",
@@ -282,9 +284,12 @@ Two files belong to the command line and are ignored by the plugin:
 }
 ```
 
-`packageRoot` is what the launcher reads, and it is a directory by design: no version
-number and no `npx` hash, so an in-place upgrade keeps it valid. The rest is provenance
-for the person reading the file.
+`packageRoot` is a directory by design: no version number and no `npx` hash, so an
+in-place upgrade keeps it valid. `mode` is `global`, `project` or `source`, and it
+decides whether that path is the answer — a global install is resolved against the
+*running* node instead, because `nvm use` moves it (see
+[cli.md](cli.md#where-the-launcher-looks)). `mcp` never rewrites this file. The rest is
+provenance for the person reading it.
 
 `dsh-db-mcp-launcher.mjs` is the script a client entry starts. It is generated from
 `launcherScript()` in `src/host.js`, resolves the package on every start (see

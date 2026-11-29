@@ -7,7 +7,7 @@
 // runner provides; their absence is a skip locally and a failure in CI.
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -20,6 +20,7 @@ const cliFile = path.join(root, 'src', 'cli.js')
 const { parseArgs, matchesConfirmWord } = await import(
   new URL('../src/cli.js', import.meta.url).href
 )
+const { launcherScript } = await import(new URL('../src/host.js', import.meta.url).href)
 
 let passed = 0
 const failures = []
@@ -326,12 +327,263 @@ if (existsSync(sqliteFile)) {
   check('launcher: written by client-config --print', existsSync(launcher))
   if (existsSync(launcher)) {
     const source = readFileSync(launcher, 'utf8')
-    check('launcher: falls back to the npm global root', source.includes('["root", "-g"]') && source.includes('npm.cmd'))
-    check('launcher: refuses an npx cache path', /npx/.test(source))
+    check('launcher: refuses an npx cache path', /_npx/.test(source))
     check('launcher: says where to install when nothing resolves', /npm install -g dsh-db-mcp/.test(source))
     check('launcher: writes nothing to stdout before the handoff', !/process\.stdout\.write/.test(source))
+    check('launcher: asks npm for the global root through a shell', /execSync\("npm root -g"/.test(source))
+    check('launcher: never spawns npm.cmd directly', !/execFileSync|npm\.cmd/.test(source))
     const syntax = spawnSync(process.execPath, ['--check', launcher], { encoding: 'utf8' })
     check('launcher: parses as a module', syntax.status === 0, syntax.stderr?.slice(0, 300))
+  }
+}
+
+/* ------------------------------------------------ resolving where it runs */
+
+{
+  // The launcher is generated code whose whole job is a path decision under
+  // conditions this machine cannot otherwise reach (a second node version, a
+  // custom prefix, an uninstalled copy). So each case is built as a small
+  // directory tree and the launcher is actually RUN against it — the previous
+  // version of this block only grepped the generated text, which let a fallback
+  // that throws on Windows pass for years.
+  const sandbox = path.join(work, 'launcher-lab')
+  mkdirSync(sandbox, { recursive: true })
+  const nodeSource = process.execPath
+
+  /** A package copy that announces itself instead of doing any work. */
+  function fakePackage(label) {
+    const dir = path.join(sandbox, `copy-${label}`)
+    mkdirSync(path.join(dir, 'src'), { recursive: true })
+    writeFileSync(
+      path.join(dir, 'src', 'cli.js'),
+      `console.log(${JSON.stringify(`RAN ${label}`)})\n`,
+    )
+    return dir
+  }
+
+  /** A node installation: a real node.exe plus its own global node_modules. */
+  function fakeNode(name, packageLabel) {
+    const bin = path.join(sandbox, `bin-${name}`)
+    mkdirSync(bin, { recursive: true })
+    // Copying node.exe is cheap (~30ms) and gives the launcher a genuine
+    // process.execPath under a directory of its choosing.
+    const exe = path.join(bin, process.platform === 'win32' ? 'node.exe' : 'node')
+    copyFileSync(nodeSource, exe)
+    let pkg = null
+    if (packageLabel) {
+      pkg = path.join(bin, 'node_modules', 'dsh-db-mcp')
+      mkdirSync(path.join(pkg, 'src'), { recursive: true })
+      writeFileSync(
+        path.join(pkg, 'src', 'cli.js'),
+        `console.log(${JSON.stringify(`RAN ${packageLabel}`)})\n`,
+      )
+    }
+    return { exe, pkg }
+  }
+
+  /** A runtime with an install pointer, and nothing else. */
+  function fakeRuntime(name, pointer) {
+    const dir = path.join(sandbox, `rt-${name}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(path.join(dir, 'dsh-db-mcp-launcher.mjs'), launcherScript())
+    if (pointer) {
+      writeFileSync(path.join(dir, 'install.json'), JSON.stringify(pointer, null, 2))
+    }
+    return dir
+  }
+
+  /** Run a launcher the way a client would: node <launcher> [args]. */
+  function runLauncher(exe, runtime, env = {}, args = ['mcp']) {
+    // npm_config_prefix keeps `npm root -g` inside the sandbox, so the package
+    // installed on the real machine can never make a negative case pass.
+    const result = spawnSync(exe, [path.join(runtime, 'dsh-db-mcp-launcher.mjs'), ...args], {
+      cwd: sandbox,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        DB_MCP_RUNTIME: runtime,
+        DB_MCP_PACKAGE_DIR: '',
+        npm_config_prefix: path.join(sandbox, 'prefix-none'),
+        ...env,
+      },
+    })
+    return {
+      status: result.status,
+      out: (result.stdout || '').trim(),
+      err: (result.stderr || '').trim(),
+    }
+  }
+
+  const oldTree = fakeNode('old', 'old-tree')
+  const newTree = fakeNode('new', 'new-tree')
+  const bareTree = fakeNode('bare', null)
+
+  // Two directories of the SAME major version, each with its own copy.
+  {
+    const runtime = fakeRuntime('same-major-old', {
+      mode: 'global',
+      packageRoot: oldTree.pkg,
+      node: process.version,
+    })
+    const ran = runLauncher(oldTree.exe, runtime)
+    check(
+      'launcher: a global install runs the copy belonging to the node that starts it',
+      ran.out === 'RAN old-tree',
+      `out=${JSON.stringify(ran.out)} err=${ran.err.slice(0, 200)}`,
+    )
+    // Same version string, different directory: the pointer must not decide.
+    writeFileSync(
+      path.join(runtime, 'install.json'),
+      JSON.stringify({ mode: 'global', packageRoot: oldTree.pkg, node: process.version }),
+    )
+    const other = runLauncher(newTree.exe, runtime)
+    check(
+      'launcher: a second directory of the same major is resolved by the running node',
+      other.out === 'RAN new-tree',
+      `out=${JSON.stringify(other.out)} err=${other.err.slice(0, 200)}`,
+    )
+  }
+
+  // The recorded tree exists but belongs to a node that is no longer current:
+  // that must NOT be used, and the failure must say which node is current.
+  {
+    const runtime = fakeRuntime('stale-global', {
+      mode: 'global',
+      packageRoot: oldTree.pkg,
+      node: 'v18.0.0',
+    })
+    const ran = runLauncher(bareTree.exe, runtime)
+    check('launcher: refuses to fall back to another node version', ran.status !== 0)
+    check(
+      'launcher: does not run the stale copy',
+      !ran.out.includes('RAN old-tree'),
+      `out=${JSON.stringify(ran.out)}`,
+    )
+    check(
+      'launcher: names the current node version and executable when nothing resolves',
+      ran.err.includes(process.version) && ran.err.includes(bareTree.exe),
+      ran.err.slice(0, 300),
+    )
+    check('launcher: names the install command', /npm install -g dsh-db-mcp/.test(ran.err))
+  }
+
+  // A custom npm prefix: the package lives under `npm root -g`, not next to
+  // node.exe, and the launcher has to ask npm rather than guess.
+  {
+    const prefix = path.join(sandbox, 'prefix-custom')
+    const pkg = path.join(prefix, 'node_modules', 'dsh-db-mcp')
+    mkdirSync(path.join(pkg, 'src'), { recursive: true })
+    writeFileSync(path.join(pkg, 'src', 'cli.js'), 'console.log("RAN prefix-custom")\n')
+    const runtime = fakeRuntime('prefix', { mode: 'global', packageRoot: pkg })
+    const ran = runLauncher(bareTree.exe, runtime, { npm_config_prefix: prefix })
+    check(
+      'launcher: honours a custom npm prefix',
+      ran.out === 'RAN prefix-custom',
+      `out=${JSON.stringify(ran.out)} err=${ran.err.slice(0, 200)}`,
+    )
+  }
+
+  // Project and source installs record a directory nothing else can rediscover,
+  // so those keep using it even when a global copy exists.
+  {
+    const project = fakePackage('project-dep')
+    const runtime = fakeRuntime('project', { mode: 'project', packageRoot: project })
+    const ran = runLauncher(newTree.exe, runtime)
+    check(
+      'launcher: a project install uses the recorded directory',
+      ran.out === 'RAN project-dep',
+      `out=${JSON.stringify(ran.out)} err=${ran.err.slice(0, 200)}`,
+    )
+  }
+
+  {
+    const source = fakePackage('source-checkout')
+    const runtime = fakeRuntime('source', { mode: 'source', packageRoot: source })
+    const ran = runLauncher(newTree.exe, runtime)
+    check(
+      'launcher: a source checkout uses the recorded directory',
+      ran.out === 'RAN source-checkout',
+      `out=${JSON.stringify(ran.out)} err=${ran.err.slice(0, 200)}`,
+    )
+  }
+
+  {
+    const runtime = fakeRuntime('project-gone', {
+      mode: 'project',
+      packageRoot: path.join(sandbox, 'copy-uninstalled'),
+    })
+    const ran = runLauncher(newTree.exe, runtime)
+    check('launcher: a recorded directory that is gone is an error', ran.status !== 0)
+    check(
+      'launcher: the error explains the install mode',
+      /project install/.test(ran.err) && /client-config/.test(ran.err),
+      ran.err.slice(0, 300),
+    )
+    check(
+      'launcher: it does not silently use a global copy instead',
+      !ran.out.includes('RAN new-tree'),
+      `out=${JSON.stringify(ran.out)}`,
+    )
+  }
+
+  // DB_MCP_PACKAGE_DIR stays first, and says so when it is wrong.
+  {
+    const override = fakePackage('override')
+    const runtime = fakeRuntime('override', { mode: 'global', packageRoot: oldTree.pkg })
+    const ran = runLauncher(newTree.exe, runtime, { DB_MCP_PACKAGE_DIR: override })
+    check(
+      'launcher: DB_MCP_PACKAGE_DIR wins',
+      ran.out === 'RAN override',
+      `out=${JSON.stringify(ran.out)}`,
+    )
+    const bad = runLauncher(newTree.exe, runtime, {
+      DB_MCP_PACKAGE_DIR: path.join(sandbox, 'copy-missing'),
+    })
+    check('launcher: an unusable DB_MCP_PACKAGE_DIR is an error', bad.status !== 0)
+    check(
+      'launcher: the error names the variable',
+      /DB_MCP_PACKAGE_DIR/.test(bad.err),
+      bad.err.slice(0, 200),
+    )
+  }
+
+  // An npx cache path is refused wherever it is recorded.
+  {
+    const runtime = fakeRuntime('npx', {
+      mode: 'global',
+      packageRoot: path.join(sandbox, '_npx', 'abc123', 'node_modules', 'dsh-db-mcp'),
+    })
+    const ran = runLauncher(newTree.exe, runtime)
+    check('launcher: refuses an npx cache path', ran.status !== 0)
+    check('launcher: the npx error says why', /npx cache/.test(ran.err), ran.err.slice(0, 200))
+  }
+
+  // The cases above use stand-in packages so the decision is visible in one
+  // line. This one puts the REAL cli.js behind the launcher: a handoff that
+  // resolves the right directory and then reaches a program that decides it was
+  // imported and does nothing is a failure no path assertion would catch — and
+  // that is exactly what a junction-preserving path comparison caused.
+  {
+    const prefix = path.join(sandbox, 'prefix-real')
+    const pkg = path.join(prefix, 'node_modules', 'dsh-db-mcp')
+    mkdirSync(pkg, { recursive: true })
+    cpSync(path.join(root, 'src'), path.join(pkg, 'src'), { recursive: true })
+    cpSync(path.join(root, 'package.json'), path.join(pkg, 'package.json'))
+    const runtime = fakeRuntime('real', { mode: 'global', packageRoot: pkg })
+    const ran = runLauncher(bareTree.exe, runtime, {
+      npm_config_prefix: prefix,
+      DB_MCP_RUNTIME: runtime,
+    }, ['bogus-command'])
+    check(
+      'launcher: the real cli.js runs behind the handoff',
+      /dsh-db-mcp — use the data sources without DSH/.test(`${ran.out}${ran.err}`),
+      `out=${ran.out.slice(0, 120)} err=${ran.err.slice(0, 200)}`,
+    )
+    check(
+      'launcher: an unknown command still exits non-zero',
+      ran.status !== 0,
+      `status=${ran.status}`,
+    )
   }
 }
 
@@ -345,6 +597,37 @@ if (existsSync(sqliteFile)) {
   check('mcp: a runtime without a venv fails', result.status !== 0)
   equal('mcp: stdout stays empty', result.out, '')
   check('mcp: the error names setup', /setup/.test(result.err))
+}
+
+{
+  // `mcp` starts a client session, so it must not rewrite the install pointer:
+  // a client that spawns the launcher many times would otherwise race itself on
+  // that file. Only the two commands a person runs deliberately may update it.
+  const dir = path.join(work, 'mcp-no-write')
+  mkdirSync(dir, { recursive: true })
+  const pointerFile = path.join(dir, 'install.json')
+  const seeded = JSON.stringify(
+    { mode: 'source', packageRoot: '/nowhere/dsh-db-mcp', version: '0.0.0', updatedAt: 'fixed' },
+    null,
+    2,
+  )
+  writeFileSync(pointerFile, seeded)
+  run(dir, ['mcp'])
+  equal('mcp: leaves install.json untouched', readFileSync(pointerFile, 'utf8'), seeded)
+}
+
+{
+  // `setup` is often the first command a new install runs, so it records the
+  // pointer too; otherwise a user who sets up first and configures later would
+  // have a launcher with nothing to resolve. Installing the dependencies is the
+  // expensive part, so only the wiring is asserted here — the CI job that runs
+  // `dsh-db-mcp setup` and then starts the launcher is the behavioural proof.
+  const source = readFileSync(cliFile, 'utf8')
+  const setup = source.slice(source.indexOf('async function commandSetup'))
+  const end = setup.indexOf('async function commandList')
+  const body = end === -1 ? setup : setup.slice(0, end)
+  check('setup: records the install pointer', /writeInstallPointer\(host, PACKAGE_ROOT\)/.test(body))
+  check('setup: does not record an npx cache path', /isNpxCache\(PACKAGE_ROOT\)/.test(body))
 }
 
 /* ------------------------------------------------- writing real config files */
@@ -435,6 +718,14 @@ if (existsSync(sqliteFile)) {
       !/[\\/]_npx[\\/]/.test(pointer.packageRoot),
     )
     check('client-config: the pointer records the version', typeof pointer.version === 'string')
+    // The pointer is only ever consulted for project and source installs; a
+    // global one is resolved from the running node. Recording the mode is what
+    // lets the launcher tell them apart after a node upgrade.
+    check(
+      'client-config: the pointer records the install mode',
+      pointer.mode === 'source',
+      `mode=${JSON.stringify(pointer.mode)}`,
+    )
   }
 
   rmSync(home, { recursive: true, force: true })

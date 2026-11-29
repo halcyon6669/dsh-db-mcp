@@ -16,11 +16,11 @@ $DSH_HOME/db-mcp/
   logs/mcp.log       # 脱敏日志
   logs/audit.jsonl   # 每次 MCP 工具调用一行，512 KiB 轮转
   .venv/             # 插件内 venv：mcp、psycopg、py-opengauss、PyMySQL、oracledb、cryptography
-  install.json       # 仅命令行：包的安装位置，由 client-config 写入
+  install.json       # 仅命令行：包的安装位置与安装方式
   dsh-db-mcp-launcher.mjs  # 仅命令行：客户端条目启动的那个脚本
 ```
 
-最后两个只在跑过 `dsh-db-mcp client-config` 之后出现，见
+最后两个在跑过 `dsh-db-mcp setup` 或 `client-config` 之后出现，见
 [cli.zh.md](cli.zh.md#启动器去哪里找包)。它们存的是一个目录和一个小脚本，从不存口令，
 插件也完全不读它们。
 

@@ -22,6 +22,15 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **The CLI did nothing at all when started through a symlinked or junctioned path.** The
+  guard that decides "was this file run, or imported by a test?" compared the path it was
+  given with the path ESM reports for itself. Those differ whenever an install goes through
+  a link — a global `node_modules` on Windows is routinely a junction into the nvm tree, and
+  a POSIX global prefix is often a symlink — so the program concluded it had been imported
+  and returned without running anything: exit 0, no output, on every command including
+  `mcp`. Both sides are now resolved through the filesystem before they are compared, and a
+  case-sensitive comparison is skipped on Windows. Found by a test that runs the generated
+  launcher against a real package instead of reading its source.
 - **A refused call is no longer logged as a success when the Host writes the line.** The
   two writers disagreed: the Python one already read the payload a tool returns
   (`{"ok": false, "error": {"code", "message"}}`) and recorded the failure, while the
@@ -96,14 +105,22 @@ report of each version in more detail.
 - **The CLI's client entry survives an upgrade, an uninstall and a Node switch.**
   `client-config` writes a `node` launcher in the runtime directory rather than a
   path into the installed package or a Python binary, because those freeze at the
-  version that wrote them. On every start the launcher resolves the package through
-  `DB_MCP_PACKAGE_DIR`, then an `install.json` pointer holding a directory (never a
-  version), then `npm root -g`; an `npx` cache path is refused at both ends, since
-  `~/.npm/_npx/<hash>` is keyed by a hash and gets collected. When nothing resolves
-  it says so on stderr and writes nothing to stdout. Uninstalling therefore fails
-  loudly instead of running a stale copy, and the entry is not silently rewritten.
-  The panel keeps writing its original python entry — the launcher is opt-in.
-  (`launcherScript()` in `src/host.js`.)
+  version that wrote them. How it resolves the package depends on how it was installed,
+  which `install.json` records: a `source` checkout or a `project` dependency keeps the
+  recorded directory, while a `global` install is resolved against **the Node that is
+  running right now** — `npm root -g` first (a custom `npm_config_prefix` counts), then
+  the `node_modules` beside `node.exe`. A path recorded last month names the Node that
+  was current last month, so for a global install it is deliberately ignored rather than
+  tried first. When the current Node has no package the launcher stops, naming that Node
+  version and executable, listing what it looked in, and giving the two commands that fix
+  it — it never falls back to a copy belonging to another version. `DB_MCP_PACKAGE_DIR`
+  still wins outright, and an `npx` cache path is refused at both ends, since
+  `~/.npm/_npx/<hash>` is keyed by a hash and gets collected. `setup` and `client-config`
+  rewrite the pointer; `mcp` never does. Uninstalling therefore fails loudly instead of
+  running a stale copy, and the entry is not silently rewritten. The panel keeps writing
+  its original python entry — the launcher is opt-in. (`launcherScript()` in
+  `src/host.js`; the tests run the generated launcher against stand-in Node trees rather
+  than reading its text.)
 - **Turning a write permission on needs a terminal and a typed word.** `allow-write
   on`, `read-only <id> off` and `allow-ddl <id> on` prompt for a confirmation (the
   word `allow-write`, or the source id) and refuse in a non-terminal with exit code
