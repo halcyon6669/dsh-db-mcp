@@ -30,11 +30,21 @@ function check(name, condition, detail) {
   console.log(`${condition ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-/** A host on its own runtime directory, served on a throwaway port. */
-async function mount() {
+/**
+ * A host on its own runtime directory, served on a throwaway port.
+ *
+ * `probeRemote` stands in for the real connection probe. It is a createHost
+ * option and nothing else: no request body, no settings.json field and no CLI
+ * flag reaches it, so a client cannot replace its own probe with one that lies.
+ */
+async function mount(options = {}) {
   const dir = await mkdtemp(join(root, 'rt-'))
   await writeFile(join(dir, 'settings.json'), JSON.stringify({ allowWrite: false }), 'utf8')
-  const host = createHost({ dir, config: { probeTimeoutMs: 2000 } })
+  const host = createHost({
+    dir,
+    config: { probeTimeoutMs: 2000 },
+    ...(options.probeRemote ? { probeRemote: options.probeRemote } : {}),
+  })
   const server = createServer((request, response) => host.handle(request, response))
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const base = `http://127.0.0.1:${server.address().port}`
@@ -205,6 +215,101 @@ async function storedEnvelope(dir, id) {
   )
 
   await close()
+}
+
+/* ------------------- the password the Test route actually sends over HTTP */
+
+/*
+ * The two blocks above test the decision and `testProfile` in isolation. This
+ * one goes through POST /datasources/test, so it covers the wiring between them:
+ * the panel's Test button, an id and a draft that may or may not still point at
+ * the saved source.
+ *
+ * It has to be an endpoint test because the bug being guarded lives in one line
+ * of route code — whether the profile keeps the stored id at all. Every
+ * assertion below is about what the probe was handed, which is the only thing
+ * that decides which database the password reaches.
+ */
+{
+  const handed = []
+  const attempt = { ok: true, message: 'connected', latencyMs: 1 }
+  const { dir, call, close } = await mount({
+    probeRemote: async (profile, password) => {
+      handed.push({ id: profile.id ?? null, password, target: `${profile.config.host}:${profile.config.port}` })
+      return attempt
+    },
+  })
+
+  const saved = { host: '127.0.0.1', port: 15433, database: 'dbmcp_test', user: 'alice' }
+  const created = await call('POST', '/datasources/save', {
+    id: 'route',
+    name: 'Route',
+    kind: 'postgres',
+    config: saved,
+    readOnly: true,
+    password: 'old-secret-pw',
+  })
+  check('the route fixture saved its password', created.status === 200 && created.body.secret.saved === true)
+
+  // 1. Same target, nothing typed: the saved password is the right one.
+  handed.length = 0
+  const unchanged = await call('POST', '/datasources/test', { id: 'route', kind: 'postgres', config: saved })
+  check('an unchanged draft is tested as the saved source', unchanged.status === 200 && unchanged.body.ok === true)
+  check('an unchanged draft reaches the probe', handed.length === 1, `calls=${handed.length}`)
+  check(
+    'the probe is handed the stored password on an unchanged target',
+    handed[0] && handed[0].password === 'old-secret-pw',
+    `got=${JSON.stringify(handed[0] && handed[0].password)}`,
+  )
+  check('the unchanged probe still names the saved source', (handed[0] && handed[0].id) === 'route', `id=${handed[0] && handed[0].id}`)
+
+  // 2. Moved target, nothing typed: no password may travel. This is the case the
+  //    stored id used to smuggle past the guard.
+  handed.length = 0
+  const movedDraft = { host: '192.0.2.7', port: 5432, database: 'dbmcp_test', user: 'carol' }
+  const movedNoPassword = await call('POST', '/datasources/test', { id: 'route', kind: 'postgres', config: movedDraft })
+  check('a moved draft is still accepted', movedNoPassword.status === 200 && movedNoPassword.body.ok === true)
+  check('a moved draft reaches the probe', handed.length === 1, `calls=${handed.length}`)
+  check(
+    'a moved target with no typed password sends no password at all',
+    handed[0] && handed[0].password === undefined,
+    `got=${JSON.stringify(handed[0] && handed[0].password)}`,
+  )
+  check('a moved draft does not travel as the saved id', (handed[0] && handed[0].id) === null, `id=${handed[0] && handed[0].id}`)
+  check('the probe was pointed at the drafted host', (handed[0] && handed[0].target) === '192.0.2.7:5432', `target=${handed[0] && handed[0].target}`)
+
+  // 3. Moved target with a freshly typed password: that one, and only it.
+  handed.length = 0
+  await call('POST', '/datasources/test', { id: 'route', kind: 'postgres', config: movedDraft, password: 'typed-for-new-host' })
+  check(
+    'a moved target uses the password typed for it',
+    handed[0] && handed[0].password === 'typed-for-new-host',
+    `got=${JSON.stringify(handed[0] && handed[0].password)}`,
+  )
+
+  // 4. Same target with a typed password: the person may be correcting it.
+  handed.length = 0
+  await call('POST', '/datasources/test', { id: 'route', kind: 'postgres', config: saved, password: 'corrected-pw' })
+  check(
+    'a typed password wins even on an unchanged target',
+    handed[0] && handed[0].password === 'corrected-pw',
+    `got=${JSON.stringify(handed[0] && handed[0].password)}`,
+  )
+
+  // 5. A draft that never had an id cannot borrow one.
+  handed.length = 0
+  await call('POST', '/datasources/test', {
+    kind: 'postgres',
+    config: { host: '198.51.100.4', port: 5432, database: 'other', user: 'dave' },
+  })
+  check(
+    'a brand-new draft is tested with no password',
+    handed.length === 1 && handed[0].password === undefined,
+    `got=${JSON.stringify(handed[0] && handed[0].password)}`,
+  )
+
+  await close()
+  await rm(dir, { recursive: true, force: true })
 }
 
 /* --------------------------------- the DSH-panel payload shape still works */
