@@ -22,6 +22,14 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **Only a person at the panel can skip the retry pause.** `test_connection` carries a
+  `manual` flag that clears a source's connect cooldown before trying, and the flag
+  travelled on the wire — so an agent, or any client talking to the HTTP endpoint or
+  spawning the server itself, could send it and skip a pause it was supposed to obey. The
+  server now honours it only in the stdio child the Host started (a host-only environment
+  marker plus the stdio transport), and the Host strips it from the agent's path and
+  removes it from the published schema. The panel is unaffected: `dev/manual-probe.test.mjs`
+  drives all four entry points against a real server and a socket that never answers.
 - **The CLI did nothing at all when started through a symlinked or junctioned path.** The
   guard that decides "was this file run, or imported by a test?" compared the path it was
   given with the path ESM reports for itself. Those differ whenever an install goes through

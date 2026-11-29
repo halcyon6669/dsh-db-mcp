@@ -242,6 +242,17 @@ button, and a remembered answer is the one thing they are not asking for; if the
 attempt times out as well, `connect` arms the window again on its way out. An agent's
 call omits the flag and keeps obeying the window — that is the whole point of it.
 
+The flag travels on the wire, so the server cannot trust it: an agent or any outside
+client could send `manual: true` itself. Two things close that. The server honours the
+flag only in the process the Host started over stdio — `main.manual_probe_allowed()`
+asks for `DB_MCP_HOST_STDIO=1` *and* the stdio transport, which no HTTP child and no
+entry a client spawns for itself carries. And because that same child serves the DSH
+agent, the Host strips the flag from the agent's path before the call leaves
+(`tools.withoutManualPress` on `invoke`, plus `tools.agentParameters`, which removes
+the property from the published schema so a model does not even see it).
+`dev/manual-probe.test.mjs` drives all four entry points against a real server and a
+socket that accepts and then says nothing, and is in `npm test` and in the CI job.
+
 The counts land in `connect-health.json` and show up on the diagnostics page. Two
 processes write that file — the MCP server and a `bundle_cli.py` child the host spawns
 — so every mutation takes a lock file next to it (`msvcrt.locking` on Windows,
