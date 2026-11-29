@@ -8,7 +8,14 @@
 #   Owner:      halcyon6669
 #   Repository: dsh-db-mcp
 #   Workflow:   publish.yml        (basename only, not the full path)
-#   Environment: (leave blank)
+#   Environment: npm-publish       (must match `environment:` on the job below)
+#
+# The environment is also where a human gates the release: with required
+# reviewers configured on `npm-publish`, a `v*` tag stops at "Waiting for
+# review" instead of publishing. npmjs.org compares the environment name the
+# OIDC token carries against the trusted publisher record, so leaving one side
+# blank while the other names `npm-publish` makes every publish fail at the
+# exchange — change both or neither.
 #
 # Release flow: bump the version, commit, push a `v<version>` tag.
 
@@ -32,6 +39,11 @@ jobs:
   npm:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Publishing waits for a human. The environment itself carries the required
+    # reviewers (Settings → Environments → npm-publish); this line is what makes
+    # a `v*` tag stop here instead of reaching the registry on its own, and it
+    # also means a lost or leaked credential cannot publish without that review.
+    environment: npm-publish
     env:
       # The suites that need an interpreter look for it in the runtime venv, so
       # the release job builds that venv the same way a user does (see the
@@ -105,6 +117,48 @@ jobs:
           npm run test:mcp
           npm run test:audit-entries
           npm run test:cli
+
+      - name: Install the packed tarball globally
+        # The same three checks CI runs, repeated here on purpose: this job is
+        # the last one before the registry, and `bin`, the `files` allowlist and
+        # the launcher are only real once npm has assembled the tarball. A
+        # missing entry has to fail here rather than after publish, where the
+        # only fix is a new version.
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm pack
+          npm install -g ./dsh-db-mcp-*.tgz
+          dsh-db-mcp --help > /dev/null
+          echo "installed: $(npm root -g)/dsh-db-mcp"
+
+      - name: The installed command runs the installed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh="${RUNNER_TEMP}/release-runtime"
+          rm -rf "$fresh"
+          dsh-db-mcp setup --runtime "$fresh"
+          dsh-db-mcp list --runtime "$fresh"
+          dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"
+          cat "${RUNNER_TEMP}/entry.txt"
+          grep -q 'dsh-db-mcp-launcher.mjs' "${RUNNER_TEMP}/entry.txt"
+
+      - name: Uninstall leaves nothing behind
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(npm root -g)"
+          npm uninstall -g dsh-db-mcp
+          if [ -d "$root/dsh-db-mcp" ]; then
+            echo "the package directory survived the uninstall: $root/dsh-db-mcp"
+            exit 1
+          fi
+          if command -v dsh-db-mcp > /dev/null 2>&1; then
+            echo "dsh-db-mcp is still on PATH after uninstalling: $(command -v dsh-db-mcp)"
+            exit 1
+          fi
+          echo "removed"
 
       - name: Show what will be published
         run: npm pack --dry-run

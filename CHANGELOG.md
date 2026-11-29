@@ -86,7 +86,18 @@ report of each version in more detail.
   interpreter-dependent suites, where it previously ran only the portable half. CI sets
   `DB_MCP_TEST_STRICT=1`, so a job whose venv failed to build fails instead of passing on
   the suites that skipped. (`dev/python.mjs` is the one place that now answers "which
-  Python".)
+  Python".) `test:ci` also runs `selftest.mjs` now — the Host half, which mounts the plugin
+  on a stub context and drives every route — so CI covers it on all six cells; the steps
+  that only repeated files from `test:ci` were removed, and each of the four suites keeps
+  one step.
+- **A release now waits for a human.** `publish.yml` declares `environment: npm-publish`, so
+  with required reviewers on that environment a `v*` tag stops at *Waiting for review* instead
+  of reaching the registry on its own, and the checks in front of the publish repeat CI's
+  packaging steps (`npm pack`, install the tarball globally, run the installed command and its
+  `setup`/`client-config`, uninstall it) — a missing `files` entry is caught before a version
+  exists that cannot be unpublished. The environment name is also part of the trusted
+  publisher record on npmjs.org, so the repository setting and the workflow must name the same
+  one.
 - **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
   installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
   the panel does — same files, same encryption, same 0600 permissions, nothing to

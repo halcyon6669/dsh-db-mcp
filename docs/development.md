@@ -99,11 +99,31 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
 
-Suites that need external services skip rather than fail: `mcp.test.mjs` probes the
-Oracle port and reports a skip when the container is down, and it skips its query checks
-when no SQLite source is registered on this machine, so a green `npm test` never depends
-on what happens to be configured here. The DBeaver check in `selftest.mjs` works the same
-way: the suite writes its own DBeaver home instead of reading the editor's.
+Suites that need external services skip rather than fail: `mcp.test.mjs` looks for a
+registered Oracle source and probes its port, reporting a skip when nothing answers, and it
+skips its query checks when no SQLite source is registered — so a green `npm test` never
+depends on what happens to be configured here. The DBeaver check in `selftest.mjs` works the
+same way: the suite writes its own DBeaver home instead of reading the editor's.
+
+CI starts no database container and the job's runtime directory is empty, so on all six
+cells the registry `mcp.test.mjs` reads is empty. Both `if` blocks around the database half
+of that suite therefore take the `else` branch: no `sqlite` source means no
+`list_tables`/`describe_table`/`sample_rows`/`execute_sql`/read-only refusal, and no
+`oracle` source means the Oracle login check — the deliberately wrong password included —
+is never reached. The counted skip is the SQLite one (`11 passed, 0 failed, 1 skipped`).
+
+What those eleven checks do cover is the half that needs no server: the stdio handshake, the
+published tool list and names, `trace_by_key`'s routing to scenes, the argument shape of every
+relations/scenes/trace/scan route, the bundle routes' wiring and preview-before-import rule,
+and `list_datasources` on an empty registry. That is a real regression net for the protocol
+and the tool surface — it is not a test of any query.
+
+The query path is covered without a container elsewhere: `selftest.mjs` writes its own SQLite
+file plus a DBeaver home and drives the routes that reach Python; the Python suites drive
+`engines.py` through stub DB-API connections, and the ones that need real data build their own
+SQLite file (`trace.test.py`, `bundle_cli.test.py`, `catalog.test.py`). The three
+POSIX-permission tests skip on the two Windows cells for the same reason — `os.chmod(0o600)`
+is not meaningful there — and run on the four POSIX cells.
 
 The two suites added for the command line follow the same rule from the other side:
 `cli.test.mjs` builds its own runtime directory in `tmpdir()` and points a fake
@@ -111,8 +131,10 @@ The two suites added for the command line follow the same rule from the other si
 never reads or edits a real editor file; `audit-entries.test.mjs` starts real Python
 processes and therefore needs an interpreter.
 
-Both are in `test:ci` now, so CI covers them, and that changed how a missing interpreter is
-handled: `dev/python.mjs` is the one place that answers "which Python". It takes
+Both are covered by CI, and that changed how a missing interpreter is handled:
+`cli.test.mjs` runs inside `test:ci` (it never starts Python), while
+`audit-entries.test.mjs` keeps its own step because it needs one.
+`dev/python.mjs` is the one place that answers "which Python". It takes
 `DB_MCP_TEST_PYTHON` when set, then the runtime venv (`Scripts/python.exe` or `bin/python`),
 then `python`/`python3` on `PATH`, and it *runs* each candidate rather than trusting that the
 path exists — a Windows Store stub is a file that starts nothing. Suites call
@@ -305,9 +327,14 @@ like a code bug rather than a leftover process.
 `ci.yml` runs on every push and every pull request, on `ubuntu-latest`, `macos-latest` and
 `windows-latest`, each with Node 22 and Node 24 — six cells. Each cell builds the runtime
 venv with `dsh-db-mcp setup` (the same installer a user runs, so CI notices when it breaks),
-then runs `test:ci`, the Python suites, `mcp`, `audit-entries`, `cli`, the docs and the
-changelog checks, installs the packed tarball globally, starts the command it installed, and
-uninstalls it again.
+then runs four suites — `test:ci`, the Python suites, `mcp` and `audit-entries` — installs
+the packed tarball globally, starts the command it installed, and uninstalls it again.
+
+Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
+copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
+includes the command line, `selftest`, the docs check and the changelog check, so those
+have no step of their own. Anything that starts a Python child (`engines`, `mcp`,
+`audit-entries`) keeps one, because a failure there is best read on its own.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable
@@ -324,7 +351,17 @@ state for anyone who has not run `setup` yet.
 `publish.yml` runs the same portable half on `ubuntu-latest` with Node 24 and Python 3.12,
 before it publishes. It used to run only `test:ci`; the release job now also builds the venv
 and runs the interpreter-dependent suites, for the same reason: a release should not go out
-on the strength of the suites that could run without one.
+on the strength of the suites that could run without one. After those it repeats CI's three
+packaging steps — `npm pack`, install the tarball globally, run it, uninstall it — because
+that is the last place a missing `files` entry can be caught before a version exists that
+cannot be unpublished.
+
+The job declares `environment: npm-publish`. That name is what lets a human gate a release:
+with required reviewers configured on that environment in the repository settings, pushing a
+`v*` tag stops at *Waiting for review* and the OIDC exchange happens only after somebody
+approves. The same name is part of the trusted-publisher record on npmjs.org, so the two
+must agree — changing one side alone makes every publish fail at the token exchange rather
+than silently publishing unreviewed.
 
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.
