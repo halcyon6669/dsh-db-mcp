@@ -565,12 +565,20 @@ by this section.
   "· N 秒后可重试" and start no thread, so a retry button, a scene walk or a burst of
   tool calls do not each wait out the deadline again. The window lapses by itself and
   a successful connect clears it.
+  The pause only gates automatic attempts. Pressing Test in the panel is a person
+  asking now, so `test_connection` with `manual: true` clears that source's window
+  and really connects — the panel sets the flag on every test route, an agent's call
+  leaves it off and keeps obeying the pause. A manual attempt that times out arms the
+  window again.
   Both processes that touch `connect-health.json` (the MCP server and a
   `bundle_cli.py` child) write it under a lock file and replace it atomically, so a
   reader never sees a half-written document and no update is lost. An entry is
   dropped as soon as the process that recorded it is gone, with a five-minute age
   limit as the backstop for a reused pid — a stalled attempt left over by a restart
-  can no longer keep the diagnostics page warning forever.
+  can no longer keep the diagnostics page warning forever. "Gone" means provably
+  gone: a pid we are not allowed to inspect (access denied, an unrecognised error)
+  counts as **alive**, and only a definite "no such process" removes the record, so
+  a permission error can never delete a live process's entry on every read.
 - **A directory refresh no longer uses one fixed 30-second statement timeout.**
   Each table's statement is now bounded by the smaller of the per-table limit and
   the run budget left at that moment, applied through each engine's own native
