@@ -22,6 +22,11 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **`client-config --print` no longer writes anything.** It printed the entry it would
+  install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
+  directory and a `secret.key` beside it — so asking to look at a configuration for a
+  runtime that did not exist yet left files behind in it. The preview now writes no client
+  file, no launcher, no key, and does not create the directory.
 - **The Python suites refuse to run against a runtime directory someone uses.** Each suite
   makes its own temporary directory, but `bundle_cli.test.py` reads the ambient
   `DB_MCP_RUNTIME` to find the virtual environment, so `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test`

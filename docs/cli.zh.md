@@ -137,6 +137,9 @@ dsh-db-mcp client-config cursor           # 写入
 dsh-db-mcp client-config codex --print    # 只打印，不写
 ```
 
+`--print` 是真正的预览：不写客户端文件、不写启动器、不生成密钥，连运行目录都不会创建。
+它本来要写下去的内容全部打在标准输出上。
+
 | 客户端 | 文件 |
 | --- | --- |
 | `vscode` | `%USERPROFILE%\.copilot\mcp-config.json`（或 `$COPILOT_HOME`） |

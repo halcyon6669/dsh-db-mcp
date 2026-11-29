@@ -1707,7 +1707,10 @@ export function createHost(options = {}) {
    */
   async function sealSecrets(secrets) {
     const source = cleanRecord(secrets) ? secrets : {};
-    const key = await secretKey();
+    /* The key is read only when there is something to seal. Loading it is what
+       creates secret.key on disk, and a preview (`client-config --print`) must
+       not leave one behind for a runtime that was never used. */
+    let key = null;
     let changed = false;
     const next = {};
     for (const [id, entry] of Object.entries(source)) {
@@ -2559,12 +2562,16 @@ export function createHost(options = {}) {
        package on every start, so the entry survives an npm upgrade. The panel
        never passes `launcher`, so its behaviour is byte-for-byte unchanged. */
     if (entryOptions.launcher) {
-      await mkdir(dir, { recursive: true });
-      await writeFile(
-        launcherFile(),
-        launcherScript(),
-        "utf8",
-      );
+      /* A preview prints the entry it would write; it must not create the
+         launcher file or the runtime directory while doing so. */
+      if (entryOptions.preview !== true) {
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          launcherFile(),
+          launcherScript(),
+          "utf8",
+        );
+      }
       return {
         command: "node",
         args: [launcherFile(), "mcp"],
@@ -2717,7 +2724,10 @@ export function createHost(options = {}) {
     // stdio: command + args + env. TOML clients take a table, JSON clients an
     // entry under their own section.
     if (transport === "stdio") {
-      const stdio = await stdioEntry({ launcher: payload.launcher === true });
+      const stdio = await stdioEntry({
+        launcher: payload.launcher === true,
+        preview: payload.dryRun === true,
+      });
       if (payload.dryRun) {
         const entry =
           target.shape === "toml"

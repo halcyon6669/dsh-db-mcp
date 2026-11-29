@@ -153,6 +153,9 @@ dsh-db-mcp client-config cursor       # write it
 dsh-db-mcp client-config codex --print   # show it, write nothing
 ```
 
+`--print` is a true preview: it writes no client file, no launcher and no key, and it
+does not even create the runtime directory. Everything it would write is on stdout.
+
 | Client | File |
 | --- | --- |
 | `vscode` | `%USERPROFILE%\.copilot\mcp-config.json` (or `$COPILOT_HOME`) |
