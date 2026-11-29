@@ -88,11 +88,18 @@ check(
 )
 
 const storeFallback = /_FALLBACK_LIMITS\s*=\s*\{[\s\S]{0,200}?"defaults":\s*\{([^}]*)\}/.exec(storeSource)
+// Every key in the file, not a hand-picked pair: a fifth limit added to
+// `catalog-limits.json` must be added to both fallbacks too, and a check that
+// names the keys it knows about would let the new one drift in silence.
+const defaultKeys = Object.keys(limitsFile.defaults)
 check(
   'limits: the store fallback still matches the file',
   Boolean(storeFallback) &&
-    Number(/perTableMs"?\s*:\s*(\d+)/.exec(storeFallback[1])?.[1]) === limitsFile.defaults.perTableMs &&
-    Number(/totalMs"?\s*:\s*(\d+)/.exec(storeFallback[1])?.[1]) === limitsFile.defaults.totalMs,
+    defaultKeys.every(
+      (key) =>
+        Number(new RegExp(`"?${key}"?\\s*:\\s*(\\d+)`).exec(storeFallback[1])?.[1]) ===
+        limitsFile.defaults[key],
+    ),
   storeFallback ? storeFallback[1].replace(/\s+/g, ' ').trim() : 'no _FALLBACK_LIMITS found',
 )
 
@@ -102,19 +109,17 @@ check(
 )
 
 const hostFallback = /CATALOG_LIMIT_FALLBACK\s*=\s*\{([\s\S]{0,400}?)\n  \};/.exec(hostSource)
+const hostBody = hostFallback ? hostFallback[1] : ''
+const hostDefaultsOk = defaultKeys.every(
+  (key) => Number(new RegExp(`\\b${key}:\\s*(\\d+)`).exec(hostBody)?.[1]) === limitsFile.defaults[key],
+)
+const hostBoundsOk = Object.keys(limitsFile.bounds).every((key) => {
+  const pair = new RegExp(`\\b${key}:\\s*\\[\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\]`).exec(hostBody)
+  return Number(pair?.[1]) === limitsFile.bounds[key][0] && Number(pair?.[2]) === limitsFile.bounds[key][1]
+})
 check(
   'limits: the host fallback still matches the file',
-  Boolean(hostFallback) &&
-    Number(/perTableMs:\s*(\d+)/.exec(hostFallback[1])?.[1]) === limitsFile.defaults.perTableMs &&
-    Number(/totalMs:\s*(\d+)/.exec(hostFallback[1])?.[1]) === limitsFile.defaults.totalMs &&
-    Number(/perTableMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[1]) ===
-      limitsFile.bounds.perTableMs[0] &&
-    Number(/perTableMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[2]) ===
-      limitsFile.bounds.perTableMs[1] &&
-    Number(/totalMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[1]) ===
-      limitsFile.bounds.totalMs[0] &&
-    Number(/totalMs:\s*\[\s*(\d+)\s*,\s*(\d+)\s*\]/.exec(hostFallback[1])?.[2]) ===
-      limitsFile.bounds.totalMs[1],
+  Boolean(hostFallback) && hostDefaultsOk && hostBoundsOk,
   hostFallback ? hostFallback[0].replace(/\s+/g, ' ').slice(0, 200) : 'no CATALOG_LIMIT_FALLBACK found',
 )
 
@@ -122,8 +127,7 @@ check(
   'limits: the panel states no numbers of its own',
   /const CATALOG_RULES = catalogRulesFrom\(tools\)/.test(clientSource) &&
     !/key: 'perTableMs',\s*min: \d+/.test(clientSource) &&
-    !/perTableMs:\s*5000/.test(clientSource) &&
-    !/totalMs:\s*60000/.test(clientSource),
+    !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
 )
 
 console.log(`\n${pass}/${pass + fail} checks passed`)

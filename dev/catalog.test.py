@@ -383,30 +383,41 @@ class RefreshLimits(unittest.TestCase):
         cannot hide behind the numbers it produces.
         """
         shipped = json.loads((PACKAGE / "server" / "catalog-limits.json").read_text(encoding="utf-8"))
-        self.assertEqual(shipped["defaults"], {"perTableMs": 5000, "totalMs": 60000})
-        self.assertEqual(shipped["bounds"], {"perTableMs": [500, 60000], "totalMs": [1000, 600000]})
-        self.assertEqual(store.catalog_limits(), {"perTableMs": 5000, "totalMs": 60000})
+        self.assertEqual(
+            shipped["defaults"],
+            {"perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000},
+        )
+        self.assertEqual(
+            shipped["bounds"],
+            {
+                "perTableMs": [500, 60000],
+                "totalMs": [1000, 600000],
+                "connectTimeoutMs": [1000, 120000],
+            },
+        )
+        # Read through the module and compare key by key: a fourth limit is a
+        # legitimate addition, and an exact-dict assertion would fail for a
+        # reason that has nothing to do with the numbers this test is about.
+        self.assertEqual(store.catalog_limits(), shipped["defaults"])
 
     def test_the_numbers_can_be_changed_in_the_settings_file(self):
         self._settings(perTableMs=1500, totalMs=9000)
-        self.assertEqual(store.catalog_limits(), {"perTableMs": 1500, "totalMs": 9000})
+        limits = store.catalog_limits()
+        self.assertEqual(limits["perTableMs"], 1500)
+        self.assertEqual(limits["totalMs"], 9000)
 
     def test_a_value_out_of_range_falls_back_to_the_default_like_the_cost_settings(self):
         low_table = store.CATALOG_LIMIT_BOUNDS["perTableMs"][0]
         high_table = store.CATALOG_LIMIT_BOUNDS["perTableMs"][1]
         default_total = store.CATALOG_LIMIT_DEFAULTS["totalMs"]
         self._settings(perTableMs=1, totalMs="soon")
-        self.assertEqual(
-            store.catalog_limits(),
-            {"perTableMs": low_table, "totalMs": default_total},
-            "the floor, not a broken number",
-        )
+        limited = store.catalog_limits()
+        self.assertEqual(limited["perTableMs"], low_table, "the floor, not a broken number")
+        self.assertEqual(limited["totalMs"], default_total)
         self._settings(perTableMs=10_000_000, totalMs=True)
-        self.assertEqual(
-            store.catalog_limits(),
-            {"perTableMs": high_table, "totalMs": default_total},
-            "the ceiling, and True is not a number",
-        )
+        limited = store.catalog_limits()
+        self.assertEqual(limited["perTableMs"], high_table, "the ceiling")
+        self.assertEqual(limited["totalMs"], default_total, "True is not a number")
 
     def test_a_table_slower_than_the_limit_is_left_unchecked(self):
         self._settings(perTableMs=5000, totalMs=60000)

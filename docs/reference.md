@@ -97,12 +97,25 @@ Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, cappe
 
 Every statement also has a deadline: `DB_MCP_STATEMENT_TIMEOUT_MS` (default 30000,
 `0` disables it). It is set per engine — `statement_timeout` on PostgreSQL and
-openGauss, `max_execution_time` on MySQL (which the server applies to `SELECT` only,
-and which does not interrupt a statement that is merely waiting — `select sleep(60)`
-runs to completion and returns a row; the same query against a real table is stopped),
-`call_timeout` on Oracle, and a SQLite progress handler. A statement that hits it
-comes back as `{ ok: false, error: { code: "timeout", … } }`, and the hint says how
-to raise or disable the limit. Reads additionally run on a server-side cursor
+openGauss, `max_execution_time` on MySQL, `call_timeout` on Oracle, and a SQLite
+progress handler. A statement that hits it comes back as
+`{ ok: false, error: { code: "timeout", … } }`, and the hint says how to raise or
+disable the limit.
+
+The four mechanisms are **not** equally strong, and the difference is worth knowing
+before you rely on the number:
+
+| Engine | Mechanism | What it actually bounds |
+| ------ | --------- | ----------------------- |
+| PostgreSQL / openGauss | `statement_timeout` | server-side execution, interrupted reliably |
+| MySQL | `max_execution_time` | an optimizer limit on `SELECT` only — a statement that is merely *waiting* runs to completion (`select sleep(60)` returns a row; the same shape against a real table is stopped) |
+| Oracle | `call_timeout` | the client's round trip; hitting it also drops the connection |
+| SQLite | progress handler | the local VM loop |
+
+So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and it
+does not cover waiting or non-`SELECT` statements.
+
+Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into
 memory before `max_rows` trims it; writes keep the ordinary cursor.
 

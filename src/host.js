@@ -1657,8 +1657,8 @@ export function createHost(options = {}) {
   );
 
   const CATALOG_LIMIT_FALLBACK = {
-    defaults: { perTableMs: 5000, totalMs: 60000 },
-    bounds: { perTableMs: [500, 60000], totalMs: [1000, 600000] },
+    defaults: { perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000 },
+    bounds: { perTableMs: [500, 60000], totalMs: [1000, 600000], connectTimeoutMs: [1000, 120000] },
   };
 
   let catalogLimitCache = null;

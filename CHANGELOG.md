@@ -532,6 +532,15 @@ by this section.
   `feedback_relation`. A refused stage reads `pendingConfirm: true` and keeps the
   rows already found instead of showing 0 rows or "not found". Callers that use the
   panel need do nothing; the checkbox bar handles query ids and walk-edge ids alike.
+- **A connection that will not open now has a bounded wait and a named setting.**
+  Every socket engine (`postgres`, `gauss`, `mysql`, `oracle`) now passes a connect
+  deadline to its driver — 10 seconds by default, from `catalog.connectTimeoutMs`
+  in `catalog-limits.json`, overridable in settings. A datasource that accepts a
+  socket but never answers used to hang every tool that touched it indefinitely;
+  it now fails in roughly the configured seconds and the error says
+  "连接超时（N 秒），可在设置里调整" so the caller knows the wait is adjustable.
+  This applies to **all** tools, not only the directory refresh. SQLite opens a
+  file and has no connect deadline.
 - **How old files are handled on upgrade.** Existing `relations/*.json` and
   `scenes/*.json` are read as-is — no migration step, no file rewrite on load. An
   old edge has no `timings`, `indexed` or `rowEstimate`: it keeps its saved

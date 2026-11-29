@@ -2878,11 +2878,19 @@ function groupTables(tables) {
 
       const CATALOG_RULES = catalogRulesFrom(tools)
 
-      const catalogName = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMs') : t('catalog.totalMs'))
+      // Literal t() calls keep the i18n dead-key check honest — a rule whose name
+      // the panel does not know falls back to the host's key rather than going blank.
+      const CATALOG_LABELS = {
+        perTableMs: [t('catalog.perTableMs'), t('catalog.perTableMsUnit'), t('catalog.perTableMsHint')],
+        totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
+        connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
+      }
 
-      const catalogUnit = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMsUnit') : t('catalog.totalMsUnit'))
+      const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
 
-      const catalogHint = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMsHint') : t('catalog.totalMsHint'))
+      const catalogUnit = (rule) => (CATALOG_LABELS[rule.key] || [null, 'ms'])[1]
+
+      const catalogHint = (rule) => (CATALOG_LABELS[rule.key] || [null, null, ''])[2]
 
       const catalogValues = React.useMemo(() => {
         const stored = (tools && tools.catalog) || {}

@@ -1595,5 +1595,149 @@ class MissingDriverIsInfraError(unittest.TestCase):
         self.assertIn("oracledb", caught.exception.message)
 
 
+class ConnectAndStatementTimeouts(unittest.TestCase):
+    """A hung connection and a hung statement must both be bounded natively.
+
+    These check the *wiring* of the driver parameters, not the drivers themselves:
+    `connect()` must hand each socket engine the configured deadline in its own
+    unit, and `set_statement_timeout()` must lower the per-call limit through the
+    mechanism each engine actually honours.
+    """
+
+    def test_the_connect_deadline_is_whole_seconds_and_never_zero(self):
+        self.assertEqual(engines._connect_timeout_seconds(2500), 3)
+        self.assertEqual(engines._connect_timeout_seconds(1000), 1)
+        self.assertEqual(engines._connect_timeout_seconds(1), 1, "0 would mean 'forever' to a driver")
+        self.assertEqual(engines._connect_timeout_seconds("soon"), 10)
+
+    def test_each_socket_driver_receives_the_connect_deadline(self):
+        calls = []
+
+        def fake_connect_postgres(prof, config, password, seconds):
+            calls.append(("postgres", seconds))
+            return object(), lambda: None
+
+        def fake_connect_gauss(prof, config, password, seconds):
+            calls.append(("gauss", seconds))
+            return object(), lambda: None
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            calls.append(("mysql", seconds))
+            return object(), lambda: None
+
+        def fake_connect_oracle(prof, config, password, seconds):
+            calls.append(("oracle", seconds))
+            return object(), lambda: None
+
+        saved = (engines._connect_postgres, engines._connect_gauss, engines._connect_mysql, engines._connect_oracle)
+        engines._connect_postgres, engines._connect_gauss = fake_connect_postgres, fake_connect_gauss
+        engines._connect_mysql, engines._connect_oracle = fake_connect_mysql, fake_connect_oracle
+        try:
+            for kind in ("postgres", "gauss", "mysql", "oracle"):
+                engines.connect(profile(kind), None, timeout_ms=2500)
+        finally:
+            engines._connect_postgres, engines._connect_gauss, engines._connect_mysql, engines._connect_oracle = saved
+        self.assertEqual(calls, [(kind, 3) for kind in ("postgres", "gauss", "mysql", "oracle")])
+
+    def test_a_per_call_statement_limit_reaches_each_engine(self):
+        class ContextCursor(FakeCursor):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        cursor = ContextCursor()
+        connection = FakeConnection(cursor)
+        engines.set_statement_timeout(profile("postgres"), connection, 1234)
+        self.assertIn("SET statement_timeout = 1234", cursor.executed[0])
+        cursor.executed.clear()
+        engines.set_statement_timeout(profile("mysql"), connection, 900)
+        self.assertIn("max_execution_time = 900", cursor.executed[0])
+
+    def test_sqlite_arms_a_progress_handler_with_a_deadline(self):
+        connection = FakeSqliteConnection(FakeCursor())
+        engines.set_statement_timeout(profile("sqlite"), connection, 400)
+        self.assertEqual(len(connection.handlers), 1)
+        handler, steps = connection.handlers[0]
+        self.assertEqual(steps, 10_000)
+        self.assertEqual(handler(), 0, "a fresh deadline is not expired")
+
+    def test_oracle_gets_a_client_side_call_timeout(self):
+        class OracleStub:
+            call_timeout = 0
+
+        stub = OracleStub()
+        engines.set_statement_timeout(profile("oracle"), stub, 750)
+        self.assertEqual(stub.call_timeout, 750)
+
+    def test_a_driver_that_ignores_the_deadline_still_gives_up(self):
+        # Measured, not assumed: with a 2 s deadline against a server that
+        # accepts and never speaks, pymysql, oracledb and py_opengauss blocked
+        # for ~10 s each — their own `connect_timeout` bounds only the TCP
+        # handshake, not the read that follows. `_with_connect_deadline` is the
+        # fix, so this test pins the behaviour rather than the driver's.
+        import time as _time
+
+        def never_answers():
+            _time.sleep(30)
+            return object(), lambda: None
+
+        started = _time.monotonic()
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(never_answers, 1)
+        elapsed = _time.monotonic() - started
+        self.assertLess(elapsed, 3.0, "the caller must not wait out the driver's own default")
+        self.assertEqual(caught.exception.code, "db_error")
+        self.assertIn("did not answer within 1s", caught.exception.message)
+        self.assertIn("连接超时", caught.exception.hint)
+
+    def test_a_connect_that_raises_inside_the_deadline_keeps_its_own_error(self):
+        def refuses():
+            raise engines.DbError("user_error", "this Oracle datasource needs a service name or a SID")
+
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(refuses, 5)
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("service name", caught.exception.message)
+
+    def test_a_failed_connection_says_how_long_it_waited_and_where_to_change_it(self):
+        # Both words matter: the user sees the Chinese hint in the panel, and the
+        # log reader sees the setting name that actually exists.
+        hint = engines._connect_timeout_hint(3)
+        self.assertIn("连接超时（3 秒）", hint)
+        self.assertIn("设置", hint)
+        self.assertIn("catalog.connectTimeoutMs", hint)
+        self.assertIn("3s", hint)
+
+    def test_a_statement_limit_touches_only_the_connection_it_was_given(self):
+        # `set_statement_timeout` changes session state, so it must never leak
+        # into a second connection (no pool here — every call opens its own).
+        # If that ever changes, the per-call value would linger on a connection
+        # some other tool reuses, which is exactly what this test rules out.
+        class ContextCursor(FakeCursor):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        first_cursor = ContextCursor()
+        second_cursor = ContextCursor()
+        first = FakeConnection(first_cursor)
+        second = FakeConnection(second_cursor)
+        module_default = engines.STATEMENT_TIMEOUT_MS
+        engines.set_statement_timeout(profile("postgres"), first, 1234)
+        self.assertIn("SET statement_timeout = 1234", first_cursor.executed[0])
+        self.assertEqual(second_cursor.executed, [], "a second connection's session is untouched")
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, module_default, "the module default is not rewritten")
+
+        first_sqlite = FakeSqliteConnection(FakeCursor())
+        second_sqlite = FakeSqliteConnection(FakeCursor())
+        engines.set_statement_timeout(profile("sqlite"), first_sqlite, 400)
+        self.assertEqual(len(first_sqlite.handlers), 1)
+        self.assertEqual(second_sqlite.handlers, [], "the other SQLite connection has no handler")
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

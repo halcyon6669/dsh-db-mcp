@@ -487,20 +487,101 @@ def _limit_clause(kind: str, limit: int) -> str:
 # connections
 
 
-def connect(profile: dict, password: str | None):
-    """Open one connection for `profile`. Returns (connection, close-callable)."""
+def _connect_timeout_seconds(timeout_ms: int | None) -> int:
+    """Driver connect timeouts are whole seconds; never pass 0 (that means 'forever').
+
+    The value comes from the single source in `catalog-limits.json` (overridable
+    in settings.json). Callers that do not care pass None, which uses the default.
+    """
+    if timeout_ms is None:
+        try:
+            timeout_ms = store.catalog_limits().get("connectTimeoutMs")
+        except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
+            timeout_ms = None
+    try:
+        value = int(timeout_ms)
+    except (TypeError, ValueError):
+        value = 10_000
+    return max(1, (value + 999) // 1000)
+
+
+def _connect_timeout_hint(seconds: int) -> str:
+    """The hint carried by every connection failure, naming the adjustable limit.
+
+    A socket that accepts but never answers used to look like a hung plugin with
+    no way out. The failure now says how long the driver waited and where to
+    change it, in the panel's language (Chinese) and English for log readers.
+    """
+    return (
+        f"连接超时（{seconds} 秒），可在设置里调整 / "
+        f"connection timed out after {seconds}s; raise catalog.connectTimeoutMs in settings"
+    )
+
+
+def _with_connect_deadline(open_connection, seconds: int):
+    """Run one driver connect under a hard deadline, whatever the driver honours.
+
+    A driver's own `connect_timeout` only bounds the TCP handshake. A server that
+    accepts the socket and then never speaks leaves the driver blocked in its
+    *read* — psycopg reports "connection timeout expired", but pymysql, oracledb
+    and py_opengauss simply wait out their own internal default. A manual probe
+    against a black-hole server measured 10 seconds for those three with a 2
+    second deadline asked for.
+
+    So the deadline is enforced here instead of trusted: the connect runs on a
+    daemon thread and, if it has not returned in time, the caller raises. The
+    thread is abandoned — a blocked socket read cannot be interrupted from
+    Python — but it is a daemon, it holds no lock we need, and the process that
+    would have used the connection is the one asking for this answer. Closing a
+    socket we do not yet have would be a lie, so the thread is left to die when
+    its own driver gives up.
+    """
+    import threading
+
+    box: dict = {}
+
+    def run():
+        try:
+            box["value"] = open_connection()
+        except BaseException as error:  # noqa: BLE001 - re-raised in the caller
+            box["error"] = error
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=max(1, seconds) + 0.5)
+    if thread.is_alive():
+        raise DbError(
+            "db_error",
+            f"the connection did not answer within {seconds}s",
+            _connect_timeout_hint(seconds),
+        )
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def connect(profile: dict, password: str | None, timeout_ms: int | None = None):
+    """Open one connection for `profile`. Returns (connection, close-callable).
+
+    `timeout_ms` is a connect deadline, not a statement deadline — it bounds a
+    socket that accepts but never answers. Every socket driver gets it in its
+    native unit (whole seconds), and each connect also runs under
+    `_with_connect_deadline` because only PostgreSQL's driver honours the
+    handshake read. SQLite opens a file and has no connect timeout.
+    """
     kind = profile.get("kind")
     config = profile.get("config") or {}
+    seconds = _connect_timeout_seconds(timeout_ms)
     if kind == "sqlite":
         return _connect_sqlite(profile, config)
     if kind == "postgres":
-        return _connect_postgres(profile, config, password)
+        return _connect_postgres(profile, config, password, seconds)
     if kind == "gauss":
-        return _connect_gauss(profile, config, password)
+        return _with_connect_deadline(lambda: _connect_gauss(profile, config, password, seconds), seconds)
     if kind == "mysql":
-        return _connect_mysql(profile, config, password)
+        return _with_connect_deadline(lambda: _connect_mysql(profile, config, password, seconds), seconds)
     if kind == "oracle":
-        return _connect_oracle(profile, config, password)
+        return _with_connect_deadline(lambda: _connect_oracle(profile, config, password, seconds), seconds)
     raise DbError("user_error", f"unsupported datasource kind: {kind}")
 
 
@@ -573,6 +654,39 @@ def _disarm_sqlite_timeout(connection) -> None:
     try:
         connection.set_progress_handler(None, 0)
     except Exception:  # noqa: BLE001 - a closed connection needs no cleanup
+        pass
+
+
+def set_statement_timeout(profile: dict, connection, timeout_ms: int | None) -> None:
+    """Bound the *next* statement with a per-call deadline, natively per engine.
+
+    The module-global `STATEMENT_TIMEOUT_MS` is set at connect time, but a refresh
+    only has a slice of the whole-run budget for any one table. This lowers the
+    driver's own limit for that call, so a hang is actually interrupted rather
+    than merely noticed afterwards. Failures are swallowed on purpose: an older
+    server that refuses a setting still keeps the connect-time limit set by
+    `STATEMENT_TIMEOUT_MS`, and the caller still stops waiting after this slice.
+    """
+    if timeout_ms is None or timeout_ms <= 0:
+        return
+    kind = profile.get("kind")
+    limit = int(timeout_ms)
+    try:
+        if kind == "sqlite":
+            # A progress handler with a per-call deadline.
+            if hasattr(connection, "set_progress_handler"):
+                deadline = time.monotonic() + limit / 1000.0
+                connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)
+        elif kind in ("postgres", "gauss"):
+            with connection.cursor() as cursor:
+                cursor.execute(f"SET statement_timeout = {limit}")
+        elif kind == "mysql":
+            with connection.cursor() as cursor:
+                cursor.execute(f"SET SESSION max_execution_time = {limit}")
+        elif kind == "oracle":
+            if hasattr(connection, "call_timeout"):
+                connection.call_timeout = limit
+    except Exception:  # noqa: BLE001 - the connect-time limit stays in force
         pass
 
 
@@ -660,7 +774,7 @@ def _pg_options(profile: dict) -> str | None:
     return " ".join(parts) or None
 
 
-def _connect_postgres(profile: dict, config: dict, password: str | None):
+def _connect_postgres(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import psycopg
     except ImportError as error:  # pragma: no cover - environment problem
@@ -674,13 +788,13 @@ def _connect_postgres(profile: dict, config: dict, password: str | None):
             dbname=config.get("database") or None,
             user=config.get("user") or None,
             password=password,
-            connect_timeout=10,
+            connect_timeout=connect_seconds,
             options=options,
             application_name=config.get("applicationName") or "dsh-db-mcp",
             **({"sslmode": sslmode} if sslmode else {}),
         )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"PostgreSQL connection failed: {error}")
+        raise DbError("db_error", f"PostgreSQL connection failed: {error}", _connect_timeout_hint(connect_seconds))
     return connection, connection.close
 
 
@@ -860,7 +974,7 @@ class _GaussConnection:
             pass
 
 
-def _connect_gauss(profile: dict, config: dict, password: str | None):
+def _connect_gauss(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     """openGauss/GaussDB, where libpq cannot do the SHA256 SASL handshake.
 
     The pure-Python driver is tried first because it is the only one that speaks
@@ -872,7 +986,10 @@ def _connect_gauss(profile: dict, config: dict, password: str | None):
     try:
         import py_opengauss
 
-        connection = py_opengauss.open(_gauss_iri(config, password))
+        # py_opengauss passes `connect_timeout` through to libpq's socket
+        # factory; without it a host that accepts but never answers hangs the
+        # whole refresh (the psycopg fallback already had this bound).
+        connection = py_opengauss.open(_gauss_iri(config, password), connect_timeout=connect_seconds)
         wrapped = _GaussConnection(connection)
         if STATEMENT_TIMEOUT_MS > 0:
             try:
@@ -890,18 +1007,18 @@ def _connect_gauss(profile: dict, config: dict, password: str | None):
     except Exception as error:  # noqa: BLE001 - driver specific exception types
         errors.append(f"py_opengauss: {error}")
     try:
-        return _connect_postgres(profile, config, password)
+        return _connect_postgres(profile, config, password, connect_seconds)
     except DbError as error:
         errors.append(f"psycopg: {error}")
     raise DbError(
         "db_error",
         "GaussDB connection failed: " + " | ".join(errors),
-        "openGauss SHA256 authentication needs the pure-Python driver "
-        "(py_opengauss); install the plugin dependencies again",
+        _connect_timeout_hint(connect_seconds)
+        + " / openGauss SHA256 authentication needs py_opengauss; reinstall the plugin dependencies if missing",
     )
 
 
-def _connect_mysql(profile: dict, config: dict, password: str | None):
+def _connect_mysql(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import pymysql
     except ImportError as error:  # pragma: no cover - environment problem
@@ -923,7 +1040,7 @@ def _connect_mysql(profile: dict, config: dict, password: str | None):
                 database=config.get("database") or None,
                 user=config.get("user") or None,
                 password=password or "",
-                connect_timeout=10,
+                connect_timeout=connect_seconds,
                 charset=config.get("charset") or "utf8mb4",
                 autocommit=False,
                 **_mysql_tls(config),
@@ -932,7 +1049,7 @@ def _connect_mysql(profile: dict, config: dict, password: str | None):
         except Exception as error:  # noqa: BLE001 - driver specific exception types
             attempts.append(f"{host}:{port} {error}")
     if connection is None:
-        raise DbError("db_error", f"MySQL connection failed: {'; '.join(attempts)}")
+        raise DbError("db_error", f"MySQL connection failed: {'; '.join(attempts)}", _connect_timeout_hint(connect_seconds))
     if STATEMENT_TIMEOUT_MS > 0:
         # `max_execution_time` is the only server-side limit MySQL offers, and it
         # applies to SELECT statements alone — an UPDATE that runs for an hour is
@@ -951,7 +1068,7 @@ def _connect_mysql(profile: dict, config: dict, password: str | None):
     return connection, connection.close
 
 
-def _connect_oracle(profile: dict, config: dict, password: str | None):
+def _connect_oracle(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import oracledb
     except ImportError as error:  # pragma: no cover - environment problem
@@ -965,9 +1082,16 @@ def _connect_oracle(profile: dict, config: dict, password: str | None):
     else:
         raise DbError("user_error", "this Oracle datasource needs a service name or a SID")
     try:
-        connection = oracledb.connect(user=config.get("user") or None, password=password, dsn=dsn)
+        # `tcp_connect_timeout` bounds the TCP handshake; `call_timeout` below is
+        # a different thing (the round trip for one statement).
+        connection = oracledb.connect(
+            user=config.get("user") or None,
+            password=password,
+            dsn=dsn,
+            tcp_connect_timeout=connect_seconds,
+        )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"Oracle connection failed: {error}")
+        raise DbError("db_error", f"Oracle connection failed: {error}", _connect_timeout_hint(connect_seconds))
     if STATEMENT_TIMEOUT_MS > 0:
         # oracledb takes the limit per call (`Connection.call_timeout`, in
         # milliseconds), and it covers the round trip rather than the server's
@@ -1493,7 +1617,13 @@ def _oracle_catalog_name(cursor, owner: str | None, table: str) -> str:
     return str(row[0]) if row else wanted
 
 
-def describe_table(profile: dict, connection, table: str, schema: str | None) -> dict:
+def describe_table(profile: dict, connection, table: str, schema: str | None,
+                   timeout_ms: int | None = None) -> dict:
+    # A refresh passes the slice of its budget this one table may use. Apply it
+    # through the engine's native mechanism before the first statement; callers
+    # that do not pass one keep the connection's existing statement limit.
+    if timeout_ms is not None:
+        set_statement_timeout(profile, connection, timeout_ms)
     kind = profile.get("kind")
     config = profile.get("config") or {}
     effective = schema or config.get("schema") or None

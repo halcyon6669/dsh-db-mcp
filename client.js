@@ -273,6 +273,9 @@ window.__ModuleLoader__.load({
         'catalog.totalMs': 'Whole run',
         'catalog.totalMsUnit': 'ms',
         'catalog.totalMsHint': 'The refresh stops once this much time has passed, leaving the rest unread. The batch order means the tables it gives up on are the least trusted ones.',
+        'catalog.connectTimeoutMs': 'Connection',
+        'catalog.connectTimeoutMsUnit': 'ms',
+        'catalog.connectTimeoutMsHint': 'How long a driver waits for a server that accepts but never answers. Applies to every tool, not just refresh; whole seconds.',
         'catalog.saved': 'Catalog limit saved.',
         'scopes.title': 'Conversation limits',
         'scopes.empty': 'No conversation is limited — every session can reach every data source.',
@@ -915,6 +918,9 @@ window.__ModuleLoader__.load({
         'catalog.totalMs': '整轮',
         'catalog.totalMsUnit': '毫秒',
         'catalog.totalMsHint': '超过这个时长就停止刷新，剩下的记为未读。按信任程度排序，所以放弃的是最不重要的那批。',
+        'catalog.connectTimeoutMs': '连接',
+        'catalog.connectTimeoutMsUnit': '毫秒',
+        'catalog.connectTimeoutMsHint': '服务端接受连接却不回应时驱动等待的时长。作用于所有工具，不只刷新；驱动按整秒生效。',
         'catalog.saved': '目录限制已保存。',
         'scopes.title': '会话访问范围',
         'scopes.empty': '没有会话被限制——每个会话都能访问所有数据源。',
@@ -7319,11 +7325,19 @@ function groupTables(tables) {
 
       const CATALOG_RULES = catalogRulesFrom(tools)
 
-      const catalogName = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMs') : t('catalog.totalMs'))
+      // Literal t() calls keep the i18n dead-key check honest — a rule whose name
+      // the panel does not know falls back to the host's key rather than going blank.
+      const CATALOG_LABELS = {
+        perTableMs: [t('catalog.perTableMs'), t('catalog.perTableMsUnit'), t('catalog.perTableMsHint')],
+        totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
+        connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
+      }
 
-      const catalogUnit = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMsUnit') : t('catalog.totalMsUnit'))
+      const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
 
-      const catalogHint = (rule) => (rule.key === 'perTableMs' ? t('catalog.perTableMsHint') : t('catalog.totalMsHint'))
+      const catalogUnit = (rule) => (CATALOG_LABELS[rule.key] || [null, 'ms'])[1]
+
+      const catalogHint = (rule) => (CATALOG_LABELS[rule.key] || [null, null, ''])[2]
 
       const catalogValues = React.useMemo(() => {
         const stored = (tools && tools.catalog) || {}
