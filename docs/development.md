@@ -69,7 +69,7 @@ reflects edits immediately; one installed from npm needs a release.
 
 ```sh
 npm test              # everything below
-npm run test:ci       # the portable subset the publish workflow runs
+npm run test:ci       # the subset CI runs: no database, no network
 node dev/build-client.mjs        # rebuild client.js from client.parts/
 node dev/build-client.mjs --check # fail if the committed client.js is stale
 npm run test:mcp      # real Python server, real SQLite; Oracle when its container is up
@@ -87,7 +87,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/writes.test.py` | the write guard: statement splitting, the DDL opt-in switch, reads and row writes always passing |
 | `dev/secretbox.test.py` | the envelope reader: key file, round trips, aad mismatch, plaintext fallback |
 | `dev/selftest.mjs` | mounts `src/host.js` on a throwaway port: registry, validation, groups, bulk, schema route, DBeaver scan against a DBeaver home the suite writes itself, probes |
-| `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, and leaves no such folder behind |
+| `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, the shared limit file is the one both readers use, and every file in a shipped directory is matched by `files` (so a new `server/*.json` cannot be left out of the tarball) |
 | `dev/shims.test.mjs` | mounts `index.js`, checks both routes, `/reload`, tool publication, and that `package.json` has no BOM |
 | `dev/parse.test.mjs` | the connection-string parser (DSN, JDBC, TNS, SID, paths) |
 | `dev/render.test.mjs` | components rendered with a stub React: tab bar, form fields, list, bulk bar, breadcrumbs |
@@ -109,8 +109,16 @@ The two suites added for the command line follow the same rule from the other si
 `cli.test.mjs` builds its own runtime directory in `tmpdir()` and points a fake
 `USERPROFILE`/`HOME`/`APPDATA` at a scratch folder before writing any client config, so it
 never reads or edits a real editor file; `audit-entries.test.mjs` starts real Python
-processes and therefore needs a venv — it is in `npm test` but not in `test:ci`, which
-stays portable.
+processes and therefore needs an interpreter.
+
+Both are in `test:ci` now, so CI covers them, and that changed how a missing interpreter is
+handled: `dev/python.mjs` is the one place that answers "which Python". It takes
+`DB_MCP_TEST_PYTHON` when set, then the runtime venv (`Scripts/python.exe` or `bin/python`),
+then `python`/`python3` on `PATH`, and it *runs* each candidate rather than trusting that the
+path exists — a Windows Store stub is a file that starts nothing. Suites call
+`requireTestPython('name')`; without the strict variable the call prints one `skip` line and
+the suite continues with its database-free checks, and with `DB_MCP_TEST_STRICT=1` it prints
+`FAIL` and exits 1.
 
 Both of those traps now have a regression test, because a fix nobody tests is a fix that
 comes undone. `dev/infra.test.mjs` runs `selftest.mjs` with `--dir=<path>` into a scratch
@@ -244,11 +252,32 @@ like a code bug rather than a leftover process.
 
 ## Where the tests run
 
-`publish.yml` runs on `ubuntu-latest` with Node 24 and Python 3.12. The machine this was
-developed on is Windows, and the local numbers in the log come from Node v22.19.0 and the
-plugin's own venv (Python 3.13.7) — a green local run is evidence, not proof, for CI: the
-one place the difference has bitten before is path handling in `dev/selftest.mjs` and the
+`ci.yml` runs on every push and every pull request, on `ubuntu-latest`, `macos-latest` and
+`windows-latest`, each with Node 22 and Node 24 — six cells. Each cell builds the runtime
+venv with `dsh-db-mcp setup` (the same installer a user runs, so CI notices when it breaks),
+then runs `test:ci`, the Python suites, `mcp`, `audit-entries`, `cli`, the docs and the
+changelog checks, installs the packed tarball globally, starts the command it installed, and
+uninstalls it again.
+
+The three platforms are the point. The parts that differ per platform are exactly the parts
+the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable
+bit git only records on POSIX, what `npm root -g` answers, and how a `.cmd` shim is spawned.
+The one place the difference has bitten before was path handling in `dev/selftest.mjs` and the
 `\r` tolerance in line-anchored regexes.
+
+`DB_MCP_TEST_STRICT=1` is set in CI, and it is not decoration: suites that need an
+interpreter normally report a skip and exit 0, so a cell whose venv failed to build would
+otherwise go green on the strength of the suites that declined to run. With the variable set
+they fail instead. Locally it stays unset, because a checkout without a venv is a normal
+state for anyone who has not run `setup` yet.
+
+`publish.yml` runs the same portable half on `ubuntu-latest` with Node 24 and Python 3.12,
+before it publishes. It used to run only `test:ci`; the release job now also builds the venv
+and runs the interpreter-dependent suites, for the same reason: a release should not go out
+on the strength of the suites that could run without one.
+
+The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
+(Python 3.13.7). A green local run is evidence, not proof, for CI.
 
 ## Releasing
 

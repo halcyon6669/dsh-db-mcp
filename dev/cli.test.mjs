@@ -3,14 +3,16 @@
 // remove path driven through the real CLI against a throwaway runtime.
 //
 // Nothing here needs a network, a database server, or a DSH installation. The
-// pieces that do need a real venv (setup, mcp) are exercised only when one is
-// present, and are reported as skipped otherwise.
+// parts that need a Python (the SQLite fixture, `test`) use whichever the
+// runner provides; their absence is a skip locally and a failure in CI.
 
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+
+import { requireTestPython } from './python.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..')
@@ -87,11 +89,13 @@ check('confirm: case matters', !matchesConfirmWord('SHOP', 'shop'))
 
 /* --------------------------------------------------------------- the CLI */
 
-// A fresh runtime with one real SQLite database.
+// A fresh runtime with one real SQLite database. `sqlite3` ships with CPython,
+// so any interpreter will do — the venv is merely the one that is certainly
+// present on a developer machine.
 const sqliteFile = path.join(work, 'shop.db')
-const sqlitePython = resolveVenvPython()
+const sqlitePython = requireTestPython('cli')
 if (!sqlitePython) {
-  skipped.push('add / list / test / remove: no virtual environment to create a SQLite fixture with')
+  skipped.push('add / list / test / remove: no Python to create a SQLite fixture with')
 } else {
   const made = spawnSync(sqlitePython, [
     '-c',
@@ -500,14 +504,6 @@ if (existsSync(sqliteFile)) {
 rmSync(work, { recursive: true, force: true })
 
 /* ---------------------------------------------------------------- report */
-
-function resolveVenvPython() {
-  const base = process.env.DSH_HOME || path.join(process.env.USERPROFILE || process.env.HOME || '', '.dsh')
-  const candidate = process.platform === 'win32'
-    ? path.join(base, 'db-mcp', '.venv', 'Scripts', 'python.exe')
-    : path.join(base, 'db-mcp', '.venv', 'bin', 'python')
-  return existsSync(candidate) ? candidate : null
-}
 
 console.log(`\n${passed}/${passed + failures.length} checks passed`)
 for (const name of failures) console.log(`FAIL ${name}`)

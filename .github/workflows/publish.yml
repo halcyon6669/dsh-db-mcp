@@ -31,7 +31,17 @@ concurrency:
 jobs:
   npm:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      # The suites that need an interpreter look for it in the runtime venv, so
+      # the release job builds that venv the same way a user does (see the
+      # "Build the runtime venv" step). Strict mode turns a missing interpreter
+      # into a failure instead of a skip: a release must not go out on the
+      # strength of suites that declined to run.
+      DB_MCP_RUNTIME: ${{ github.workspace }}/.ci-runtime
+      DB_MCP_TEST_STRICT: '1'
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -51,6 +61,9 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Python server dependencies
+        # Two interpreters take part: `dev/shims.test.mjs` starts the server with
+        # whatever `python` is on PATH (this step satisfies it), while the
+        # interpreter-dependent suites use the runtime venv built below.
         run: python -m pip install --disable-pip-version-check -r server/requirements.txt
 
       - name: Check the tag matches package.json
@@ -75,8 +88,23 @@ jobs:
           test -s /tmp/notes.md
           echo "release notes for ${version}: $(wc -l < /tmp/notes.md) line(s)"
 
+      - name: Build the runtime venv the way a user would
+        # The interpreter-dependent suites look for their Python here, and the
+        # installer itself is worth exercising on the machine that cuts the
+        # release: if `setup` is broken, a fresh install is broken too.
+        run: node bin/dsh-db-mcp.js setup --runtime ${{ env.DB_MCP_RUNTIME }}
+
       - name: Run the portable test suites
         run: npm run test:ci
+
+      - name: Run the suites that need an interpreter
+        # `DB_MCP_TEST_STRICT=1` (job env) makes a missing venv a failure, so
+        # this step cannot pass by skipping everything.
+        run: |
+          npm run test:engines
+          npm run test:mcp
+          npm run test:audit-entries
+          npm run test:cli
 
       - name: Show what will be published
         run: npm pack --dry-run

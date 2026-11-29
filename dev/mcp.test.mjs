@@ -1,22 +1,21 @@
 /**
  * Integration test for the Python MCP server, driven through the same client the
- * plugin uses. Requires the runtime venv created by `POST /api/mcp/start` or the
- * manual setup described in README (`.venv` under the runtime directory).
+ * plugin uses. Requires a Python with the server's dependencies: the runtime
+ * venv created by `POST /api/mcp/start`, or whatever the runner provides.
  *
  *   node dev/mcp.test.mjs
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
 
 import { McpClient } from '../src/mcp.js'
 import { renderResult } from '../src/tools.js'
+import { requireTestPython, runtimeDirectory } from './python.mjs'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
-const runtimeDir = process.env.DB_MCP_RUNTIME || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'db-mcp')
-const venvPython = join(runtimeDir, '.venv', 'Scripts', 'python.exe')
-const python = existsSync(venvPython) ? venvPython : 'python'
+const runtimeDir = runtimeDirectory()
+const python = requireTestPython('mcp')
 const entry = join(packageDir, 'server', 'main.py')
 
 let pass = 0

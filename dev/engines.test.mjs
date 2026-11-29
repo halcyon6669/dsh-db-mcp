@@ -7,20 +7,23 @@
  * Only the standard library is needed for `engines.test.py`: it imports
  * `server/engines.py` against a stub DB-API connection and never opens a real
  * database. `writes.test.py` is the same, and `secretbox.test.py` additionally
- * needs `cryptography`, skipping itself when that is missing. Candidates are
- * tried in order (configured path, plugin venv, PATH) and the first one that
- * actually starts runs the suites.
+ * needs `cryptography`, skipping itself when that is missing. The interpreter is
+ * resolved once in dev/python.mjs (configured path, plugin venv, PATH) and its
+ * absence fails the run rather than skipping it under DB_MCP_TEST_STRICT=1.
  */
 import { existsSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { pythonCandidates } from '../src/tools.js'
+import { requireTestPython, runtimeDirectory } from './python.mjs'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
-const runtimeDir = process.env.DB_MCP_RUNTIME || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'db-mcp')
+const runtimeDir = runtimeDirectory()
+// Strict mode turns "no interpreter" into a failure here too, so the CI matrix
+// cannot pass because Python was never installed.
+requireTestPython('engines')
 const testFiles = [
   join(packageDir, 'dev', 'engines.test.py'),
   join(packageDir, 'dev', 'writes.test.py'),

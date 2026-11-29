@@ -9,24 +9,23 @@
  * Each path makes exactly one tool call, and the log must gain exactly one
  * line — no silence, no duplicates.
  *
- * Needs the runtime venv (created by `setup` / `POST /mcp/start`); skips with
- * a clear message when it is absent, like dev/mcp.test.mjs does.
+ * Needs a Python with the server's dependencies — the runtime venv, or whatever
+ * the runner provides. Absence is a skip locally and a failure in CI; see
+ * dev/python.mjs for why that distinction is not cosmetic.
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { McpClient } from '../src/mcp.js'
 import { childEnvironment } from '../src/mcp.js'
 import { createBridge } from '../src/tools.js'
+import { requireTestPython } from './python.mjs'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
-const runtimeDir = process.env.DB_MCP_RUNTIME || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'db-mcp')
-const venvPython = join(runtimeDir, '.venv', 'Scripts', 'python.exe')
-const venvPythonPosix = join(runtimeDir, '.venv', 'bin', 'python')
-const python = existsSync(venvPython) ? venvPython : existsSync(venvPythonPosix) ? venvPythonPosix : null
+const python = requireTestPython('audit-entries')
 const entry = join(packageDir, 'server', 'main.py')
 
 let pass = 0
@@ -49,10 +48,10 @@ function readLines(dir) {
 }
 
 async function main() {
-  if (!python) {
-    console.log(`  skip no runtime venv at ${runtimeDir} — run setup first`)
-    return
-  }
+  // Strict mode already exited inside requireTestPython; without an
+  // interpreter outside CI there is nothing to drive, so report the skip the
+  // resolver printed and stop.
+  if (!python) return
 
   // One shared runtime dir so all three paths write the same file, but a fresh
   // copy per path: count the delta, not the total.

@@ -65,6 +65,19 @@ report of each version in more detail.
   choice in `settings.json` instead.
 
 ### Added
+- **Every push and pull request now runs on Windows, macOS and Linux.** `ci.yml` builds the
+  runtime venv with `dsh-db-mcp setup`, then runs the whole suite on six cells (three
+  platforms, Node 22 and 24) — the command line, the launcher, the Python server, the docs
+  and the packaging — and finally installs the packed tarball globally, runs the installed
+  command and uninstalls it. Before this workflow existed a broken push was discovered at
+  release time, on one operating system, and the parts most likely to differ per platform
+  are exactly the ones the command line owns: `.venv/bin/python` against
+  `Scripts\python.exe`, the executable bit git only records on POSIX, and what `npm root -g`
+  answers. `publish.yml` now builds that venv before it publishes and runs the
+  interpreter-dependent suites, where it previously ran only the portable half. CI sets
+  `DB_MCP_TEST_STRICT=1`, so a job whose venv failed to build fails instead of passing on
+  the suites that skipped. (`dev/python.mjs` is the one place that now answers "which
+  Python".)
 - **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
   installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
   the panel does — same files, same encryption, same 0600 permissions, nothing to
