@@ -100,6 +100,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/ui-server.test.mjs` | the prototype shell server in `ui/server.mjs`, run as a real process: it refuses to start without an explicit runtime directory (no silent fallback to the one you actually use), and `--dbeaver <dir>` makes the import scan read a fabricated workspace instead of the real one |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
+| `dev/runtimedir.test.py` | the guard in `dev/runtimedir.py`: which runtime directories a suite will accept, that the plugin's own `~/.dsh/db-mcp` is refused with exit code 2 **before** any test runs, and that every other `dev/*.test.py` calls the guard at import time — a suite added without it fails here |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
 
 Suites that need external services skip rather than fail: `mcp.test.mjs` probes the
@@ -132,6 +133,23 @@ and asserts the scanner finds identical joins and the same line numbers — that
 `\r` half. Note what the CRLF test does and does not claim: the scanner normalises
 whitespace rather than anchoring on line ends, so it is CRLF-insensitive by construction
 today, and the test locks that property in rather than repairing a live bug.
+
+### A runtime directory the suites refuse
+
+Each suite makes its own temporary runtime directory, but a few things read the ambient
+`DB_MCP_RUNTIME` — `bundle_cli.test.py` looks for the virtual environment under it. So
+`DB_MCP_RUNTIME=~/.dsh/db-mcp npm test` used to run the whole Python half against the
+registry the panel actually uses. It did once, which is why `dev/runtimedir.py` exists:
+
+* a directory under the system temporary directory is accepted (the suites' own);
+* a directory inside the checkout is accepted (`.ci-runtime`, which is what the workflows
+  set, so a build cannot reach outside its workspace);
+* anything else is refused with exit code 2 and a message naming the three ways out, and
+  the default `~/.dsh/db-mcp` is called out as the plugin's own directory.
+
+Every `dev/*.test.py` calls `runtimedir.require_test_runtime(__file__)` at import time, and
+`dev/runtimedir.test.py` fails when a new suite forgets it. Leaving the variable unset is
+still the normal way to run them: each suite then writes into its own temporary directory.
 
 ### A manual smoke run for the catalog refresh
 

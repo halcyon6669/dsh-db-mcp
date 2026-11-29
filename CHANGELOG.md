@@ -22,6 +22,15 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **The Python suites refuse to run against a runtime directory someone uses.** Each suite
+  makes its own temporary directory, but `bundle_cli.test.py` reads the ambient
+  `DB_MCP_RUNTIME` to find the virtual environment, so `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test`
+  ran the whole Python half against the live registry — it happened once, during an
+  allow-write verification. `dev/runtimedir.py` now accepts only a directory under the system
+  temporary directory or one inside the checkout (`.ci-runtime`, which the workflows set) and
+  exits 2 before any test runs otherwise, naming the three ways out and saying when the
+  directory is the plugin's own. Every `dev/*.test.py` calls it at import time, and
+  `dev/runtimedir.test.py` fails if a new suite forgets.
 - **A stalled connect left behind by a process we may not inspect is no longer dropped.**
   The diagnostics file records the pid of the process that started each connect attempt,
   and an entry is retired when that pid is gone. On Windows the code read the failure

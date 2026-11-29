@@ -41,6 +41,10 @@ const testFiles = [
   join(packageDir, 'dev', 'store.test.py'),
   join(packageDir, 'dev', 'catalog.test.py'),
   join(packageDir, 'dev', 'upgrade.test.py'),
+  // Last, and deliberately so: it is the suite that proves every other one
+  // refuses a real runtime directory, so a broken guard shows up as its own
+  // failure rather than as a mystery in whichever suite ran first.
+  join(packageDir, 'dev', 'runtimedir.test.py'),
 ]
 
 const tried = []

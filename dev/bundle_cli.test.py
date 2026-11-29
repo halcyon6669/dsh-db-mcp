@@ -19,6 +19,18 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
+
+# Refuse a runtime directory someone actually uses, before any test runs.
+# See dev/runtimedir.py for why this is a hard failure rather than a note.
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtimedir as _runtimedir  # noqa: E402  (path first, then the helper)
+
+_runtimedir.require_test_runtime(__file__)
+
+# This suite is the one that reads the ambient runtime directory (for the
+# virtual environment), so the refusal above has to happen before `VENV` is
+# resolved rather than after a test has written something.
 CLI = PACKAGE / "server" / "bundle_cli.py"
 VENV = Path(os.environ.get("DB_MCP_RUNTIME") or Path.home() / ".dsh" / "db-mcp") / ".venv"
 
