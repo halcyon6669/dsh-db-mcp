@@ -297,6 +297,15 @@ is not the only thing standing in the way:
 Asking for any of them directly gets `404` with `code: "dsh_only"` (or `400` for the
 http client entry), which is what a page that still had the button would have got.
 
+### Testing a source
+
+The **Test** button means "try now": it attempts the connection even when the same
+source just timed out, where an automatic attempt would be answered from the retry
+window with ``… · N 秒后可重试``. That is the same rule the plugin's panel follows —
+the pause after a failed connect exists to stop a retrying agent from stacking
+attempts, not to stop a person — and in this mode it travels the same way, as the
+`manual` flag the host puts on the call.
+
 ### Typed words
 
 Three actions widen what the server may do, and in this page each of them asks for a
