@@ -723,6 +723,53 @@ def _pg_sslmode(config: dict) -> str | None:
     return None
 
 
+def _mysql_charset(config: dict) -> str:
+    """The `charset` argument PyMySQL accepts, for whatever the source carries.
+
+    PyMySQL resolves its charset through `pymysql.charset.charset_by_name`, which
+    knows MySQL's own protocol names (`utf8mb4`, `latin1`) and nothing else. A
+    JDBC URL spells the same intent `UTF-8` or `utf8`, and handing that straight
+    to the driver does not fall back to a default — it raises `AttributeError:
+    'NoneType' object has no attribute 'encoding'` while connecting, so a source
+    carrying an ordinary `characterEncoding=UTF-8` failed to connect at all.
+
+    The Java names are mapped to the MySQL equivalents here; an unknown name is
+    left for the driver's default rather than guessed at.
+    """
+    value = str(config.get("charset") or "").strip()
+    if not value:
+        return "utf8mb4"
+    folded = value.lower().replace("_", "-")
+    aliases = {
+        "utf-8": "utf8mb4",
+        "utf8": "utf8mb4",
+        "utf8mb4": "utf8mb4",
+        "utf8mb3": "utf8mb3",
+        "utf-16": "utf16",
+        "utf16": "utf16",
+        "iso-8859-1": "latin1",
+        "latin-1": "latin1",
+        "latin1": "latin1",
+        "windows-1252": "cp1252",
+        "cp1252": "cp1252",
+        "us-ascii": "ascii",
+        "ascii": "ascii",
+        "gbk": "gbk",
+        "gb18030": "gb18030",
+        "big5": "big5",
+    }
+    if folded in aliases:
+        return aliases[folded]
+    try:
+        # PyMySQL is imported inside the connect path, so it is not a module-level
+        # name here either.
+        import pymysql.charset
+
+        return pymysql.charset.charset_by_name(value).name
+    except Exception:  # noqa: BLE001 - an unknown name is not worth failing on
+        return "utf8mb4"
+
+
 def _mysql_tls(config: dict) -> dict:
     """Keyword arguments that decide TLS for PyMySQL.
 
@@ -1041,7 +1088,7 @@ def _connect_mysql(profile: dict, config: dict, password: str | None, connect_se
                 user=config.get("user") or None,
                 password=password or "",
                 connect_timeout=connect_seconds,
-                charset=config.get("charset") or "utf8mb4",
+                charset=_mysql_charset(config),
                 autocommit=False,
                 **_mysql_tls(config),
             )

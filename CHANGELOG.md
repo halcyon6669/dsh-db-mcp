@@ -560,6 +560,22 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **A JDBC URL with a sub-protocol no longer loses its database.** TDSQL for MySQL
+  connections reach DBeaver as `jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263/psudtb01`,
+  and the URL parser's scheme pattern was `[a-z0-9+]` — no hyphen, and no slot for
+  the `:direct` tail — so the whole match failed and the URL read as unparsable. The
+  database sits in the path, not in the form fields, so `/dbeaver/scan` reported
+  `incomplete host/database in the DBeaver entry (host=localhost, database=?, …)` for
+  a connection that named its database plainly. The pattern now accepts `[\w+.-]` and
+  an optional sub-protocol, kept as its own `subProtocol` field because `direct` is a
+  driver mode, not an engine family. Two smaller mismatches came out of the same URL:
+  `sslMode` is read from `useSSL` when the entry has no field of its own, and
+  `characterEncoding` fills `charset`. Without the latter an imported Chinese-schema
+  database would come back mojibake while the same URL pasted by hand stayed correct,
+  since only the paste path was copying it. `server/engines.py` maps the JDBC spelling
+  to the MySQL protocol name before the driver sees it (`UTF-8` → `utf8mb4`, `latin1`
+  → `latin1`); passed through raw, PyMySQL raises `AttributeError: 'NoneType' object
+  has no attribute 'encoding'` and cannot connect at all.
 - **A DBeaver connection that cannot be mapped can now hand over its reason.** The
   import list explains why a connection is not importable in a single long line —
   `incomplete host/database in the DBeaver entry (host=…, database=…, url=…)`, with

@@ -694,6 +694,70 @@ class SslMapping(unittest.TestCase):
             self.assertEqual(engines._mysql_tls({"sslMode": mode} if mode is not None else {}), {})
 
 
+class MysqlCharset(unittest.TestCase):
+    """The `charset` a JDBC URL carries has to reach PyMySQL in its own spelling.
+
+    PyMySQL resolves a charset through `pymysql.charset.charset_by_name`, which
+    knows MySQL's protocol names only. A JDBC URL says `UTF-8`, and passing that
+    straight on did not fall back to a default — it raised
+    `AttributeError: 'NoneType' object has no attribute 'encoding'` while
+    connecting, so an ordinary Chinese database could not be opened at all.
+    """
+
+    def test_the_jdbc_spelling_reaches_the_driver_as_utf8mb4(self):
+        for spelling in ("UTF-8", "utf-8", "utf8", "UTF8", "utf8mb4"):
+            self.assertEqual(engines._mysql_charset({"charset": spelling}), "utf8mb4")
+
+    def test_a_mysql_native_name_is_kept(self):
+        for name in ("latin1", "gbk", "gb18030", "big5"):
+            self.assertEqual(engines._mysql_charset({"charset": name}), name)
+
+    def test_the_java_alias_for_latin1_maps_to_the_mysql_name(self):
+        self.assertEqual(engines._mysql_charset({"charset": "ISO-8859-1"}), "latin1")
+        self.assertEqual(engines._mysql_charset({"charset": "latin-1"}), "latin1")
+
+    def test_an_absent_or_unknown_charset_uses_the_default(self):
+        # Guessing a strict mode for a name nobody recognises would fail the
+        # connection for a value the user cannot see.
+        self.assertEqual(engines._mysql_charset({}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "  "}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "not-a-charset"}), "utf8mb4")
+
+    def test_the_connect_call_passes_the_normalised_name(self):
+        # The important part is not the mapping but that `pymysql.connect` never
+        # sees `UTF-8`: that is what raised before any socket was opened.
+        # `engines` imports pymysql inside `_connect_mysql`, so there is no
+        # `engines.pymysql` attribute to patch — the module object itself is the
+        # same one, so patching it here is what the connect path will call.
+        try:
+            import pymysql
+        except ImportError:  # pragma: no cover - driver not installed
+            self.skipTest("PyMySQL is not installed for this interpreter")
+
+        seen = {}
+
+        class FakeConnection:
+            def close(self):
+                pass
+
+        def fake_connect(**kwargs):
+            seen.update(kwargs)
+            return FakeConnection()
+
+        saved = pymysql.connect
+        pymysql.connect = fake_connect
+        try:
+            engines._connect_mysql(
+                {"readOnly": False},
+                {"host": "127.0.0.1", "port": 3306, "database": "d", "user": "u", "charset": "UTF-8"},
+                "pw",
+                5,
+            )
+        finally:
+            pymysql.connect = saved
+        self.assertEqual(seen.get("charset"), "utf8mb4")
+
+
 class RenderContract(unittest.TestCase):
     """`affectedRows` is surfaced for writes and absent for reads: keys only."""
 
