@@ -483,6 +483,11 @@ export function createBridge({
   audit = null,
   scope = null,
   setScope = null,
+  /* Standalone mode (`dsh-db-mcp ui`) has no host `tools` service at all: there
+     is no agent to publish to. Publishing is then skipped outright instead of
+     throwing `no_tools_service`, and the panel still gets the full catalog
+     through `toolCatalog()`, which reads `catalog` and not the registry. */
+  publish: publishTools = true,
 }) {
   let client = null;
   let starting = null;
@@ -525,6 +530,7 @@ export function createBridge({
       startedAt: state.startedAt,
       command: state.command ?? null,
       python: state.python ?? null,
+      pid: client?.pid ?? null,
       exit: client?.exitInfo ?? null,
       stderr: client?.stderrTail ?? '',
       http: httpStatus(),
@@ -762,6 +768,13 @@ export function createBridge({
   function registerTools(all) {
     const tools = all.filter((tool) => !isOff(tool.name));
     catalog = all;
+    if (!publishTools) {
+      /* The catalog above is all the panel needs, and there is no registry to
+         publish into. Keep the state truthful so `status()` reports what the
+         Python server offers rather than an empty list. */
+      state.tools = tools.map((tool) => tool.name);
+      return;
+    }
     const service = toolsService();
     if (!service || typeof service.register !== 'function') {
       throw new McpError(

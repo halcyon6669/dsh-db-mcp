@@ -71,6 +71,18 @@ const AUDIT_FILE = "logs/audit.jsonl";
 const CONNECT_HEALTH_FILE = "connect-health.json";
 const AUDIT_LIMIT_BYTES = 512 * 1024;
 const PYTHON_CACHE_MS = 30_000;
+/* Routes that only make sense inside DSH, refused in standalone mode. See the
+   `standalone` flag in createHost: publishing tools needs a DSH agent to publish
+   to, a conversation scope needs a conversation, and the HTTP endpoint exists
+   because DSH's own stdio child cannot offer a URL. */
+const DSH_ONLY_ROUTES = new Set([
+  "/scopes",
+  "/scopes/delete",
+  "/scopes/clear",
+  "/http/start",
+  "/http/stop",
+  "/http/status",
+]);
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_SOURCES = 32;
 // Archived conversations keep their limits so unarchiving can hand them back.
@@ -1545,6 +1557,14 @@ export function createHost(options = {}) {
      client can never replace its own probe. */
   const probeRemoteOf =
     typeof options.probeRemote === "function" ? options.probeRemote : remoteProbe;
+  /* Standalone means "there is no DSH here": `dsh-db-mcp ui` serves this same
+     panel on its own port for people who only run an MCP client. Several web
+     routes exist only because DSH has agents — publishing tools, narrowing a
+     conversation to certain datasources, running the HTTP endpoint DSH's own
+     stdio child would otherwise provide. Those are refused outright rather
+     than hidden in the page alone, because a page that merely hides a button
+     still has a route behind it. */
+  const standalone = options.standalone === true;
   const registryFile = join(dir, REGISTRY_FILE);
   const secretsFile = join(dir, SECRETS_FILE);
   /* Where this package keeps its own files. The panel shows the docs folder and
@@ -1557,6 +1577,10 @@ export function createHost(options = {}) {
 
   const bridge = createBridge({
     ctx: options.ctx,
+    /* Two different modes share this call. The DSH plugin has a ctx and
+       publishes; `dsh-db-mcp ui` has neither a ctx nor an agent, so it asks for
+       `publish: false` instead of handing the bridge a fake registry. */
+    publish: options.publish !== false,
     config,
     packageDir:
       options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
@@ -2715,8 +2739,24 @@ export function createHost(options = {}) {
     const live = bridge.httpStatus();
     const url = httpUrlOf(settings);
     const wanted = trimmed(payload.transport);
-    const transport =
-      wanted === "stdio" || wanted === "http"
+    /* Without DSH there is exactly one transport: the stdio entry through the
+       launcher. The HTTP endpoint is a DSH feature (it exists so other clients
+       can share the child DSH already runs), and a config written against a
+       port that this mode never opens would be a dead entry in someone's
+       settings file. */
+    if (standalone && wanted === "http") {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: "this panel runs without DSH, so only the stdio entry is written",
+          code: "dsh_only",
+        },
+      };
+    }
+    const transport = standalone
+      ? "stdio"
+      : wanted === "stdio" || wanted === "http"
         ? wanted
         : target.shape === "toml" || target.id === "claude-desktop"
           ? "stdio"
@@ -3184,10 +3224,27 @@ export function createHost(options = {}) {
     const listing = await listDatasources();
     const registry = await readRegistry();
     const python = await detectPython(config, pythonCache);
+    /* In DSH the panel can draw an "idle, starting" answer and come back to it.
+       The standalone page has no second chance: it is the only surface, so its
+       first paint waits for the server and reports what is really there. A
+       failure is still reported as a failure, never as a hang. */
+    if (standalone) {
+      try {
+        await ensureMcp();
+      } catch {
+        /* status() below carries the error */
+      }
+    } else if (bridge.status().phase === "idle") {
+      void ensureMcp();
+    }
     const mcpState = bridge.status();
-    if (mcpState.phase === "idle") void ensureMcp();
     return {
       ok: listing.error === null,
+      /* The page draws itself from one health answer, and the DSH-only controls
+         have to be absent rather than inert when there is no DSH. Advertising
+         the mode here keeps the decision in one place instead of shipping a
+         second build of client.js. */
+      standalone,
       plugin: { name: PLUGIN_NAME, version: PLUGIN_VERSION, phase: "P7" },
       host: {
         node: process.version,
@@ -3222,6 +3279,7 @@ export function createHost(options = {}) {
         error: mcpState.error,
         tools: mcpState.tools,
         python: mcpState.python,
+        pid: mcpState.pid ?? null,
         command: mcpState.command,
         serverInfo: mcpState.serverInfo,
         startedAt: mcpState.startedAt,
@@ -4016,6 +4074,19 @@ export function createHost(options = {}) {
       });
     }
 
+    /* In standalone mode the DSH-only routes answer even to a hand-written
+       request, not just to a page that no longer draws the control. The list is
+       the feature set DSH owns: publishing tools into a registry, the
+       per-conversation scope, and the HTTP MCP endpoint that exists because a
+       DSH agent otherwise only speaks stdio. */
+    if (standalone && DSH_ONLY_ROUTES.has(route)) {
+      return sendJson(response, 404, {
+        ok: false,
+        error: `this panel runs without DSH, so ${route} is not available here`,
+        code: "dsh_only",
+      });
+    }
+
     try {
       if (method === "GET" || method === "HEAD") {
         if (route === "/" || route === "/health")
@@ -4052,6 +4123,11 @@ export function createHost(options = {}) {
           });
         if (route === "/tools") {
           const settingsNow = await readSettings();
+          /* The catalog is filled by the boot that publishes, so a page that
+             asks before anything published would report "no tools". In DSH the
+             agent has always started the bridge first; standalone, the page is
+             the first thing to ask, so it may start it here. */
+          if (standalone) await ensureMcp().catch(() => null);
           const listing = await bridge.toolCatalog();
           return sendJson(response, 200, {
             ok: true,
