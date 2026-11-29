@@ -161,6 +161,71 @@ def run_once(kind: str, tables: int, budget_ms: int) -> dict:
     return outcome
 
 
+def judge(outcome: dict, allowance: int, wanted_tables: int) -> tuple[str, bool]:
+    """The verdict and whether it is a pass, from one child's answer.
+
+    A pass needs all of it: no `error`, the deadline was reached (`timedOut`),
+    every wanted table left unchecked, nothing read, and the answer inside the
+    allowance. Anything less gets a non-zero exit, because a run that proves
+    nothing must not look green in a log.
+    """
+    within = bool(outcome.get("wallMs", allowance) <= allowance)
+    all_not_checked = bool(
+        outcome.get("ok")
+        and outcome.get("notChecked") == wanted_tables
+        and outcome.get("checked") == 0
+        and outcome.get("missing") == 0
+    )
+    if outcome.get("error") or not outcome.get("ok"):
+        return (
+            "UNEXPECTED — the refresh raised instead of reaching its deadline, so this"
+            " run says nothing about the budget; see `error`.",
+            False,
+        )
+    if not outcome.get("timedOut"):
+        return (
+            "UNEXPECTED — the call returned without timing out; the deadline was not"
+            " reached, so the watchdog was never exercised.",
+            False,
+        )
+    if not within or not all_not_checked:
+        return "FAIL — returned, but the counts or the timing disagree", False
+    return "PASS — returned inside the allowance, every table not checked", True
+
+
+def self_check() -> int:
+    """The three verdicts, on answers that were written down once and kept.
+
+    No database and no sockets: these are the shapes a child can print. The
+    first one is the case that used to be reported as a pass.
+    """
+    cases = [
+        (
+            "raised instead of reaching the deadline",
+            {"ok": False, "error": "OperationalError: connection refused"},
+            False,
+        ),
+        (
+            "returned without ever timing out",
+            {"ok": True, "timedOut": False, "checked": 4, "notChecked": 6, "missing": 0},
+            False,
+        ),
+        (
+            "reached the deadline, every table left unchecked",
+            {"ok": True, "timedOut": True, "checked": 0, "notChecked": 10, "missing": 0},
+            True,
+        ),
+    ]
+    failures = 0
+    for label, outcome, wanted in cases:
+        verdict, passed = judge(dict(outcome, wallMs=0), 5000, 10)
+        ok = passed is wanted
+        failures += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}: {verdict.split(' —')[0]}")
+    print(f"self-check: {len(cases) - failures}/{len(cases)} verdicts as expected")
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kind", default="postgres", help="postgres, gauss, mysql, oracle, sqlite")
@@ -168,7 +233,12 @@ def main() -> int:
     parser.add_argument("--budget-ms", type=int, default=3000)
     parser.add_argument("--inner", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON")
+    parser.add_argument("--self-check", action="store_true",
+                        help="check the three verdicts against recorded answers, no database")
     args = parser.parse_args()
+
+    if args.self_check:
+        return self_check()
 
     if args.kind in NO_SOCKET and not args.inner:
         emit(
@@ -266,17 +336,9 @@ def spawn(args) -> int:
         and outcome.get("checked") == 0
         and outcome.get("missing") == 0
     )
-    if not outcome.get("ok"):
-        outcome["verdict"] = (
-            "PASS (it returned) — but by failing to connect, not by spending the "
-            "budget; see `error`."
-        )
-    elif outcome["withinAllowance"] and outcome["allNotChecked"]:
-        outcome["verdict"] = "PASS — returned inside the allowance, every table not checked"
-    else:
-        outcome["verdict"] = "FAIL — returned, but the counts or the timing disagree"
+    outcome["verdict"], passed = judge(outcome, allowance, wanted_tables)
     emit(outcome, args.json)
-    return 0 if (outcome["withinAllowance"] and outcome.get("allNotChecked")) else 1
+    return 0 if passed else 1
 
 
 def emit(outcome: dict, as_json: bool) -> None:
