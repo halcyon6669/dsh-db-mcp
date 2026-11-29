@@ -168,6 +168,7 @@ const FLAGS_WITH_VALUE = new Set([
   "service-name",
   "sid",
   "ids",
+  "dbeaver",
 ]);
 
 /** Minimal parser: positional words, `--flag value`, and `--flag` booleans. */
@@ -738,6 +739,46 @@ async function commandMcp(flags) {
 }
 
 /**
+ * Open the local management page.
+ *
+ * The server itself is ui/server.mjs, run as its own process rather than
+ * imported: it owns a listening socket, a browser window and a signal handler,
+ * and a Ctrl+C should end the page and the Python child it started, not this
+ * command's shell. `stdio: inherit` is what keeps the printed start link, and the
+ * "another instance is already running" refusal, on the terminal the user is
+ * looking at.
+ *
+ * Only the address is printed. The token is inside its fragment and goes
+ * nowhere else: not into the audit log, not into an error message.
+ */
+async function commandUi(flags) {
+  const dir = runtimeDir(flags);
+  const entry = join(PACKAGE_ROOT, "ui", "server.mjs");
+  if (!existsSync(entry)) {
+    stderr(`dsh-db-mcp: ui/server.mjs is missing from ${PACKAGE_ROOT}`);
+    process.exit(1);
+  }
+  const args = [entry, "--dir", dir];
+  if (typeof flags.port === "string" && flags.port) args.push("--port", flags.port);
+  if (typeof flags.dbeaver === "string" && flags.dbeaver) args.push("--dbeaver", flags.dbeaver);
+  const child = spawn(process.execPath, args, { stdio: "inherit" });
+  const forward = (signal) => {
+    if (!child.killed) child.kill(signal);
+  };
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+    process.on(signal, () => forward(signal));
+  }
+  child.on("error", (error) => {
+    stderr(`dsh-db-mcp: could not open the page: ${error.message}`);
+    process.exit(1);
+  });
+  child.on("exit", (code, signal) => {
+    if (signal) process.kill(process.pid, signal);
+    else process.exit(code ?? 0);
+  });
+}
+
+/**
  * Where this copy of the package lives, and how it got there.
  *
  * The mode decides how the launcher treats `packageRoot`. A project or source
@@ -925,18 +966,22 @@ Usage: dsh-db-mcp <command> [options]
   allow-ddl <id> on|off      per-source schema changes
   audit                      show the most recent calls
   mcp                        run the MCP server on stdio
+  ui                         open the management page in a browser
   client-config <client>     write (or --print) a client's config
   help                       this text
 
 Common options:
   --runtime <dir>            runtime directory (default $DSH_HOME/db-mcp)
   --json                     machine-readable output where supported
+  --port <n>                 ui only: a fixed port instead of a random one
 
 Passwords are never taken from the command line: pipe one in with
 --password-stdin, or type it at a hidden prompt.
 
 Turning write access ON always asks you to type a confirmation word at a
-terminal. There is no flag that skips it.`;
+terminal. There is no flag that skips it.
+"ui" needs no flags: it prints a one-time start link that is good for one page
+load, and stays in the foreground until Ctrl+C or 30 idle minutes.`;
 
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
@@ -976,6 +1021,8 @@ async function main() {
       return commandAudit(flags);
     case "mcp":
       return commandMcp(flags);
+    case "ui":
+      return commandUi(flags);
     case "client-config":
       return commandClientConfig(flags, rest);
     default:
