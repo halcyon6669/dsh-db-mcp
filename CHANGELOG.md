@@ -90,14 +90,13 @@ report of each version in more detail.
   on a stub context and drives every route — so CI covers it on all six cells; the steps
   that only repeated files from `test:ci` were removed, and each of the four suites keeps
   one step.
-- **A release now waits for a human.** `publish.yml` declares `environment: npm-publish`, so
-  with required reviewers on that environment a `v*` tag stops at *Waiting for review* instead
-  of reaching the registry on its own, and the checks in front of the publish repeat CI's
-  packaging steps (`npm pack`, install the tarball globally, run the installed command and its
-  `setup`/`client-config`, uninstall it) — a missing `files` entry is caught before a version
-  exists that cannot be unpublished. The environment name is also part of the trusted
-  publisher record on npmjs.org, so the repository setting and the workflow must name the same
-  one.
+- **The checks in front of a release repeat CI's.** `publish.yml` builds the runtime venv the
+  way a user does, runs the interpreter-dependent suites as well as the portable half, and
+  then repeats CI's packaging steps (`npm pack`, install the tarball globally, run the
+  installed command and its `setup`/`client-config`, uninstall it) — a missing `files` entry
+  is caught before a version exists that cannot be unpublished. The job still defines no
+  `environment:`, because the trusted publisher recorded on npmjs.org leaves that field blank
+  and an environment in the token would make the exchange fail.
 - **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
   installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
   the panel does — same files, same encryption, same 0600 permissions, nothing to

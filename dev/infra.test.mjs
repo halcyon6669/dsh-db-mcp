@@ -252,6 +252,31 @@ check(
   revealBody ? 'revealDir spawns with windowsHide: false' : 'no revealDir body found',
 )
 
+/* The trusted publisher recorded on npmjs.org for this package leaves its
+   Environment field blank, and npm compares the `environment` claim inside the
+   OIDC token against that record. A job that declares `environment:` therefore
+   fails at the token exchange with a bare 404 — an error that reads like a
+   permissions problem and sends you looking in the wrong file entirely. The
+   workflow declared `environment: npm-publish` once; nobody noticed because
+   that line only fails on a real publish. This check is the alarm: declaring an
+   environment is a two-sided change, so it has to be deliberate, and the comment
+   beside the record has to say so. */
+const publishYml = await readFile(join(root, '.github', 'workflows', 'publish.yml'), 'utf8')
+const publishJob = publishYml.slice(publishYml.indexOf('\njobs:'))
+const declaredEnvironment = /^\s+environment:\s*(\S.*)$/m.exec(publishJob)
+check(
+  'publish: the job declares no environment the npm trust record does not have',
+  publishYml.includes('\njobs:') && !declaredEnvironment,
+  declaredEnvironment
+    ? `publish.yml declares "${declaredEnvironment[1].trim()}" — change the trusted publisher on npmjs.org in the same breath`
+    : '',
+)
+check(
+  'publish: the header still says the Environment field is blank',
+  /^#\s+Environment:\s*\(leave blank\)$/m.test(publishYml),
+  publishYml.includes('Environment:') ? 'header names an environment' : 'no Environment line in the header',
+)
+
 /**
  * The panel's Test button and an agent's `test_connection` call reach the same
  * Python tool, so the only thing separating them is a flag on the request. If

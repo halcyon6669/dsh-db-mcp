@@ -376,12 +376,13 @@ packaging steps — `npm pack`, install the tarball globally, run it, uninstall 
 that is the last place a missing `files` entry can be caught before a version exists that
 cannot be unpublished.
 
-The job declares `environment: npm-publish`. That name is what lets a human gate a release:
-with required reviewers configured on that environment in the repository settings, pushing a
-`v*` tag stops at *Waiting for review* and the OIDC exchange happens only after somebody
-approves. The same name is part of the trusted-publisher record on npmjs.org, so the two
-must agree — changing one side alone makes every publish fail at the token exchange rather
-than silently publishing unreviewed.
+The job carries no `environment:`. That is deliberate: the trusted publisher recorded on
+npmjs.org for this package leaves the Environment field blank, and the OIDC token's
+`environment` claim is compared against it — declaring an environment in the workflow without
+changing the npm record first makes every publish fail at the token exchange with a bare 404,
+not with a message about the environment. If a human gate is ever wanted, the order is: create
+the environment on GitHub with required reviewers, *then* edit the trusted publisher on
+npmjs.org to name the same one, *then* add `environment:` here.
 
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.
