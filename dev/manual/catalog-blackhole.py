@@ -138,8 +138,15 @@ def run_once(kind: str, tables: int, budget_ms: int) -> dict:
     started = time.perf_counter()
     outcome: dict = {"kind": kind, "tables": tables, "budgetMs": budget_ms}
     try:
-        result = bundle_cli.refresh(profile, payload=payload(tables), timeout_ms=budget_ms)
+        # The watchdog is the fix under test, and the host reaches it through
+        # refresh_with_watchdog (the CLI op calls the same wrapper). Calling the
+        # bare refresh here would bypass the wall-clock guarantee entirely and
+        # report a hang that the real caller never sees.
+        result = bundle_cli.refresh_with_watchdog(
+            profile, payload=payload(tables), timeout_ms=budget_ms
+        )
         outcome["ok"] = True
+        outcome["timedOut"] = bool(result.get("timedOut"))
         outcome["checked"] = len(result.get("checked") or [])
         outcome["missing"] = len(result.get("missing") or [])
         outcome["notChecked"] = len(result.get("notChecked") or [])
@@ -187,7 +194,11 @@ def spawn(args) -> int:
     """Run the probe in a child so "never returned" is a result, not a hang."""
     import subprocess
 
-    allowance = args.budget_ms + MARGIN_MS
+    # The watchdog itself returns at budget + margin. The host's CLI call adds a
+    # little grace before it kills the child, so the probe must allow the same:
+    # at exactly budget + margin the watchdog's answer races with our own cap and
+    # we would report a hang that the real caller never sees.
+    allowance = args.budget_ms + MARGIN_MS + 3000
     command = [
         sys.executable,
         str(Path(__file__).resolve()),
@@ -201,10 +212,15 @@ def spawn(args) -> int:
     ]
     started = time.perf_counter()
     try:
+        # Read the child's JSON as UTF-8 explicitly. Its verdict text carries a
+        # dash and its errors can carry Chinese, and a pipe on a Chinese Windows
+        # is decoded as gbk by default, which raises in the reader thread and
+        # hands back None instead of a result.
         finished = subprocess.run(
             command,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=allowance / 1000.0,
             env=dict(os.environ),
         )
@@ -240,9 +256,13 @@ def spawn(args) -> int:
     outcome["allowanceMs"] = allowance
     outcome["wallMs"] = elapsed
     outcome["withinAllowance"] = elapsed <= allowance
+    # Each edge names two endpoints (t_aN from, t_bN to), so the wanted-table
+    # set is twice the edge count. Refresh talks about tables, not edges.
+    wanted_tables = args.tables * 2
+    outcome["wantedTables"] = wanted_tables
     outcome["allNotChecked"] = bool(
         outcome.get("ok")
-        and outcome.get("notChecked") == args.tables
+        and outcome.get("notChecked") == wanted_tables
         and outcome.get("checked") == 0
         and outcome.get("missing") == 0
     )

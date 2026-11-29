@@ -127,7 +127,7 @@ python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres 
 It suggests a per-table timeout and a total budget in its output, and deliberately
 changes nothing: the numbers are an argument for a default, not the default itself.
 
-### Two probes that need no database
+### Probes that need no working database
 
 `dev/manual/catalog-blackhole.py` starts a TCP server that accepts a connection and
 never answers, points `bundle_cli.refresh` at it, and reports whether the call came
@@ -137,11 +137,20 @@ single process cannot do for itself. It prints `FAIL — the call never came bac
 the budget was not honoured, and `SKIPPED` for SQLite, which opens a file rather than
 a socket. **Before the connect-timeout and watchdog fix, `FAIL` is the expected result
 for the socket engines** — the probe exists to make the defect reproducible, and it
-should turn green only once the budget is enforced at the driver and process level.
+turns green (`PASS — returned inside the allowance, every table not checked`) once the
+budget is enforced at the driver and process level. Each edge names two endpoints, so a
+five-edge bundle asks about ten tables.
 
 ```
-python dev/manual/catalog-blackhole.py --kinds postgres gauss mysql oracle --budget-ms 3000
+python dev/manual/catalog-blackhole.py --kind postgres   --budget-ms 3000
+python dev/manual/catalog-blackhole.py --kind gauss      --budget-ms 3000
+python dev/manual/catalog-blackhole.py --kind mysql      --budget-ms 3000
+python dev/manual/catalog-blackhole.py --kind oracle     --budget-ms 3000
 ```
+
+The child is allowed `budget + margin + 3 s` before the parent gives up: that 3 s is
+the same grace the host gives the CLI child after the watchdog deadline, so the probe
+cannot report a hang that the real caller never sees.
 
 `dev/manual/sqlite-interrupt.py` answers a narrower question: does a long statement
 stop at the limit, or only get noticed afterwards? It arms the progress handler the
@@ -154,8 +163,66 @@ mis-armed probe cannot look like a dead one.
 DB_MCP_STATEMENT_TIMEOUT_MS=500 python dev/manual/sqlite-interrupt.py
 ```
 
-Both are manual on purpose: they need a real engine or a deliberately broken peer,
-and neither belongs in a suite that has to stay green on a machine with no database.
+`dev/manual/mysql-slow-select.py` checks the one limit that could be mistaken for a
+hard stop but is not. It builds a half-million-row table in the Docker MySQL
+container and runs a genuinely expensive scan through `engines.connect` (no `SLEEP`,
+which MySQL's optimizer-aware limit ignores). With a 100 ms limit the scan is stopped
+at ~102 ms with error 3024 (`Query execution was interrupted, maximum statement
+execution time exceeded`); with a 500 ms limit the same scan completes in ~344 ms. So
+`max_execution_time` does cap real optimizer work, but only as a floor on elapsed
+time — a statement that needs longer still needs the watchdog.
+
+```
+python dev/manual/mysql-slow-select.py --limit-ms 100 --password testpass
+```
+
+`dev/manual/connect-timeout.py` asks the narrower question underneath all of that:
+does a *bare* `engines.connect` come back, or does the driver's own default hold
+the call? It stands up the same kind of silent peer, calls `connect` directly (no
+refresh, no bundle), and runs each engine in a child process so "never returned" is
+a result rather than a hung terminal. `PASS` needs a failure inside
+`timeout + 2000 ms` *and* the connect-timeout hint in the message.
+
+```
+python dev/manual/connect-timeout.py --all --timeout-ms 2000
+python dev/manual/connect-timeout.py --kind mysql --timeout-ms 2000
+```
+
+This probe is the reason the connect deadline is a thread and not a driver
+parameter. Measured against a peer that accepts and never speaks, at a 2000 ms
+deadline: libpq (psycopg) returns in 2151 ms, but PyMySQL, `oracledb` and
+`py_opengauss` each blocked for about ten seconds — their `connect_timeout` /
+`tcp_connect_timeout` bounds the TCP handshake, and each of them then clears the
+socket timeout for the startup read (`sock.settimeout(self._read_timeout)`,
+`s.settimeout(None)`). A driver parameter cannot fix a driver that resets it, so
+`engines._with_connect_deadline` runs the connect on a daemon thread and gives up on
+its own clock. The abandoned thread is a daemon holding no lock the caller needs; it
+dies with the process, and the CLI child is killed anyway.
+
+All four are manual on purpose: they need a real engine or a deliberately broken peer,
+and none belongs in a suite that has to stay green on a machine with no database.
+
+### The budget is two layers, not one
+
+A refresh is bounded twice. Every engine has its own native **driver timeout**: a
+connect deadline (whole seconds, from `catalog-limits.json`) so a socket that accepts
+but never answers cannot hang the call — enforced by `engines._with_connect_deadline`
+on a daemon thread, because three of the four drivers reset their own socket timeout
+during the startup read — and a per-call statement limit set to the
+smaller of the table limit and the budget left in the run. PostgreSQL and openGauss
+use `SET statement_timeout`, MySQL uses `SET SESSION max_execution_time` (a
+server-side, optimizer-aware limit — it will not interrupt every wall-clock-long
+statement), Oracle uses a client-side `call_timeout`, and SQLite arms a progress
+handler. A driver that refuses the setting, or a limit that only applies to part of
+a statement, does not break the promise: the **watchdog** runs the whole refresh on
+a daemon thread, and when the budget plus the margin elapses it returns the tables
+already read and marks every remaining one `notChecked` with reason `budget`. The
+host kills the CLI child at the same deadline so no orphan survives.
+
+The driver layer stops work early; the watchdog is the hard wall-clock guarantee.
+A refused or ineffective driver limit can make a run slower, never unbounded.
+`connect-timeout.py` exercises the connect deadline, `catalog-blackhole.py` the whole
+refresh through a real socket, and the child-process deadline the layer above it.
 
 `p5.test.mjs` starts the real HTTP endpoint and therefore starts a real
 `python main.py --http` child. It asks the OS for a free port instead of taking the
