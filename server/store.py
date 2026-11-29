@@ -7,9 +7,14 @@ agent without restarting the server process.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import tempfile
+import threading
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import secretbox
@@ -115,12 +120,19 @@ def settings_state() -> str:
 CATALOG_LIMITS_FILE = Path(__file__).resolve().parent / "catalog-limits.json"
 
 _FALLBACK_LIMITS = {
-    "defaults": {"perTableMs": 5000, "totalMs": 60000, "connectTimeoutMs": 10000, "watchdogMarginMs": 5000},
+    "defaults": {
+        "perTableMs": 5000,
+        "totalMs": 60000,
+        "connectTimeoutMs": 10000,
+        "watchdogMarginMs": 5000,
+        "connectCooldownMs": 15000,
+    },
     "bounds": {
         "perTableMs": [500, 60000],
         "totalMs": [1000, 600000],
         "connectTimeoutMs": [1000, 120000],
         "watchdogMarginMs": [1000, 60000],
+        "connectCooldownMs": [0, 300000],
     },
 }
 
@@ -437,6 +449,311 @@ def catalog_health() -> dict:
     }
 
 
+# --------------------------------------------------------------------------- #
+# abandoned connection attempts
+#
+# `engines._with_connect_deadline` stops waiting for a driver that will not
+# answer, but the attempt itself keeps running until the driver gives up. Those
+# attempts are worth showing: one is noise, a growing number is the signature of
+# a datasource that is down or of a firewall that drops instead of refusing. The
+# MCP server is the process that knows them, and the panel is a different
+# process, so the count travels through a small file the same way the cache
+# failure trail does.
+
+CONNECT_HEALTH_FILE = "connect-health.json"
+CONNECT_HEALTH_LOCK_FILE = "connect-health.lock"
+
+# How long an entry may claim to be "still running" without its process being
+# alive. The pid check below is the primary signal; this is the backstop for the
+# one case a pid cannot answer, a pid the system has since handed to an unrelated
+# process. Five minutes is far past every measured driver default (worst seen was
+# about 10 s), so a genuine attempt is never dropped while it can still finish.
+CONNECT_ENTRY_TTL = timedelta(minutes=5)
+
+# Two writers can reach this file from different processes — the MCP server, and a
+# `bundle_cli.py` child the host spawns for a refresh — and inside one process from
+# several abandoned threads at once. The threading lock serialises the threads;
+# the lock file serialises the processes. Both are taken for every mutation so a
+# read-modify-write can never interleave with another writer's.
+_connect_health_lock = threading.Lock()
+
+
+def connect_health_path() -> Path:
+    return runtime_dir() / CONNECT_HEALTH_FILE
+
+
+def connect_health_lock_path() -> Path:
+    return runtime_dir() / CONNECT_HEALTH_LOCK_FILE
+
+
+@contextlib.contextmanager
+def _connect_health_file_lock():
+    """Hold the cross-process lock on `connect-health.json` for one mutation.
+
+    Windows and POSIX have no common advisory-lock call, so each is used where it
+    exists. Failure to lock is not fatal: the atomic replace in
+    `_write_connect_health` still keeps a torn document out of the panel, so the
+    worst case is a lost increment — the file is a count, not a balance, and a
+    count that is briefly one short is better than a connect that fails because a
+    lock file could not be created.
+    """
+    path = connect_health_lock_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a+")
+    except OSError:
+        yield
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)
+            except OSError:
+                yield
+                return
+            try:
+                yield
+            finally:
+                try:
+                    handle.seek(0)
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            except OSError:
+                yield
+                return
+            try:
+                yield
+            finally:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+    finally:
+        try:
+            handle.close()
+        except OSError:
+            pass
+
+
+def _pid_alive_windows(pid: int, kernel32=None) -> bool:
+    """Ask Win32 whether this process is still running.
+
+    `OpenProcess` failing has two very different reasons, and only one of them is
+    evidence that the writer is gone:
+
+    * `ERROR_INVALID_PARAMETER` (87) — no process with that id. That is the answer
+      that retires a record left behind by a crash, so it must be recognised.
+    * `ERROR_ACCESS_DENIED` (5) — the process exists and we may not open it. It is
+      alive, and dropping its record would hide a stalled connect that is still
+      holding a socket.
+
+    Anything unrecognised is treated as alive for the same reason the TTL exists:
+    age is the backstop, and a wrong "dead" loses information that a wrong "alive"
+    only keeps a few minutes longer.
+    """
+    if kernel32 is None:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    ERROR_INVALID_PARAMETER = 87
+    handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+    if not handle:
+        return kernel32.GetLastError() != ERROR_INVALID_PARAMETER
+    try:
+        import ctypes
+
+        code = ctypes.c_ulong()
+        if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+            return code.value == 259  # STILL_ACTIVE
+        return True
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def _pid_alive_posix(pid: int, kill=None) -> bool:
+    """Signal 0 asks the kernel whether a process exists, without touching it.
+
+    `PermissionError` means it exists and belongs to somebody else — a live
+    process, not a dead one. Only `ProcessLookupError` is a real "no such process".
+    """
+    if kill is None:
+        kill = os.kill
+    try:
+        kill(int(pid), 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        # PermissionError is an OSError, and so is anything the platform raises
+        # instead of a clean lookup failure: none of them prove the process ended.
+        return True
+    return True
+
+
+def _pid_alive(pid: int) -> bool:
+    """Is this process still running? Unknown means 'assume yes', never 'drop it'."""
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        return _pid_alive_windows(pid)
+    return _pid_alive_posix(pid)
+
+
+def _read_connect_health() -> dict:
+    data = _read_json(connect_health_path(), {})
+    if not isinstance(data, dict):
+        data = {}
+    pending = data.get("pending")
+    if not isinstance(pending, dict):
+        pending = {}
+    total = data.get("abandoned")
+    return {
+        "abandoned": int(total) if isinstance(total, (int, float)) and not isinstance(total, bool) else 0,
+        "pending": {str(key): value for key, value in pending.items() if isinstance(value, dict)},
+    }
+
+
+def _write_connect_health(doc: dict) -> None:
+    """Replace the document atomically: write a sibling temp file, then rename.
+
+    A plain truncate-and-write leaves a window in which the panel — a different
+    process — can read a half-written file and show "0 stalled" for a moment. The
+    rename is atomic on both platforms, so a reader sees either the old document
+    or the new one.
+    """
+    path = connect_health_path()
+    handle = None
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix=".connect-health-", suffix=".tmp", dir=str(path.parent))
+        handle = os.fdopen(descriptor, "w", encoding="utf-8")
+        json.dump(doc, handle, indent=2, ensure_ascii=False)
+        handle.flush()
+        os.fsync(handle.fileno())
+        handle.close()
+        handle = None
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
+        os.replace(temporary, path)
+    except OSError:
+        # Same rule as the cache trail: a message about a message.
+        if handle is not None:
+            try:
+                handle.close()
+            except OSError:
+                pass
+        return
+
+
+def _entry_is_stale(entry: dict, now: datetime) -> bool:
+    """Should this entry be dropped: its process is gone, or it simply is too old?
+
+    The pid check is what keeps a dead process's record from warning forever. A
+    pid the system has reused for something unrelated cannot be told apart from a
+    live attempt, so the TTL covers that case.
+    """
+    pid = entry.get("pid")
+    if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and not _pid_alive(pid):
+        return True
+    stamp = entry.get("at")
+    try:
+        when = datetime.strptime(str(stamp), "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc)
+    except (TypeError, ValueError):
+        return True
+    return when < now - CONNECT_ENTRY_TTL
+
+
+def _prune_connect_health(doc: dict, now: datetime | None = None) -> bool:
+    """Drop the stale entries in place; returns whether anything changed."""
+    moment = now or datetime.now(timezone.utc)
+    changed = False
+    for token, entry in list(doc["pending"].items()):
+        if _entry_is_stale(entry, moment):
+            doc["pending"].pop(token, None)
+            changed = True
+    return changed
+
+
+def note_connect_abandoned(seconds: int, datasource: str | None = None) -> str | None:
+    """Record one abandoned connect attempt; returns the id to clear it with.
+
+    The id is what lets the abandoned thread remove exactly its own entry when it
+    finally returns, without rewriting the other live entries. `pid` is what lets
+    a reader drop the entry of a process that died instead of waiting out the TTL;
+    `datasource` is what the per-source cap counts.
+    """
+    import uuid
+
+    token = f"c_{uuid.uuid4().hex[:10]}"
+    with _connect_health_lock, _connect_health_file_lock():
+        doc = _read_connect_health()
+        doc["abandoned"] += 1
+        doc["pending"][token] = {
+            "at": _stamp(),
+            "seconds": int(seconds),
+            "pid": os.getpid(),
+            "datasource": str(datasource) if datasource else None,
+        }
+        _write_connect_health(doc)
+    return token
+
+
+def note_connect_finished(token: str | None) -> None:
+    """The abandoned attempt ended (and closed whatever it obtained)."""
+    if not token:
+        return
+    with _connect_health_lock, _connect_health_file_lock():
+        doc = _read_connect_health()
+        if doc["pending"].pop(str(token), None) is None:
+            return
+        _write_connect_health(doc)
+
+
+def connect_health() -> dict:
+    """What the diagnostics page shows about stalled connection attempts.
+
+    Entries are pruned on every read, by two independent signals: the pid that
+    recorded them is gone (a process that died mid-attempt can never clear its own
+    entry), or the entry is older than `CONNECT_ENTRY_TTL`. Without the first, a
+    restart of the MCP server would leave a permanent warning on the page; without
+    the second, a reused pid would.
+    """
+    with _connect_health_lock, _connect_health_file_lock():
+        doc = _read_connect_health()
+        if _prune_connect_health(doc):
+            _write_connect_health(doc)
+        return {"abandoned": doc["abandoned"], "unfinished": len(doc["pending"])}
+
+
+def connect_attempts_for(datasource: str | None) -> int:
+    """How many attempts recorded against one datasource are still unfinished.
+
+    This is what the per-datasource cap counts. It reads the persisted trail rather
+    than a module-level registry so a `bundle_cli.py` child sees the attempts the
+    MCP server abandoned (and vice versa) — one stalled source must not be able to
+    stop a connection to a different one, but the same source must still be capped
+    whichever process asked.
+    """
+    key = str(datasource) if datasource else None
+    with _connect_health_lock, _connect_health_file_lock():
+        doc = _read_connect_health()
+        if _prune_connect_health(doc):
+            _write_connect_health(doc)
+        return sum(
+            1
+            for entry in doc["pending"].values()
+            if (str(entry.get("datasource")) if entry.get("datasource") else None) == key
+        )
 
 
 def password_of(profile: dict, secrets: dict | None = None) -> str | None:

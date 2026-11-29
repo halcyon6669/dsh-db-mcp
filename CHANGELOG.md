@@ -151,12 +151,18 @@ report of each version in more detail.
   fallback — and each source publishes its own `problems[]`. The host checks what a
   driver would refuse anyway: an unknown `kind`, no `file` for SQLite, no `host`, a
   `port` outside 1–65535, Oracle without a `serviceName` or a `sid`, a missing
-  `database`, and a stored password that can no longer be decrypted. The list opens
-  with `⚠ N configuration problems`, one line per problem naming the source and the
-  field, and a click on that name opens the source for editing; the same sentence is
-  repeated on the row. A failed last probe stays a `warn` on its own row instead of
-  being counted twice. (`problemsOf`/`collectProblems` in `src/host.js`,
-  `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
+  `database`, and a stored password that can no longer be decrypted. The report is
+  part of the page itself rather than of one tab: entering the panel shows it under
+  the tab strip, staying on screen while you switch between **Sources**, **Runtime**,
+  **Tools** and the rest, because a source that cannot connect is equally broken
+  wherever you are looking. It opens with `⚠ N configuration problems`, one line per
+  problem naming the source and the field, and a click on that name opens the source
+  for editing; the same sentence is repeated on the row. There is no dismiss button
+  on purpose: the only way to clear a line is to fix the source it names, so the
+  banner disappears when the last problem does and a broken source never looks
+  healthy because the warning was hidden. A failed last probe stays a `warn` on its
+  own row instead of being counted twice. (`problemsOf`/`collectProblems` in
+  `src/host.js`, `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
 - **Share a graph between machines.** A new **Share** tab exports one data source's
   relation graph and every scene as a single JSON bundle (no passwords, connection
   details or result rows), previews an import before writing anything, applies it
@@ -649,6 +655,38 @@ by this section.
   "连接超时（N 秒），可在设置里调整" so the caller knows the wait is adjustable.
   This applies to **all** tools, not only the directory refresh. SQLite opens a
   file and has no connect deadline.
+- **A connect attempt the plugin stops waiting for is closed, capped and counted.**
+  A driver that clears its own socket timeout during the startup read cannot be
+  interrupted, so the connect runs on a thread with its own clock; when that clock
+  expires the attempt is abandoned. It is no longer abandoned silently: if the
+  driver finally returns, that thread closes the connection it obtained (a socket
+  nobody can use must not stay open on the server); the running / cumulative counts
+  are written to `connect-health.json` and shown on the diagnostics page as *Stalled
+  connects*; a single stalled attempt is normal, while a number that keeps growing
+  means the datasource drops connections.
+  The cap is counted **per datasource**: at most 8 attempts to one source may be
+  unfinished at once, and a further attempt to that source fails immediately with
+  "对 <source> 有 N 个连接尝试仍未结束" instead of piling up another unread socket.
+  A source that is down therefore cannot use up the budget of one that works.
+  A timeout also opens a **retry pause** on that source (`connectCooldownMs`, 15 s,
+  0 turns it off): inside the window its next attempts fail at once with
+  "· N 秒后可重试" and start no thread, so a retry button, a scene walk or a burst of
+  tool calls do not each wait out the deadline again. The window lapses by itself and
+  a successful connect clears it.
+  The pause only gates automatic attempts. Pressing Test in the panel is a person
+  asking now, so `test_connection` with `manual: true` clears that source's window
+  and really connects — the panel sets the flag on every test route, an agent's call
+  leaves it off and keeps obeying the pause. A manual attempt that times out arms the
+  window again.
+  Both processes that touch `connect-health.json` (the MCP server and a
+  `bundle_cli.py` child) write it under a lock file and replace it atomically, so a
+  reader never sees a half-written document and no update is lost. An entry is
+  dropped as soon as the process that recorded it is gone, with a five-minute age
+  limit as the backstop for a reused pid — a stalled attempt left over by a restart
+  can no longer keep the diagnostics page warning forever. "Gone" means provably
+  gone: a pid we are not allowed to inspect (access denied, an unrecognised error)
+  counts as **alive**, and only a definite "no such process" removes the record, so
+  a permission error can never delete a live process's entry on every read.
 - **A directory refresh no longer uses one fixed 30-second statement timeout.**
   Each table's statement is now bounded by the smaller of the per-table limit and
   the run budget left at that moment, applied through each engine's own native
@@ -668,6 +706,56 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **One unreachable data source can no longer use up the connect budget of another.**
+  A connection attempt that outlives its deadline does not stop: the driver is blocked
+  in a system call Python cannot interrupt, so the thread is left to finish on its own
+  and close whatever it finally obtained. Those attempts were capped per process
+  (eight), which meant a single host that accepts and never answers could exhaust the
+  budget on its own and the next source — a perfectly good one — was refused for
+  reasons that had nothing to do with it. The cap is now counted **per datasource**,
+  read from a persisted trail (`connect-health.json`) so the MCP server and a
+  `bundle_cli.py` child share one budget instead of two. A timeout also opens a short
+  **retry pause** on that source only (`connectCooldownMs`, 15 s by default, `0` turns
+  it off): inside the window a new attempt fails at once with `… · N 秒后可重试`
+  instead of opening another thread to wait out the same deadline, and the window
+  lapses by itself — a successful connect clears it immediately. The panel shows the
+  counts on **Runtime → Stalled connects**. Because two processes now write that file,
+  every mutation takes a lock beside it and replaces the document atomically, and an
+  entry is dropped when the process that recorded it is gone or when it is older than
+  five minutes (the second signal covers a pid the system has since reused).
+- **A JDBC URL with a sub-protocol no longer loses its database.** TDSQL for MySQL
+  connections reach DBeaver as `jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263/psudtb01`,
+  and the URL parser's scheme pattern was `[a-z0-9+]` — no hyphen, and no slot for
+  the `:direct` tail — so the whole match failed and the URL read as unparsable. The
+  database sits in the path, not in the form fields, so `/dbeaver/scan` reported
+  `incomplete host/database in the DBeaver entry (host=localhost, database=?, …)` for
+  a connection that named its database plainly. The pattern now accepts `[\w+.-]` and
+  an optional sub-protocol, kept as its own `subProtocol` field because `direct` is a
+  driver mode, not an engine family. Two smaller mismatches came out of the same URL:
+  `sslMode` is read from `useSSL` when the entry has no field of its own, and
+  `characterEncoding` fills `charset`. Without the latter an imported Chinese-schema
+  database would come back mojibake while the same URL pasted by hand stayed correct,
+  since only the paste path was copying it. `server/engines.py` maps the JDBC spelling
+  to the MySQL protocol name before the driver sees it (`UTF-8` → `utf8mb4`, `latin1`
+  → `latin1`); passed through raw, PyMySQL raises `AttributeError: 'NoneType' object
+  has no attribute 'encoding'` and cannot connect at all.
+- **A DBeaver connection that cannot be mapped can now hand over its reason.** The
+  import list explains why a connection is not importable in a single long line —
+  `incomplete host/database in the DBeaver entry (host=…, database=…, url=…)`, with
+  the whole JDBC URL inside it — and that line is exactly what a bug report or a
+  fix needs, which made it painful to retype. Such a row now carries a **Copy**
+  button beside the reason; it copies the text verbatim and confirms for a moment,
+  the same way the datasource card's copy button does. Importable and already-added
+  rows are unchanged: there is no reason on them to copy. The reason itself is
+  still produced, worded and printed as before — only the button is new.
+- **The *Open folder* button now shows the folder.** `POST /reveal` started the file
+  manager with `windowsHide: true`, a flag every other spawn in the package needs (it
+  keeps helper consoles from flashing up) but which Windows applies to the process it
+  launches — so `explorer.exe` opened the `docs/` window already hidden. The route
+  answered `{ok: true}` and the user saw nothing at all, which reads like a dead
+  button. The reveal launcher is the one place that wants a visible window, so it now
+  passes `windowsHide: false`; `dev/infra.test.mjs` reads the `revealDir` body back and
+  fails if the flag is ever turned on again.
 - **A cluster DSN is no longer resolved as one hostname.** `opengauss://user@h1,h2,h3:30100/aaa`
   used to reach `net.connect` as the single name `h1,h2,h3`, so the probe failed with
   `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3` even though every node was fine. Each

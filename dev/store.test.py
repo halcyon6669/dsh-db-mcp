@@ -165,5 +165,281 @@ class CatalogBySchema(unittest.TestCase):
         self.assertIn(None, found)
 
 
+class ConnectHealth(unittest.TestCase):
+    """The trail behind the diagnostics page's *Stalled connects* row.
+
+    The writers are abandoned connect threads that finish at whatever pace their
+    driver decides, so the interesting property is not the happy path 鈥?it is that
+    two of them clearing at once do not resurrect each other's entry.
+    """
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_nothing_recorded_reads_as_zero(self):
+        self.assertEqual(store.connect_health(), {"abandoned": 0, "unfinished": 0})
+
+    def test_an_abandoned_attempt_is_counted_and_named(self):
+        token = store.note_connect_abandoned(10)
+        self.assertTrue(token)
+        self.assertEqual(store.connect_health(), {"abandoned": 1, "unfinished": 1})
+
+    def test_a_finished_attempt_clears_only_its_own_entry(self):
+        first = store.note_connect_abandoned(10)
+        second = store.note_connect_abandoned(10)
+        store.note_connect_finished(first)
+        health = store.connect_health()
+        self.assertEqual(health["abandoned"], 2, "the cumulative count keeps both")
+        self.assertEqual(health["unfinished"], 1, "only the cleared one is gone")
+        store.note_connect_finished(second)
+        self.assertEqual(store.connect_health()["unfinished"], 0)
+
+    def test_two_threads_finishing_at_once_do_not_resurrect_an_entry(self):
+        # The first version wrote without a lock: both threads read the same
+        # document, and the later write put the other one's token back.
+        import threading
+
+        tokens = [store.note_connect_abandoned(10) for _ in range(12)]
+        gate = threading.Event()
+        workers = [
+            threading.Thread(target=lambda item=item: (gate.wait(), store.note_connect_finished(item)))
+            for item in tokens
+        ]
+        for worker in workers:
+            worker.start()
+        gate.set()
+        for worker in workers:
+            worker.join(5)
+        self.assertEqual(store.connect_health()["unfinished"], 0)
+
+    def test_an_entry_older_than_the_cutoff_is_dropped_when_read(self):
+        # An attempt that outlived an MCP restart would never clear itself, so a
+        # stale entry is dropped instead of counting forever.
+        token = store.note_connect_abandoned(10)
+        path = store.connect_health_path()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["pending"][token]["at"] = "2020-01-01T00:00:00.000Z"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(store.connect_health()["unfinished"], 0)
+        self.assertEqual(store.connect_health()["abandoned"], 1, "the total is history, not state")
+
+    def test_a_finished_token_that_was_never_recorded_is_harmless(self):
+        store.note_connect_finished(None)
+        store.note_connect_finished("c_neverexisted")
+        self.assertEqual(store.connect_health(), {"abandoned": 0, "unfinished": 0})
+
+    def test_the_file_carries_no_address_or_user(self):
+        store.note_connect_abandoned(10)
+        text = store.connect_health_path().read_text(encoding="utf-8")
+        for secret in ("password", "host", "user", "port"):
+            self.assertNotIn(secret, text.lower(), f"{secret!r} must not be written down")
+
+    # --- the cleanup story: a dead process must not warn forever ----------- #
+
+    def _dead_pid(self) -> int:
+        """A pid the system has just finished running, so it cannot come back."""
+        import subprocess
+
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        child.wait(30)
+        return child.pid
+
+    def test_an_entry_left_by_a_dead_process_is_dropped_on_read(self):
+        # This is what keeps the diagnostics page from warning forever: the
+        # process that recorded the entry cannot clear it, because it died.
+        token = store.note_connect_abandoned(10, "gone")
+        path = store.connect_health_path()
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["pending"][token]["pid"] = self._dead_pid()
+        doc["pending"][token]["at"] = store._stamp()  # well inside the TTL
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        health = store.connect_health()
+        self.assertEqual(health["unfinished"], 0, "a dead process's entry is not live state")
+        self.assertEqual(health["abandoned"], 1, "but it did happen, so the total stays")
+        self.assertEqual(store.connect_attempts_for("gone"), 0)
+
+    def test_an_entry_from_a_live_process_inside_the_ttl_is_kept(self):
+        token = store.note_connect_abandoned(10, "live")
+        doc = json.loads(store.connect_health_path().read_text(encoding="utf-8"))
+        doc["pending"][token]["pid"] = os.getpid()
+        store.connect_health_path().write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(store.connect_health()["unfinished"], 1)
+        self.assertEqual(store.connect_attempts_for("live"), 1)
+
+    def test_a_live_pid_older_than_the_ttl_is_dropped_anyway(self):
+        # A pid the system has reused for an unrelated process answers "alive",
+        # so the age is the only thing that can retire the entry.
+        token = store.note_connect_abandoned(10, "reused")
+        doc = json.loads(store.connect_health_path().read_text(encoding="utf-8"))
+        doc["pending"][token]["pid"] = os.getpid()
+        doc["pending"][token]["at"] = "2020-01-01T00:00:00.000Z"
+        store.connect_health_path().write_text(json.dumps(doc), encoding="utf-8")
+        self.assertEqual(store.connect_health()["unfinished"], 0)
+        self.assertEqual(store.connect_attempts_for("reused"), 0)
+
+    # --- telling "gone" apart from "not allowed to ask" -------------------- #
+    #
+    # The two answers look alike from the outside: a failed probe. But only one of
+    # them is evidence that the writer is gone. A pid we are not allowed to open is
+    # a live process on the other side of an access check, and dropping its entry
+    # would hide a stalled connect that is still holding a socket.
+    #
+    # The per-platform halves are called directly: switching `os.name` to reach the
+    # other branch would change how `pathlib` builds paths, and the temporary
+    # runtime directory is a Path.
+
+    def test_a_windows_probe_that_is_denied_permission_counts_as_alive(self):
+        """OpenProcess failing with access-denied is not "no such process"."""
+
+        class FakeKernel32:
+            """Enough of kernel32 for the probe: the process is there, but not ours."""
+
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802 - the Win32 name
+                # Win32 reports "the process exists but you may not open it" as a
+                # null handle with ERROR_ACCESS_DENIED as the last error.
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 5
+
+        self.assertTrue(store._pid_alive_windows(4242, kernel32=FakeKernel32()), "denied is not dead")
+
+    def test_a_windows_probe_that_says_the_process_does_not_exist_counts_as_dead(self):
+        """ERROR_INVALID_PARAMETER is Win32's "no process with that id"."""
+
+        class FakeKernel32:
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 87
+
+        self.assertFalse(store._pid_alive_windows(4243, kernel32=FakeKernel32()), "an id nobody has is dead")
+
+    def test_a_windows_probe_with_an_unreadable_error_counts_as_alive(self):
+        # Anything we do not recognise is treated as "probably alive": the entry is
+        # retired by its age anyway, and a wrong "dead" hides a real stalled connect.
+        class FakeKernel32:
+            def OpenProcess(self, access, inherit, pid):  # noqa: N802
+                return 0
+
+            def GetLastError(self):  # noqa: N802
+                return 1234
+
+        self.assertTrue(store._pid_alive_windows(4247, kernel32=FakeKernel32()))
+
+    def test_a_posix_probe_that_is_denied_permission_counts_as_alive(self):
+        import errno
+
+        def denied(pid, signal):
+            raise PermissionError(errno.EPERM, "operation not permitted")
+
+        self.assertTrue(store._pid_alive_posix(4244, kill=denied), "someone else's process is still a process")
+
+    def test_a_posix_probe_that_has_no_such_process_counts_as_dead(self):
+        def missing(pid, signal):
+            raise ProcessLookupError(3, "no such process")
+
+        self.assertFalse(store._pid_alive_posix(4245, kill=missing))
+
+    def test_an_entry_from_a_process_we_may_not_open_is_kept(self):
+        """The end-to-end reason item 2 matters: a denied probe must not retire it."""
+
+        saved = store._pid_alive
+
+        def denied(pid):
+            return store._pid_alive_posix(pid, kill=lambda p, s: (_ for _ in ()).throw(PermissionError(1, "denied")))
+
+        store._pid_alive = denied
+        self.addCleanup(setattr, store, "_pid_alive", saved)
+        try:
+            token = store.note_connect_abandoned(10, "not-ours")
+            doc = json.loads(store.connect_health_path().read_text(encoding="utf-8"))
+            doc["pending"][token]["pid"] = 4246
+            doc["pending"][token]["at"] = store._stamp()
+            store.connect_health_path().write_text(json.dumps(doc), encoding="utf-8")
+            self.assertEqual(store.connect_health()["unfinished"], 1, "not ours is not gone")
+            self.assertEqual(store.connect_attempts_for("not-ours"), 1)
+        finally:
+            store._pid_alive = saved
+
+    # --- the write story: two processes, no lost update -------------------- #
+
+    def test_two_processes_alternating_writes_lose_no_update(self):
+        """The MCP server and a `bundle_cli.py` child write the same file.
+
+        A read-modify-write with no cross-process lock loses exactly one update per
+        overlap: both read the same document, both add their own entry, and the
+        later writer puts the other one's entry back to how it was. The child here
+        is a real second process, not a thread, because that is the only way the
+        process lock is exercised at all.
+        """
+        import subprocess
+        import textwrap
+
+        script = textwrap.dedent(
+            """
+            import sys
+            sys.path.insert(0, sys.argv[1])
+            import store
+            for _ in range(12):
+                store.note_connect_abandoned(5, "child")
+            print(store.connect_health()["unfinished"])
+            """
+        )
+        # Interleave: the parent writes one, the child writes its twelve, the
+        # parent writes the rest. The child is held to a start so the writes do
+        # overlap rather than run one after the other.
+        store.note_connect_abandoned(5, "parent")
+        child = subprocess.Popen(
+            [sys.executable, "-c", script, str(PACKAGE / "server")],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env={**os.environ, "DB_MCP_RUNTIME": self.tmp.name},
+        )
+        for _ in range(12):
+            store.note_connect_abandoned(5, "parent")
+        out, err = child.communicate(timeout=60)
+        self.assertEqual(child.returncode, 0, err[-600:])
+        # The cumulative count is the witness: it is read, incremented and written
+        # on every call, so a lost update shows up as a number below 25.
+        self.assertEqual(store.connect_health()["abandoned"], 25, "the parent's 13 plus the child's 12")
+        # And the child's twelve are now dead state, not live state — its process
+        # ended, which is exactly the cleanup the diagnostics page depends on.
+        self.assertEqual(store.connect_health()["unfinished"], 13)
+        self.assertEqual(store.connect_attempts_for("parent"), 13)
+        self.assertEqual(store.connect_attempts_for("child"), 0, "a dead writer's entries are gone")
+
+    def test_the_document_is_replaced_not_truncated(self):
+        # Written to a sibling temp file and renamed, so a reader in the panel can
+        # never see half a document. No temp file may be left behind either.
+        store.note_connect_abandoned(10, "shop")
+        json.loads(store.connect_health_path().read_text(encoding="utf-8"))
+        leftovers = [item.name for item in Path(self.tmp.name).iterdir() if item.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [], "the temp file is renamed, not left behind")
+
+    def test_attempts_are_counted_per_datasource(self):
+        # The cap is per source: one stalled host must not use up the budget a
+        # different host needs. `None` is its own bucket (a source we could not name).
+        store.note_connect_abandoned(10, "alpha")
+        store.note_connect_abandoned(10, "alpha")
+        store.note_connect_abandoned(10, "beta")
+        store.note_connect_abandoned(10, None)
+        self.assertEqual(store.connect_attempts_for("alpha"), 2)
+        self.assertEqual(store.connect_attempts_for("beta"), 1)
+        self.assertEqual(store.connect_attempts_for(None), 1)
+        self.assertEqual(store.connect_attempts_for("gamma"), 0)
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

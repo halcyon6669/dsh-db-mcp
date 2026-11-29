@@ -229,5 +229,61 @@ check(
   dropped.length ? `${dropped.length} absent from npm pack: ${dropped.slice(0, 8).join(', ')}` : '',
 )
 
+/**
+ * The reveal route exists to show a folder, so its launcher must not be hidden.
+ * Windows applies `windowsHide` to the process it starts: explorer.exe under
+ * `windowsHide: true` creates the window already invisible, and the route still
+ * answers `{ok: true}` — a bug you can only see, never read in a response. The
+ * other spawns in the package are helper processes and keep the flag on, so
+ * this check is scoped to the revealDir body instead of the whole file.
+ */
+const revealStart = hostSource.indexOf('async function revealDir(')
+const revealEnd = hostSource.indexOf('async function listDatasources(')
+/* Comments are stripped first: the comment above the spawn names the wrong
+   value while explaining it, and a check that reads prose would fail on the
+   explanation instead of the code. */
+const revealBody =
+  revealStart >= 0 && revealEnd > revealStart
+    ? hostSource.slice(revealStart, revealEnd).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    : ''
+check(
+  'reveal: the launcher is not hidden from the user',
+  /windowsHide:\s*false/.test(revealBody) && !/windowsHide:\s*true/.test(revealBody),
+  revealBody ? 'revealDir spawns with windowsHide: false' : 'no revealDir body found',
+)
+
+/**
+ * The panel's Test button and an agent's `test_connection` call reach the same
+ * Python tool, so the only thing separating them is a flag on the request. If
+ * either half of that chain loses it, the button silently starts answering from
+ * the retry window — a failure the user sees but cannot explain. The Python side
+ * is covered by `dev/engines.test.py`; this checks the two JavaScript hops that
+ * would otherwise only fail on a machine with a stalled host.
+ */
+const probeStart = hostSource.indexOf('async function remoteProbe(')
+const probeEnd = hostSource.indexOf('async function testDatasource(')
+const probeBody =
+  probeStart >= 0 && probeEnd > probeStart ? hostSource.slice(probeStart, probeEnd) : ''
+const testStart = hostSource.indexOf('async function testDatasource(')
+/* The body ends at the next top-level `async function`; a plain `function `
+   appears earlier, inside the body's own callback arguments. */
+const testEnd = hostSource.indexOf('\n  async function ', testStart + 10)
+const testBody =
+  testStart >= 0 ? hostSource.slice(testStart, testEnd > testStart ? testEnd : testStart + 4000) : ''
+const batchStart = hostSource.indexOf('if (action === "test")')
+const batchEnd = hostSource.indexOf('if (action ===', batchStart + 10)
+const batchBody =
+  batchStart >= 0 ? hostSource.slice(batchStart, batchEnd > batchStart ? batchEnd : batchStart + 3000) : ''
+check(
+  'probe: a manual press is forwarded to the child',
+  /manual/.test(probeBody) && /args\.manual\s*=\s*true/.test(probeBody),
+  probeBody ? 'remoteProbe forwards manual' : 'no remoteProbe body found',
+)
+check(
+  'probe: the panel test routes say they are manual',
+  /manual:\s*true/.test(testBody) && /manual:\s*true/.test(batchBody),
+  `single=${/manual:\s*true/.test(testBody)} batch=${/manual:\s*true/.test(batchBody)}`,
+)
+
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1

@@ -116,6 +116,29 @@ So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and 
 does not cover waiting or non-`SELECT` statements. The refresh watchdog described
 in `docs/development.md` is the layer that bounds the whole run regardless.
 
+Connecting has a deadline of its own (`connectTimeoutMs`, 10 s by default, whole
+seconds at the driver). It cannot be delegated to the driver on every engine, so the
+connect runs on a thread the plugin stops waiting for. An attempt that outlives that
+wait is counted rather than forgotten: each one closes the connection if its driver
+eventually returns, and the counts appear on the diagnostics page as running /
+cumulative.
+
+The cap and the retry pause are both **per datasource**:
+
+- At most 8 attempts to one datasource may be unfinished at once. A further attempt to
+  *that* source fails immediately with `对 <source> 有 N 个连接尝试仍未结束` and a hint to
+  wait or restart the MCP server. Every other source is unaffected — a source that
+  drops connections must not use up the budget of one that works.
+- A timeout opens a **retry pause** on that source (`connectCooldownMs`, 15 s by
+  default; 0 turns it off). Inside the window a new attempt returns the same failure
+  at once — `the connection did not answer within 10s · N 秒后可重试` — and starts no
+  thread. The window lapses by itself, and a successful connect clears it.
+- The pause only gates **automatic** attempts: an agent tool call that has to reach the
+  database. A person pressing Test in the panel is asking a question now, so
+  `test_connection` with `manual: true` clears the window for that source first and
+  really connects; if that attempt times out too, the window is armed again. The panel
+  always sends the flag, an agent never needs to.
+
 Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into
 memory before `max_rows` trims it; writes keep the ordinary cursor.
@@ -142,7 +165,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
 | `explain_query` | `sql`, `datasource?` | `{ sql, plan }` (engine-specific text) |
 | `get_ddl` | `table`, `datasource?`, `schema?` | `{ ddl, source: 'sqlite_master' \| 'columns' }` |
-| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
+| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
 `session_scope` is not an MCP tool: the Host registers it next to the twenty bridged
@@ -805,8 +828,10 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   A refresh is bounded twice: one table may take 5 seconds and the whole run 60
   seconds by default, both editable on the Share page (they live in
   `settings.json` under `catalog`, bounded to 500–60000 ms per table and
-  1000–600000 ms per run). Those four numbers and the two defaults are stated once,
-  in `server/catalog-limits.json`; `server/store.py` obeys them, `src/host.js`
+  1000–600000 ms per run). Those five numbers and their defaults are stated once,
+  in `server/catalog-limits.json` — the per-table limit, the run budget, the connect
+  deadline, the stop margin after the budget, and the retry pause; `server/store.py`
+  obeys them, `src/host.js`
   clamps to them, and the panel renders the bounds the host hands it
   (`catalogRules`) instead of carrying a copy — so a change to the file reaches all
   three layers, and a test fails if any of them starts stating its own. A table
@@ -847,6 +872,22 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   port (`10.20.30.40` on its own) and a free-form host name with no port. Treat
   `catalog-health.json` as a file that may contain a host name, the same way the
   audit log is treated as sensitive.
+
+  `connect-health.json` sits next to it and holds nothing but counters and the ids of
+  attempts still running — how many connect attempts have been abandoned since the
+  server started, and for each unfinished one its id, start time, deadline, the pid
+  that recorded it and the datasource it was trying to reach. The datasource is an id
+  from your own registry, not a host name, and there is no user and no password in
+  the file, so unlike the catalog trail it is safe to show. `health()` returns it as
+  `connects`, and the diagnostics page reads it as *Stalled connects*.
+
+  Two processes write it — the MCP server and a `bundle_cli.py` child — so every
+  mutation takes a lock file beside it and replaces the document atomically; a reader
+  therefore never sees a half-written one, and two writers never lose each other's
+  update. An entry is dropped when the process that recorded it is gone, or when it is
+  older than five minutes. Both signals are needed: without the first, an attempt that
+  outlived an MCP restart would never clear itself and the page would warn forever;
+  without the second, a pid the system has since reused would keep a dead entry alive.
 - `apply_import(...)` takes the import lock, re-reads the current documents, and
   writes both through a temp file plus an atomic replace; every temp and final
   file is created with mode `0600` (on POSIX). If the second write fails, the
