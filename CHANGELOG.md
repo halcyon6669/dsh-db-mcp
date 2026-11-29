@@ -21,6 +21,17 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Changed
+- **The global write switch now takes its authority from `settings.json`.** Previously
+  `DB_MCP_ALLOW_WRITE=1` in a process's environment overrode a file that said
+  `allowWrite: false`. Now `DB_MCP_ALLOW_WRITE=0` is a hard read-only override, any other
+  value leaves the file in charge, and `=1` only grants a write when the file is missing
+  or has no `allowWrite` field. A corrupt or unreadable file is treated as no permission.
+  The file is still re-read on every call, so turning the switch off is refused on the
+  very next statement without restarting anything — including an outside MCP client's
+  own stdio process. If you relied on the environment winning over the file, put the
+  choice in `settings.json` instead.
+
 ### Added
 - **The Relations page can be searched, and shows two edges to a row.** A text box
   next to the status filters narrows the graph by table, column, `where` condition,

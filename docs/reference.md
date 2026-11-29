@@ -995,10 +995,12 @@ The bundle row in the profile accepts these options (all optional):
 | `debug` | `false` | log Host activity to the DSH console |
 
 The Python side reads `DB_MCP_RUNTIME`, `DB_MCP_AUDIT`, `DB_MCP_MAX_ROWS`,
-`DB_MCP_MAX_ROWS_HARD` and `DB_MCP_STATEMENT_TIMEOUT_MS`; `DB_MCP_ALLOW_WRITE` and
-`DB_MCP_TEXT_POLICY` are still honoured as overrides, but by default both come from
-`settings.json`, which the Python child re-reads on every call so the panel's switches
-need no restart. The Host sets `DB_MCP_RUNTIME` for both children, `DB_MCP_AUDIT=1` for
+`DB_MCP_MAX_ROWS_HARD` and `DB_MCP_STATEMENT_TIMEOUT_MS`. For the write switch,
+`settings.json` is the authority and the Python child re-reads it on every call, so
+the panel's switch needs no restart: `DB_MCP_ALLOW_WRITE=0` forces read-only, and
+`DB_MCP_ALLOW_WRITE=1` is only a fallback when the file is missing or has no `allowWrite`
+field; a corrupt file is treated as no permission. `DB_MCP_TEXT_POLICY` still overrides
+the file. The Host sets `DB_MCP_RUNTIME` for both children, `DB_MCP_AUDIT=1` for
 the HTTP child and for the stdio entry the panel prints (the only owners of a log for
 calls that never come back through the Host), and leaves it unset for its own stdio
 child. `DB_MCP_STATEMENT_TIMEOUT_MS` is read by the Python child itself, so setting it

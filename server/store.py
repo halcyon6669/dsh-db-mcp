@@ -17,8 +17,9 @@ import secretbox
 SCHEMA_VERSION = 1
 SETTINGS_FILE = "settings.json"
 
-# path, the bytes last read, the parsed document
-_settings_cache: tuple[Path, str, dict] | None = None
+# path, the bytes last read, the parsed document, the file's state
+# (one of "ok" / "missing" / "corrupt")
+_settings_cache: tuple[Path, str, dict, str] | None = None
 
 
 class StoreError(Exception):
@@ -82,16 +83,24 @@ def load_settings() -> dict:
     try:
         raw = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
-        _settings_cache = (path, None, {})
+        _settings_cache = (path, None, {}, "missing")
         return {}
     if cached and cached[0] == path and cached[1] == raw:
         return cached[2]
     try:
         data = json.loads(raw)
     except ValueError:
-        data = {}
-    _settings_cache = (path, raw, data if isinstance(data, dict) else {})
-    return _settings_cache[2]
+        _settings_cache = (path, raw, {}, "corrupt")
+        return {}
+    document = data if isinstance(data, dict) else {}
+    _settings_cache = (path, raw, document, "ok")
+    return document
+
+
+def settings_state() -> str:
+    """State of the last `load_settings()` read: ok / missing / corrupt."""
+    cached = _settings_cache
+    return cached[3] if cached else "missing"
 
 
 # The catalog refresh limits, in milliseconds. A single table used to be able to

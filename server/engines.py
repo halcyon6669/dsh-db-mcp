@@ -91,18 +91,35 @@ PG_LIKE = ("postgres", "gauss")
 
 
 def allow_write() -> bool:
-    """Global write switch.
+    """Global write switch, read from `settings.json` on every call.
 
-    The environment still wins when it says something: a test or an operator who
-    exports `DB_MCP_ALLOW_WRITE` means it. Otherwise the answer comes from
-    `settings.json` on every call, so flipping the switch in the panel reaches a
-    process that is already running — including one an outside client started,
-    which no restart of ours could ever reach.
+    Precedence, highest first:
+
+    * `DB_MCP_ALLOW_WRITE=0` is a hard read-only override. It wins even when the
+      file says otherwise, so an operator can always force writes off.
+    * Otherwise the file is the authority. A corrupt or unreadable file is
+      treated as no permission (never as a crash, and never as a grant).
+    * Only when the file is missing or has no `allowWrite` field does
+      `DB_MCP_ALLOW_WRITE=1` take effect, as a fallback for setups that have no
+      settings file yet.
+
+    Reading the file on every call means flipping the switch in the panel
+    reaches a process that is already running — including one an outside client
+    started, which no restart of ours could ever reach. Turning it off is felt
+    on the very next call.
     """
     raw = os.environ.get("DB_MCP_ALLOW_WRITE")
-    if raw is not None:
-        return raw == "1"
-    return store.load_settings().get("allowWrite") is True
+    if raw == "0":
+        return False
+    settings = store.load_settings()
+    state = store.settings_state()
+    if state == "corrupt":
+        return False
+    if "allowWrite" in settings:
+        return settings.get("allowWrite") is True
+    if raw == "1":
+        return True
+    return False
 
 
 # How long one statement may run. A query that runs for minutes holds a server

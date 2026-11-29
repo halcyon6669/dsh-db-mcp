@@ -17,7 +17,10 @@ Three independent gates decide whether a statement may write:
 1. **Global switch** — `allowWrite` in `<runtime>/settings.json`, toggled in the
    *Data source list* tab, in the list card's title row right after the group box.
    Off by default; while off every write is refused with `user_error` and a hint
-   pointing at the switch.
+   pointing at the switch. The file is the authority: `DB_MCP_ALLOW_WRITE=0` forces
+   read-only no matter what it says, while `DB_MCP_ALLOW_WRITE=1` is only a fallback
+   when the file is missing or has no `allowWrite` field. A corrupt or unreadable
+   file is treated as no permission.
 2. **Per-source flag** — `readOnly` on the source, on by default. A switch on the
    row flips it in one click, and the word beside the switch says which way it is
    set. Apart from that switch and the DDL one below it, everything on the row (a

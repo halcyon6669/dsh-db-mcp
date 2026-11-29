@@ -145,8 +145,10 @@ class LiveSettings(unittest.TestCase):
     replace both Python children — and could never reach the stdio process an
     outside client had started, which no restart of ours can replace.
 
-    The environment still wins when it says something, which is why the classes
-    above can keep flipping `DB_MCP_ALLOW_WRITE` without writing a settings file.
+    For the write switch the file is the authority: a hard `DB_MCP_ALLOW_WRITE=0`
+    forces read-only, but `=1` is only a fallback when the file has no say. The
+    classes above set `=1` to grant writes without writing a settings file, which
+    still works because they have no settings file at all.
     """
 
     def setUp(self):
@@ -190,13 +192,25 @@ class LiveSettings(unittest.TestCase):
                 self._write(allowWrite=value)
                 self.assertFalse(engines.allow_write())
 
-    def test_the_environment_still_overrides_the_file(self):
+    def test_env_zero_forces_read_only_even_when_the_file_allows_writes(self):
         self._write(allowWrite=True)
         os.environ["DB_MCP_ALLOW_WRITE"] = "0"
         self.assertFalse(engines.allow_write())
+
+    def test_env_one_cannot_override_a_file_that_denies_writes(self):
         self._write(allowWrite=False)
         os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.assertFalse(engines.allow_write(), "the file is the authority")
+
+    def test_env_one_is_a_fallback_when_the_file_has_no_field(self):
+        self._write(httpPort=8765)  # a valid file with no allowWrite field
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
         self.assertTrue(engines.allow_write())
+
+    def test_env_one_does_not_rescue_a_corrupt_file(self):
+        (Path(self.tmp.name) / "settings.json").write_text("{not json", encoding="utf-8")
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.assertFalse(engines.allow_write())
 
     def test_the_text_policy_is_refreshed_from_the_file(self):
         self._write(textPolicy="full")
@@ -304,6 +318,38 @@ class WritePermission(unittest.TestCase):
 
     def allow_write(self, allowed: bool = True):
         os.environ["DB_MCP_ALLOW_WRITE"] = "1" if allowed else "0"
+
+    def test_turning_the_file_switch_off_is_refused_on_the_next_call(self):
+        # No env: the file is the only authority. A write is allowed first, then
+        # the file changes to false and the very next call must be refused —
+        # without restarting anything.
+        os.environ.pop("DB_MCP_ALLOW_WRITE", None)
+        tmp = tempfile.TemporaryDirectory()
+        previous = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = tmp.name
+        import store
+
+        store._settings_cache = None
+        path = Path(tmp.name) / "settings.json"
+        try:
+            path.write_text(json.dumps({"allowWrite": True}), encoding="utf-8")
+            connection = FakeConnection(FakeCursor(rowcount=1))
+            engines.execute_sql(profile("mysql"), connection, "insert into t (id) values (1)", 200)
+            self.assertEqual(connection.commits, 1)
+
+            path.write_text(json.dumps({"allowWrite": False}), encoding="utf-8")
+            connection = FakeConnection(FakeCursor(rowcount=1))
+            with self.assertRaises(engines.DbError) as caught:
+                engines.execute_sql(profile("mysql"), connection, "insert into t (id) values (2)", 200)
+            self.assertEqual(caught.exception.code, "user_error")
+            self.assertEqual(connection.commits, 0)
+        finally:
+            store._settings_cache = None
+            if previous is None:
+                os.environ.pop("DB_MCP_RUNTIME", None)
+            else:
+                os.environ["DB_MCP_RUNTIME"] = previous
+            tmp.cleanup()
 
     def test_insert_is_committed_on_mysql(self):
         self.allow_write()
