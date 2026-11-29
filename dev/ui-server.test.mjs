@@ -140,7 +140,11 @@ async function main() {
 
   /* --- 1. no runtime directory: refuse, do not assume ------------------- */
   {
-    const plain = await run([])
+    /* CI exports DB_MCP_RUNTIME for the whole job, and the server treats that
+       variable as an explicit choice — so the "nothing was named" case has to
+       clear it here rather than inherit the runner's. */
+    const unnamed = { DB_MCP_RUNTIME: '' }
+    const plain = await run([], unnamed)
     check('no --dir exits non-zero', plain.code !== 0, `code=${plain.code} signal=${plain.signal}`)
     check(
       'no --dir names the flag and the variable',
@@ -155,8 +159,29 @@ async function main() {
     check('no --dir starts nothing', !/prototype ui:/.test(plain.stdout), plain.stdout.trim())
     check('no --dir prints nothing on stdout', plain.stdout.trim() === '', JSON.stringify(plain.stdout))
 
-    const empty = await run(['--dir', ''])
+    const empty = await run(['--dir', ''], unnamed)
     check('an empty --dir is refused too', empty.code !== 0, `code=${empty.code}`)
+  }
+
+  /* --- 1b. the variable counts as naming it ----------------------------- */
+  {
+    const box = sandbox()
+    const runtime = join(box.dir, 'runtime')
+    mkdirSync(runtime, { recursive: true })
+    let app
+    try {
+      app = await start([], { DB_MCP_RUNTIME: runtime, DB_MCP_TEST_STRICT: '' })
+      check('DB_MCP_RUNTIME alone is enough to start', Boolean(app.url), app.url)
+      const health = await (await fetch(`${app.url}plugins/db-mcp/api/health`)).json()
+      check(
+        'the variable decides the directory',
+        JSON.stringify(health).includes(runtime.replace(/\\/g, '\\\\')),
+        JSON.stringify(health).slice(0, 160),
+      )
+    } finally {
+      if (app) app.child.kill()
+      box.remove()
+    }
   }
 
   /* --- 2. a fabricated DBeaver directory is what the scan reads --------- */
