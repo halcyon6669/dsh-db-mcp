@@ -415,6 +415,69 @@ function alive(pid) {
   }
 }
 
+/* `ss -ltnp` prints one row per listening socket, ending in
+   `users:(("node",pid=4242,fd=21))`; the fourth field is the local address. */
+function portsFromSs(text, pid) {
+  const ports = []
+  for (const line of String(text || '').split('\n')) {
+    if (!line.includes(`pid=${pid},`)) continue
+    const fields = line.trim().split(/\s+/)
+    const match = /:(\d+)$/.exec(fields[3] || '')
+    if (match) ports.push(Number(match[1]))
+  }
+  return ports
+}
+
+/* `lsof -nP -iTCP -sTCP:LISTEN` prints a header then rows such as
+   `node 4242 me 21u IPv4 0x1234 0t0 TCP 127.0.0.1:41789 (LISTEN)`. */
+function portsFromLsof(text) {
+  const ports = []
+  for (const line of String(text || '').split('\n').slice(1)) {
+    const match = /:(\d+)\s*\(LISTEN\)/.exec(line)
+    if (match) ports.push(Number(match[1]))
+  }
+  return ports
+}
+
+/**
+ * The ports this process is listening on, asked of the operating system.
+ *
+ * Node has no portable "list my own sockets", so this shells out to whatever
+ * the platform offers. Returning null rather than an empty list matters: an
+ * empty list means "nothing is listening", and a count invented from the code
+ * under test would prove nothing at all.
+ */
+function listeningPorts() {
+  if (process.platform === 'win32') {
+    const script =
+      `$p = Get-NetTCPConnection -State Listen -OwningProcess ${process.pid} -ErrorAction SilentlyContinue; ` +
+      `($p | Select-Object -ExpandProperty LocalPort) -join ','`
+    const found = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' })
+    const ports = String(found.stdout || '')
+      .trim()
+      .split(',')
+      .map((value) => Number(value))
+      .filter((value) => Number.isInteger(value) && value > 0)
+    return { tool: 'Get-NetTCPConnection', ports }
+  }
+
+  if (process.platform === 'linux') {
+    /* `-p` is what makes the pid appear; without it this would always report
+       an empty list and the check would pass for the wrong reason. */
+    const found = spawnSync('ss', ['-ltnpH'], { encoding: 'utf8' })
+    if (found.status !== 0) return null
+    return { tool: 'ss -ltnpH', ports: portsFromSs(found.stdout, process.pid) }
+  }
+
+  if (process.platform === 'darwin') {
+    const found = spawnSync('lsof', ['-nP', '-a', '-p', String(process.pid), '-iTCP', '-sTCP:LISTEN'], { encoding: 'utf8' })
+    if (found.status !== 0 && !found.stdout) return null
+    return { tool: 'lsof -iTCP -sTCP:LISTEN', ports: portsFromLsof(found.stdout) }
+  }
+
+  return null
+}
+
 async function main() {
   console.log('ui/server.mjs')
 
@@ -728,6 +791,30 @@ async function main() {
 
   /* --- 7. the listener count, and where the port comes from -------------- */
   {
+    /* The two branches that cannot run here are checked against captured real
+       output instead of being left to CI alone. `ss -ltnp` on Linux and `lsof`
+       on macOS both list sockets of many processes; picking out ours by pid is
+       the part that can silently do nothing, and an empty list would make the
+       assertion below pass for the wrong reason. The sample includes a foreign
+       pid on a nearby port, plus pid 4242, which must not match pid 424. */
+    const ss = [
+      'LISTEN 0      511          0.0.0.0:22           0.0.0.0:*    users:(("sshd",pid=712,fd=3))',
+      'LISTEN 0      4096       127.0.0.1:8765         0.0.0.0:*    users:(("python",pid=4242,fd=8))',
+      'LISTEN 0      511        127.0.0.1:41789        0.0.0.0:*    users:(("node",pid=4242,fd=21))',
+      'LISTEN 0      511            [::]:22              [::]:*    users:(("sshd",pid=712,fd=4))',
+    ].join('\n')
+    check('ss output: only the asked pid is kept', JSON.stringify(portsFromSs(ss, 4242)) === '[8765,41789]', JSON.stringify(portsFromSs(ss, 4242)))
+    check('ss output: a shorter pid does not match a longer one', JSON.stringify(portsFromSs(ss, 424)) === '[]', JSON.stringify(portsFromSs(ss, 424)))
+    const lsof = [
+      'COMMAND  PID USER   FD   TYPE DEVICE SIZE/OFF NODE NAME',
+      'node    4242 me     21u  IPv4 0x1234      0t0  TCP 127.0.0.1:41789 (LISTEN)',
+      'node    4242 me     22u  IPv6 0x1235      0t0  TCP [::1]:41790 (LISTEN)',
+    ].join('\n')
+    check('lsof output: every LISTEN row is kept', JSON.stringify(portsFromLsof(lsof)) === '[41789,41790]', JSON.stringify(portsFromLsof(lsof)))
+    check('lsof output: the header is not read as a port', portsFromLsof(lsof).every((port) => Number.isInteger(port)), JSON.stringify(portsFromLsof(lsof)))
+  }
+
+  {
     const box = sandbox()
     let app
     try {
@@ -741,25 +828,18 @@ async function main() {
       const httpStatus = await api(app, '/http/status', { headers: page(app) })
       check('the DSH HTTP endpoint was never started', httpStatus.status === 404 && httpStatus.json.code === 'dsh_only', `status=${httpStatus.status}`)
 
-      if (process.platform === 'win32') {
-        const script =
-          `$p = Get-NetTCPConnection -State Listen -OwningProcess ${process.pid} -ErrorAction SilentlyContinue; ` +
-          `($p | Select-Object -ExpandProperty LocalPort) -join ','`
-        const found = spawnSync('powershell.exe', ['-NoProfile', '-Command', script], { encoding: 'utf8' })
-        const ports = String(found.stdout || '')
-          .trim()
-          .split(',')
-          .map((value) => Number(value))
-          .filter((value) => Number.isInteger(value) && value > 0)
+      /* One listening socket, and it is the port the page printed. Only this
+         process is asked, so an unrelated server already holding 8765 on the
+         machine cannot make the check lie. */
+      const listened = listeningPorts()
+      if (!listened) {
+        skip('this process listens on one port: the one it printed', 'no socket-listing tool on this platform')
+      } else {
         check(
           'this process listens on one port: the one it printed',
-          ports.length === 1 && ports[0] === app.port,
-          `ports=${JSON.stringify(ports)} printed=${app.port}`,
+          listened.ports.length === 1 && listened.ports[0] === app.port,
+          `${listened.tool} ports=${JSON.stringify(listened.ports)} printed=${app.port}`,
         )
-      } else {
-        /* No portable way to enumerate our own listening sockets from Node, and
-           a guess would be worse than an honest gap. Listed as skipped. */
-        skip('this process listens on one port: the one it printed', 'needs Get-NetTCPConnection (Windows)')
       }
     } finally {
       if (app) await app.close()
