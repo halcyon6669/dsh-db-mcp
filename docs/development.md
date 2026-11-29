@@ -534,6 +534,45 @@ is younger than its 1440-minute cooldown: that line is pnpm recording a per-vers
 exception so the explicit pin may install. See
 [guide.md](guide.md#install-and-upgrade) for the policy knobs.
 
+## Writing text files on Windows
+
+**Rule: write Markdown and every other text file as explicit UTF-8 without a BOM, with
+an editor or a tool that takes the encoding as an argument. Never let PowerShell pick
+the encoding for you — no bare `Set-Content`, no `Out-File`, no `>` redirection.**
+
+Those three default to UTF-16LE or to the ANSI code page, depending on the cmdlet and the
+PowerShell version, and neither is the UTF-8 this repository stores. The damage is not
+theoretical; it is the common cause of three separate incidents here:
+
+- **Mojibake.** `docs/development.md` carried five em dashes and an ellipsis that had been
+  read as cp936 and written back: `E2 80 94` became `U+9225` plus a leftover byte, so a
+  line reading `— the file layout` came out as:
+
+  ```
+  鈥?the file layout
+  ```
+
+  The bytes are one-way lossy — re-encoding the damaged text does not restore the
+  original — so the only repair is retyping the character, and the only defence is not to
+  produce it. `dev/docs.check.mjs` now fails on the known markers, which is a backstop,
+  not a cure.
+- **CRLF.** `Set-Content` on Windows writes `\r\n`, which turns a one-line edit into a
+  whole-file diff and breaks any anchored regex that forgets a trailing `\r`. A line
+  matcher in another plugin of ours rejected every line of a CRLF checkout for exactly
+  this reason.
+- **UTF-16 from `>` and `Out-String`.** Redirecting `git log`, a changelog excerpt or a
+  `gh release` body writes a file starting with `FF FE` and NUL bytes between characters.
+  `git apply` then answers `No valid patches in input`, and GitHub renders the release
+  notes as garbage. Commit messages, tag messages and release notes are written to a
+  file by a UTF-8 writer and passed with `-F`, for this reason.
+
+What to use instead: the editor tool for edits (it preserves the file's existing bytes),
+`[System.IO.File]::WriteAllText($path, $text, [Text.UTF8Encoding]::new($false))` when a
+script must produce a file, and `git commit -F`/`git tag -F` with a file written that way.
+When reading, `Get-Content -Encoding UTF8`, or `[System.IO.File]::ReadAllText($p,
+[Text.Encoding]::UTF8)`; the default read path on a Chinese-locale machine decodes as
+ANSI and shows mojibake for text that is perfectly intact on disk.
+
 ## When git says "not a git repository"
 
 Three times on this machine `git status` answered `fatal: not a git repository` while

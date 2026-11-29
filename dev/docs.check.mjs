@@ -27,8 +27,20 @@ const links = []
  * both are treated as damage. `U+951F` is the other half of the same accident: it
  * is what `EF BF BD` becomes when a replacement character is read as GBK, i.e.
  * what a second pass over already-broken text produces. A bare `U+FFFD` is
- * checked too, but only outside code fences — a fence may legitimately show one
- * while documenting this very rule.
+ * checked too.
+ *
+ * This is a backstop, not a proof: it catches the shapes this accident actually
+ * produced, and it does not enumerate every residue a GBK round trip can leave
+ * behind. Other Chinese-looking debris (`锛`, `銆`, `鈥` inside a longer run, the
+ * paired quotes `鈥淲`/`鈥濃`) is not listed, and neither is damage that happens to
+ * look like ordinary text. A green run means "none of the known markers", not
+ * "the file is certainly intact" — which is why the rule that matters is the one
+ * in `docs/development.md`: write these files as explicit UTF-8, with an editor,
+ * and there is nothing to detect afterwards.
+ *
+ * Code-fenced blocks are exempt: a fence may legitimately show one of these
+ * characters while documenting this very rule. The failure message says so, so a
+ * reader is not left wondering why their fenced example did not trip it.
  *
  * The characters are written as escapes here so that this file does not itself
  * contain the text it rejects.
@@ -125,7 +137,7 @@ function inspect(file) {
     }
     if (fence !== null) return
     for (const { name, why } of garbleIn(line)) {
-      problems.push(`${where}: ${name} — ${why}`)
+      problems.push(`${where}: ${name} — ${why} (code-fenced examples are not checked; this line is outside one)`)
     }
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = cellCount(trimmed) - 1
