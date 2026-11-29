@@ -75,6 +75,12 @@ in that entry carries `DB_MCP_AUDIT=1` for exactly that reason. An outside call 
 with the client name from the MCP handshake, so the log still answers "which program ran
 this". Read-only enforcement still applies, because it lives in Python.
 
+An older entry written before that variable existed, or a hand-written `python server/main.py`
+entry without it, will **not** record audit lines — the Python child only writes when
+`DB_MCP_AUDIT=1`. Re-run *Write stdio* (or `dsh-db-mcp client-config`) to replace such an
+entry. The CLI's `mcp` subcommand sets the variable in the child itself, so it does not
+depend on what the client's configuration contains.
+
 Switches in the panel reach those clients too, without a restart. `allowWrite`, the text
 policy and the row defaults are re-read out of `settings.json` by whichever Python process
 is about to run the statement, so a client that was already running picks the change up on

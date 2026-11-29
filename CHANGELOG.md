@@ -22,6 +22,13 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Changed
+- **Audit: an old or hand-written stdio entry without `DB_MCP_AUDIT=1` does not log.**
+  The Python child only writes audit lines when that variable is set. Entries written by
+  older releases, or a hand-written `python server/main.py` entry, lack it and therefore
+  leave no trace; re-run *Write stdio* (or the CLI's `client-config`) to replace them. The
+  CLI's `mcp` subcommand sets the variable in the child itself, independently of the
+  client's configuration. No audit default was flipped: DSH's own stdio child is still
+  recorded by the Host, and HTTP/outside stdio children are recorded by Python.
 - **The global write switch now takes its authority from `settings.json`.** Previously
   `DB_MCP_ALLOW_WRITE=1` in a process's environment overrode a file that said
   `allowWrite: false`. Now `DB_MCP_ALLOW_WRITE=0` is a hard read-only override, any other
