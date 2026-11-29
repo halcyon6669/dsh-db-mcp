@@ -622,11 +622,14 @@ async function commandAudit(flags) {
     return;
   }
   const rows = listing.entries || [];
+  // `readAudit` answers with the entries and the total, not the path it read;
+  // the host's facade knows where the file is.
+  const file = listing.file || host.cli.auditFile;
   if (rows.length === 0) {
-    stderr(`No audit entries yet (${listing.file || host.cli.auditFile}).`);
+    stderr(`No audit entries yet (${file}).`);
     return;
   }
-  stdout(`file: ${listing.file} (${listing.total} total, showing ${rows.length})`);
+  stdout(`file: ${file} (${listing.total} total, showing ${rows.length})`);
   for (const row of rows) {
     const when = row.at || "";
     const tool = String(row.tool || "").replace(/^mcp__db__/, "");

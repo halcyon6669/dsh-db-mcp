@@ -149,6 +149,32 @@ if (!sqlitePython) {
   check('audit: empty log names the file', /audit\.jsonl/.test(result.err))
 }
 
+{
+  // With rows present the path moves to stdout, and `readAudit` does not carry
+  // it — it answers with entries and a total. The command used to print
+  // `file: undefined` here.
+  mkdirSync(path.join(work, 'logs'), { recursive: true })
+  writeFileSync(
+    path.join(work, 'logs', 'audit.jsonl'),
+    `${JSON.stringify({
+      at: '2026-11-29T00:00:00.000Z',
+      tool: 'mcp__db__execute_sql',
+      datasource: 'shop',
+      ok: true,
+      ms: 4,
+      rows: 1,
+      client: 'dsh-db-mcp 0.3.0',
+    })}\n`,
+    'utf8',
+  )
+  const result = run(work, ['audit'])
+  equal('audit: populated log exits 0', result.status, 0)
+  check('audit: names the file it read', /file: .*audit\.jsonl/.test(result.out), result.out.slice(0, 120))
+  check('audit: never prints an undefined path', !/undefined/.test(result.out), result.out.slice(0, 120))
+  check('audit: shows the tool without its prefix', /execute_sql/.test(result.out) && !/mcp__db__/.test(result.out))
+  check('audit: shows the datasource and the client', /shop/.test(result.out) && /dsh-db-mcp 0\.3\.0/.test(result.out))
+}
+
 /* ------------------------------------------------- add / list / remove path */
 
 if (existsSync(sqliteFile)) {
