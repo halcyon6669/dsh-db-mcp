@@ -469,6 +469,20 @@ async function commandImportDbeaver(flags) {
     }
   }
   if (available.length === 0) {
+    // `--ids` names something that has to exist somewhere. Saying "nothing was
+    // found" and exiting 0 would let a script believe its selection was
+    // imported, so an explicit selection still fails here.
+    if (flags.ids) {
+      const named = String(flags.ids)
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join(", ");
+      fail(
+        `unknown connection id(s): ${named} — no importable DBeaver connection was found`,
+        2,
+      );
+    }
     stderr("No importable DBeaver connections were found.");
     if ((scan.problems || []).length) {
       for (const problem of scan.problems) stderr(`  ${problem}`);
