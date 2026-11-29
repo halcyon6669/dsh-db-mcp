@@ -18,6 +18,24 @@
         'action.testing': 'Testing…',
         'action.delete': 'Delete',
         'action.deleteConfirm': 'Delete for real',
+        /* The typed word before a control that widens what this server may do.
+           The word is never translated: it is printed in both languages, exactly
+           as the page asks for it, so it cannot be typed from memory of the other
+           language. */
+        'danger.word': 'Type {word} to confirm:',
+        'danger.confirm': 'Confirm',
+        'danger.cancel': 'Cancel',
+        'danger.notABoundary':
+          'This is a guard against a stray click, not a security boundary: anything running as your user can make the same request.',
+        'danger.writeTitle': 'Turn global writes on',
+        'danger.writeBody':
+          'Every writable source will accept writes from the model. Sources that are still read-only stay that way until their own flag is cleared.',
+        'danger.writableTitle': 'Make {name} writable',
+        'danger.writableBody':
+          '{name} will accept writes from the model on every schema it can see. Its stored password and stored flags do not change.',
+        'danger.ddlTitle': 'Allow DDL on {name}',
+        'danger.ddlBody':
+          '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
         'action.importSelected': 'Import selected',
         'action.importing': 'Importing…',
         'state.connected': 'connected',
@@ -48,6 +66,8 @@
         'clients.stop': 'Stop',
         'clients.writeStdio': 'Write stdio',
         'clients.writeHttp': 'Write HTTP',
+        'clients.stdioOnly': 'stdio only',
+        'clients.stdioOnlyNote': 'This page runs without DSH, so it writes the stdio entry only: the client starts this server itself, pointed at the same runtime directory through the launcher. There is no shared endpoint to start.',
         'clients.working': 'Writing…',
         'clients.configured': 'configured',
         'clients.notConfigured': 'not configured yet',
@@ -683,6 +703,20 @@
         'action.testing': '测试中…',
         'action.delete': '删除',
         'action.deleteConfirm': '确认删除',
+        'danger.word': '输入 {word} 确认：',
+        'danger.confirm': '确认',
+        'danger.cancel': '取消',
+        'danger.notABoundary':
+          '这只是防止误点的门槛，不是安全边界：同一系统用户下运行的程序一样可以发出同样的请求。',
+        'danger.writeTitle': '开启全局写入',
+        'danger.writeBody':
+          '所有可写数据源都将接受来自模型的写入。仍然标为只读的数据源保持只读，直到单独取消它的只读标记。',
+        'danger.writableTitle': '让 {name} 变为可写',
+        'danger.writableBody':
+          '{name} 将接受来自模型的写入，范围是它能看到的所有 schema。已存的口令和权限标记不变。',
+        'danger.ddlTitle': '允许 {name} 执行 DDL',
+        'danger.ddlBody':
+          '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
         'action.importSelected': '导入所选',
         'action.importing': '导入中…',
         'state.connected': '已连接',
@@ -713,6 +747,8 @@
         'clients.stop': '停止',
         'clients.writeStdio': '写入 stdio',
         'clients.writeHttp': '写入 HTTP',
+        'clients.stdioOnly': '仅 stdio',
+        'clients.stdioOnlyNote': '本页在没有 DSH 的情况下运行，所以只写入 stdio 条目：由客户端自己启动本服务，通过启动器指向同一个运行目录。这里没有需要启动的共享端点。',
         'clients.working': '写入中…',
         'clients.configured': '已配置',
         'clients.notConfigured': '尚未配置',

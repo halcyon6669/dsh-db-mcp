@@ -171,7 +171,7 @@ check(
    here: every file this checkout would ship from a shipped directory has to be
    named by a `files` pattern, and npm has to agree — a glob that reads correctly
    but that npm matches differently is the same bug one layer down. */
-const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale']
+const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui']
 
 /* The working tree keeps files that must not reach a user. Each rule is here so
    that a new exclusion has to be justified instead of being smuggled in by

@@ -1983,6 +1983,44 @@
         border-left-color: var(--dsw-alias-state-error-primary);
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2));
       }
+      /* The one widening waiting for its typed word. Drawn as its own card, not
+         as a modal: it sits where the click happened, and it has to be answered
+         before the request is sent. */
+      .dbmcp-danger {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, var(--dsw-alias-border-l1));
+        border-left: 3px solid var(--dsw-alias-state-warn-primary);
+        border-radius: 10px;
+        padding: 12px 14px;
+        margin-bottom: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, var(--dsw-alias-bg-layer-2));
+      }
+      .dbmcp-danger-head {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .dbmcp-danger p {
+        margin: 0;
+      }
+      .dbmcp-danger-word {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 13px;
+      }
+      .dbmcp-danger-word code {
+        font-family: var(--dsw-alias-font-mono);
+        background: var(--dsw-alias-bg-base);
+        border: 1px solid var(--dsw-alias-border-l2);
+        border-radius: 5px;
+        padding: 1px 5px;
+      }
+      .dbmcp-danger-actions {
+        display: flex;
+        gap: 8px;
+      }
       /* Stored-configuration errors, shown as the page opens. Tinted like a
          notice but with its own list, because one broken source is one line. */
       .dbmcp-problems {
