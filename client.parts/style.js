@@ -1990,6 +1990,7 @@
         border-left: 3px solid var(--dsw-alias-state-error-primary);
         border-radius: 10px;
         padding: 10px 12px;
+        margin-bottom: 12px;
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-layer-2));
       }
       .dbmcp-problems-head {

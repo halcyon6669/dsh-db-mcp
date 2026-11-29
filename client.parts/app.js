@@ -8109,7 +8109,6 @@ function groupTables(tables) {
           'div',
           { className: 'dbmcp-grid is-single' },
           tab === 'list' ? renderStatus() : null,
-          tab === 'list' ? h(ProblemsCard, { t, report: problems, onSelect: openSource }) : null,
           tab === 'list'
             ? h(
                 Card,
@@ -8420,6 +8419,13 @@ function groupTables(tables) {
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setNotice(null) }, '×'),
             )
           : null,
+        /* Stored-configuration errors belong to the page, not to one tab: they
+           describe what the registry holds, so they read the same way whichever
+           step the reader is on. There is no close button on purpose — the only
+           thing that clears a line is fixing the source it names, and hiding the
+           banner would leave a broken source looking healthy until someone
+           pressed Test. */
+        h(ProblemsCard, { t, report: problems, onSelect: openSource }),
         body,
       )
     }

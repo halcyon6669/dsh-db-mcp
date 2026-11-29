@@ -1490,6 +1490,27 @@ if (problemsTree) {
   check('problems: the rows read out in the viewer language', lines.includes('problem.databaseMissing'), lines.join('|'))
 }
 
+/* The banner used to sit inside the list tab, so a reader who opened the panel
+   on any other step — or was sent to an edit form by the banner itself — lost
+   sight of what was wrong with the registry. It now belongs to the page chrome,
+   below the tabs and above whatever step is showing, and it has no dismiss
+   button: the only thing that clears a line is fixing the source it names. */
+{
+  const banner = /h\(ProblemsCard, \{ t, report: problems, onSelect: openSource \}\)/
+  check('problems: the banner is rendered by the page, not one tab', banner.test(source), 'ProblemsCard is not in the chrome')
+  check(
+    'problems: the banner is not hidden behind the list tab',
+    !new RegExp(`tab === 'list' \\? [^\\n]*ProblemsCard`).test(source),
+    'the list tab still wraps the banner',
+  )
+  const card = source.slice(source.indexOf('function ProblemsCard'), source.indexOf('/** Quiet strip above the list'))
+  check(
+    'problems: the banner cannot be dismissed',
+    !/setNotice|onClose|className: 'dbmcp-btn is-small'/.test(card),
+    'ProblemsCard grew a close button',
+  )
+}
+
 /* A stalled connection is not an error — the caller was told the connection did
    not answer and moved on — but one is noise and a number that keeps growing is
    the signature of a datasource that drops connections. So the count gets a row

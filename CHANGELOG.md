@@ -43,12 +43,18 @@ report of each version in more detail.
   fallback — and each source publishes its own `problems[]`. The host checks what a
   driver would refuse anyway: an unknown `kind`, no `file` for SQLite, no `host`, a
   `port` outside 1–65535, Oracle without a `serviceName` or a `sid`, a missing
-  `database`, and a stored password that can no longer be decrypted. The list opens
-  with `⚠ N configuration problems`, one line per problem naming the source and the
-  field, and a click on that name opens the source for editing; the same sentence is
-  repeated on the row. A failed last probe stays a `warn` on its own row instead of
-  being counted twice. (`problemsOf`/`collectProblems` in `src/host.js`,
-  `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
+  `database`, and a stored password that can no longer be decrypted. The report is
+  part of the page itself rather than of one tab: entering the panel shows it under
+  the tab strip, staying on screen while you switch between **Sources**, **Runtime**,
+  **Tools** and the rest, because a source that cannot connect is equally broken
+  wherever you are looking. It opens with `⚠ N configuration problems`, one line per
+  problem naming the source and the field, and a click on that name opens the source
+  for editing; the same sentence is repeated on the row. There is no dismiss button
+  on purpose: the only way to clear a line is to fix the source it names, so the
+  banner disappears when the last problem does and a broken source never looks
+  healthy because the warning was hidden. A failed last probe stays a `warn` on its
+  own row instead of being counted twice. (`problemsOf`/`collectProblems` in
+  `src/host.js`, `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
 - **Share a graph between machines.** A new **Share** tab exports one data source's
   relation graph and every scene as a single JSON bundle (no passwords, connection
   details or result rows), previews an import before writing anything, applies it
