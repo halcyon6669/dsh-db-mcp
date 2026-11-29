@@ -130,5 +130,39 @@ check(
     !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
 )
 
+/* A shared file only helps if it is in the tarball. `files` listed `server/*.py`
+   and `server/requirements.txt`, so `server/catalog-limits.json` — the one place
+   the three layers read their numbers from — was left out of `npm pack` and an
+   installed copy silently fell back to the constants inside `store.py` and
+   `src/host.js`. The two fallbacks agree today, which is exactly why nothing
+   failed: the next person to edit the JSON would have shipped a package that
+   ignored the edit. Asserted against `files` because that is the list npm uses. */
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const ships = Array.isArray(pkg.files) ? pkg.files : []
+const covered = (relative) =>
+  ships.some((entry) => {
+    const pattern = entry.replace(/^\.\//, '')
+    if (!pattern.includes('*')) return relative === pattern || relative.startsWith(`${pattern}/`)
+    const regex = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`)
+    return regex.test(relative) || (pattern.endsWith('/**') && relative.startsWith(pattern.slice(0, -3)))
+  })
+
+const mustShip = [
+  'bin/dsh-db-mcp.js',
+  'src/cli.js',
+  'src/host.js',
+  'server/catalog-limits.json',
+  'server/main.py',
+  'server/requirements.txt',
+  'docs/cli.md',
+  'docs/cli.zh.md',
+]
+const missing = mustShip.filter((relative) => !covered(relative))
+check(
+  'packaging: every file the code loads at runtime is in `files`',
+  missing.length === 0,
+  missing.length ? `not matched by "files": ${missing.join(', ')}` : '',
+)
+
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1

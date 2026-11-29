@@ -45,6 +45,7 @@
     "icon.svg",
     "cordis.patch.yml",
     "server/*.py",
+    "server/*.json",
     "server/requirements.txt",
     "docs/*.md",
     "CHANGELOG.md",

@@ -22,6 +22,13 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **`server/catalog-limits.json` now ships in the package.** It is the single place
+  `server/store.py`, `src/host.js` and the panel read the refresh limits from, but
+  `files` listed only `server/*.py` and `server/requirements.txt`, so `npm pack` left
+  it out and an installed copy fell back to the constants compiled into those two
+  files. They agree today, which is why nothing failed — the next edit to the JSON
+  would have shipped a package that quietly ignored it. `dev/infra.test.mjs` now
+  asserts that every file the code loads at runtime is matched by `files`.
 - **Saving one setting no longer deletes the rest of `settings.json`.** The writer rebuilt
   the document from the ten fields this release understands, so a key a newer version had
   added — or one somebody put there by hand — disappeared the next time *anything* was
