@@ -1,22 +1,40 @@
 /**
- * The prototype web server: one local page that renders the panel without DSH.
+ * The standalone web server behind `dsh-db-mcp ui`.
  *
- * Two jobs only:
+ * One local page that renders the panel without DSH, for people who only run an
+ * MCP client. Two jobs:
+ *
  *   1. serve the static shell (html, css, js, the React bundles, client.js)
- *   2. forward /plugins/db-mcp/api/* to the same host.handle() the DSH plugin
+ *   2. forward /plugins/db-mcp/api/* to the same `host.handle()` the DSH plugin
  *      uses, so no route is reimplemented here.
  *
- * The runtime directory has to be named explicitly. There is no default on
- * purpose: a page that silently falls back to `~/.dsh/db-mcp` would open the
- * registry someone actually uses, and the whole point of a prototype is that it
- * cannot do that by accident. `--dbeaver <dir>` points the import scan at a
- * directory of your choosing so a demo does not read the real workspace either.
+ * Everything else in this file is about the fact that a page on localhost is not
+ * private: any other program on the machine, and any web page in this browser,
+ * can reach 127.0.0.1. So:
  *
- * This file is a feasibility prototype. Authentication, instance locking and idle
- * exit belong to the real `ui` subcommand.
+ *   - the ticket lives in the URL fragment, which is never sent to a server, and
+ *     is exchanged exactly once for a session token kept in memory;
+ *   - the session token travels in a request header, never a cookie, because
+ *     cookies on 127.0.0.1 are not separated by port and another localhost
+ *     service would receive them;
+ *   - every API call, including GET, presents the token;
+ *   - Host must be exactly 127.0.0.1:<port>, so a DNS-rebound name cannot be the
+ *     one talking to us;
+ *   - every non-GET must carry an Origin that matches, and a missing Origin is a
+ *     refusal — DSH's own `sameOrigin` treats absent as same-origin, which is
+ *     fine behind its loopback-only IPC but not for a page here;
+ *   - static files are public by design and contain no data or secrets.
+ *
+ * The host is told `standalone: true`, which is what refuses the DSH-only routes
+ * at the API layer (scopes, the HTTP endpoint) and keeps `configureClient` on
+ * the stdio entry. `publish: false` and no `ctx` mean the bridge opens no second
+ * listener: the only port this process listens on is the one printed.
  */
 import { createServer } from 'node:http'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
+import { spawn } from 'node:child_process'
+import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHost } from '../src/host.js'
@@ -25,6 +43,16 @@ const here = dirname(fileURLToPath(import.meta.url))
 const packageRoot = dirname(here)
 
 const API_PREFIX = '/plugins/db-mcp/api'
+const SESSION_PATH = '/ui/session'
+/** The header the shell adds to every request. See ui/shell.js. */
+export const SESSION_HEADER = 'x-db-mcp-token'
+/** Where the shell keeps the token so a reload of the same tab still works. */
+export const STORAGE_KEY = 'db-mcp-ui-token'
+/** How long an unused start URL stays good. A leaked terminal scrollback ages out. */
+const TICKET_TTL_MS = 10 * 60 * 1000
+/** Idle means "no request at all": a page left open is not being used. */
+export const IDLE_MS = 30 * 60 * 1000
+const MAX_BODY_BYTES = 4 * 1024
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -36,6 +64,21 @@ const TYPES = {
   '.png': 'image/png',
   '.txt': 'text/plain; charset=utf-8',
 }
+
+/* Nothing external, and no inline event handlers to run: the panel's own
+   <style> element and the token properties the shell sets need
+   style-src 'unsafe-inline', and that is the only relaxation. */
+const CSP = [
+  "default-src 'none'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "connect-src 'self'",
+  "font-src 'self'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join('; ')
 
 /** Which URL paths are served from disk, and from where. Nothing else is. */
 function staticTarget(pathname) {
@@ -51,62 +94,144 @@ function staticTarget(pathname) {
   return null
 }
 
-async function serveStatic(request, response, target) {
-  const extension = target.slice(target.lastIndexOf('.'))
-  try {
-    const body = await readFile(target)
-    response.writeHead(200, {
-      'content-type': TYPES[extension] || 'application/octet-stream',
-      'content-length': body.length,
-      /* No caching: a rebuilt client.js must show up on the next reload. */
-      'cache-control': 'no-store',
-    })
-    response.end(request.method === 'HEAD' ? undefined : body)
-  } catch (error) {
-    response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-    response.end(`not found: ${request.url}`)
+function commonHeaders() {
+  return {
+    'content-security-policy': CSP,
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
   }
 }
 
+function sendText(response, status, text) {
+  response.writeHead(status, {
+    ...commonHeaders(),
+    'content-type': 'text/plain; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  response.end(text)
+}
+
+function sendJson(response, status, body) {
+  response.writeHead(status, {
+    ...commonHeaders(),
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  })
+  response.end(JSON.stringify(body))
+}
+
+function digest(value) {
+  return createHash('sha256').update(String(value)).digest()
+}
+
+/** Compare two opaque strings without leaking their length by timing. */
+function sameSecret(given, expected) {
+  if (typeof given !== 'string' || typeof expected !== 'string') return false
+  const a = digest(given)
+  const b = digest(expected)
+  return timingSafeEqual(a, b)
+}
+
+function readBody(request, limit = MAX_BODY_BYTES) {
+  return new Promise((resolveBody, reject) => {
+    let size = 0
+    const chunks = []
+    request.on('data', (chunk) => {
+      size += chunk.length
+      if (size > limit) {
+        reject(new Error('body too large'))
+        request.destroy()
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')))
+    request.on('error', reject)
+  })
+}
+
 /**
- * The one DSH service the bridge actually needs.
+ * The instance record, so two `ui` processes cannot share one runtime directory.
  *
- * `createBridge` publishes `mcp__db__*` tools through the host `tools` service
- * and throws `no_tools_service` when there is none — which would fail the whole
- * bridge even though the Python server is up and `call()` works. The panel's
- * own routes go through `call()`, not the registry, so a sink that accepts the
- * registrations and drops them is enough. Nothing else in the panel path reads
- * `ctx`.
- *
- * This is the prototype's answer to "can it render without DSH". Whether the
- * real `ui` subcommand keeps a stub, or whether the bridge learns a
- * `publish: false` mode, is a design decision for step 3 — a stub here means
- * zero production code changes, at the cost of one small adapter.
+ * A record whose process is gone must not block the next start, or a crash would
+ * need a manual delete. `process.kill(pid, 0)` answers "does it exist" without
+ * any new dependency: ESRCH means gone. EPERM means it exists and belongs to
+ * somebody we may not signal, which is still an occupied directory.
  */
-function toolsSink() {
-  const registered = []
-  return {
-    registered,
-    ctx: {
-      get(name) {
-        if (name !== 'tools') return undefined
-        return {
-          register(spec) {
-            registered.push(spec && spec.name)
-            return () => {}
-          },
-        }
-      },
-      on() {
-        return () => {}
-      },
-      effect(fn) {
-        const dispose = fn()
-        return () => {
-          if (typeof dispose === 'function') dispose()
-        }
-      },
-    },
+function instanceFile(dir) {
+  return join(dir, 'ui.json')
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    /* pid 0 tests the process group, which is not what the record means. */
+    return error && error.code !== 'ESRCH'
+  }
+}
+
+function readInstance(dir) {
+  try {
+    return JSON.parse(readFileSync(instanceFile(dir), 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function claimInstance(dir, record) {
+  const existing = readInstance(dir)
+  /* The pid alone cannot decide this: two instances started from the same
+     process share it. The instance id is what makes "this record is mine"
+     answerable, and it is also what keeps the first instance's close from
+     releasing a record the second one wrote. The pid is still what says whether
+     the recorded instance is alive. */
+  if (
+    existing &&
+    existing.instance !== record.instance &&
+    Number.isInteger(existing.pid) &&
+    pidAlive(existing.pid)
+  ) {
+    const error = new Error(
+      `another dsh-db-mcp ui is already serving this runtime directory (pid ${existing.pid}` +
+        (existing.url ? `, ${existing.url}` : '') +
+        `). Stop it first, or remove ${instanceFile(dir)} if you are sure it is gone.`,
+    )
+    error.code = 'already_running'
+    throw error
+  }
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(instanceFile(dir), JSON.stringify(record, null, 2), { encoding: 'utf8', mode: 0o600 })
+}
+
+function releaseInstance(dir, record) {
+  const existing = readInstance(dir)
+  if (!existing || existing.instance !== record.instance) return
+  try {
+    unlinkSync(instanceFile(dir))
+  } catch {
+    /* Nothing to release; a stale file is harmless because the pid check runs. */
+  }
+}
+
+/** Best effort, and never fatal: the address is printed either way. */
+function openBrowser(url) {
+  const platform = process.platform
+  const [command, args] =
+    platform === 'win32'
+      ? ['cmd', ['/c', 'start', '""', url]]
+      : platform === 'darwin'
+        ? ['open', [url]]
+        : ['xdg-open', [url]]
+  try {
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: true })
+    child.on('error', () => {})
+    child.unref()
+    return true
+  } catch {
+    return false
   }
 }
 
@@ -115,62 +240,267 @@ export async function start(options = {}) {
   if (!dir) {
     const error = new Error(
       'ui/server.mjs needs an explicit runtime directory: pass --dir <path> or set DB_MCP_RUNTIME. ' +
-        'There is no default, so a prototype cannot open the registry you actually use by accident.',
+        'There is no default, so a page cannot open the registry you actually use by accident.',
     )
     error.code = 'no_runtime_dir'
     throw error
   }
-  const sink = toolsSink()
+
+  const portWanted = Number.isInteger(options.port) && options.port > 0 ? options.port : 0
+  const idleMs = Number.isFinite(options.idleMs) && options.idleMs > 0 ? options.idleMs : IDLE_MS
   const dbeaverRoots = Array.isArray(options.dbeaverRoots) && options.dbeaverRoots.length
     ? options.dbeaverRoots.map((entry) => resolve(String(entry)))
     : undefined
+
+  /* Every start gets one ticket, and one session token it can be exchanged for.
+     Both are random per process: a ticket from an earlier run is worthless. */
+  const ticket = options.ticket || randomBytes(32).toString('base64url')
+  const token = options.token || randomBytes(32).toString('base64url')
+  const tickets = [{ digest: digest(ticket), expiresAt: Date.now() + TICKET_TTL_MS }]
+  let exchanged = false
+
   const host = await createHost({
     dir,
     packageDir: packageRoot,
     config: {},
-    ctx: sink.ctx,
+    standalone: true,
+    publish: false,
     ...(dbeaverRoots ? { dbeaverRoots } : {}),
   })
 
+  const state = { lastSeen: Date.now(), sockets: new Set(), closed: false }
+
+  let origin = ''
+
+  function hostHeaderAllowed(request) {
+    /* Exactly the address we print. A name that resolves to 127.0.0.1 is not
+       the same thing: that is how DNS rebinding reaches a local service. */
+    return request.headers.host === origin.replace(/^http:\/\//, '')
+  }
+
+  function originAllowed(request) {
+    /* Present AND equal. DSH may treat a missing Origin as same-origin because
+       its caller is the app shell; here the only write path is a browser, and a
+       browser always sends Origin on a same-origin POST. Anything else — curl,
+       another local service, a form post from a website — is refused. */
+    const value = request.headers.origin
+    return typeof value === 'string' && value === origin
+  }
+
+  function tokenAllowed(request) {
+    const given = request.headers[SESSION_HEADER]
+    return typeof given === 'string' && sameSecret(given, token)
+  }
+
+  function takeTicket(value) {
+    if (typeof value !== 'string' || !value) return false
+    const now = Date.now()
+    const index = tickets.findIndex((entry) => entry.expiresAt > now && timingSafeEqual(entry.digest, digest(value)))
+    if (index < 0) return false
+    /* Single use: the entry is gone whether or not the rest succeeds. */
+    tickets.splice(index, 1)
+    return true
+  }
+
   const server = createServer((request, response) => {
+    state.lastSeen = Date.now()
     const pathname = new URL(request.url, 'http://127.0.0.1').pathname
-    if (pathname.startsWith(API_PREFIX)) {
-      host.handle(request, response).catch((error) => {
-        response.writeHead(500, { 'content-type': 'application/json; charset=utf-8' })
-        response.end(JSON.stringify({ ok: false, error: String((error && error.message) || error) }))
-      })
+
+    if (!hostHeaderAllowed(request)) {
+      sendText(response, 421, 'wrong Host header: this page only answers to 127.0.0.1 on its own port\n')
       return
     }
+
+    /* --- static: public on purpose, and carries nothing worth stealing --- */
     const target = staticTarget(pathname)
-    if (!target) {
-      response.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
-      response.end(`not found: ${request.url}`)
+    if (target) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') {
+        sendText(response, 405, 'method not allowed\n')
+        return
+      }
+      const extension = target.slice(target.lastIndexOf('.'))
+      readFile(target).then(
+        (body) => {
+          response.writeHead(200, {
+            ...commonHeaders(),
+            'content-type': TYPES[extension] || 'application/octet-stream',
+            'content-length': body.length,
+            /* A rebuilt client.js must show up on the next reload. */
+            'cache-control': 'no-store',
+          })
+          response.end(request.method === 'HEAD' ? undefined : body)
+        },
+        () => sendText(response, 404, `not found: ${pathname}\n`),
+      )
       return
     }
-    serveStatic(request, response, target)
+
+    /* --- the one place a ticket becomes a session ------------------------ */
+    if (pathname === SESSION_PATH) {
+      if (request.method !== 'POST') {
+        sendText(response, 405, 'method not allowed\n')
+        return
+      }
+      if (!originAllowed(request)) {
+        sendJson(response, 403, { ok: false, error: 'cross-origin request refused', code: 'bad_origin' })
+        return
+      }
+      readBody(request).then(
+        (raw) => {
+          let body = {}
+          try {
+            body = raw ? JSON.parse(raw) : {}
+          } catch {
+            sendJson(response, 400, { ok: false, error: 'invalid JSON body', code: 'bad_body' })
+            return
+          }
+          if (!takeTicket(body.ticket)) {
+            sendJson(response, 403, {
+              ok: false,
+              error: 'this start link is no longer valid; restart `dsh-db-mcp ui` and open the address it prints',
+              code: 'bad_ticket',
+            })
+            return
+          }
+          exchanged = true
+          sendJson(response, 200, { ok: true, token })
+        },
+        () => sendJson(response, 413, { ok: false, error: 'body too large', code: 'bad_body' }),
+      )
+      return
+    }
+
+    /* --- the panel's API: token on every method, Origin on every write --- */
+    if (pathname.startsWith(API_PREFIX)) {
+      if (!tokenAllowed(request)) {
+        sendJson(response, 401, {
+          ok: false,
+          error: 'missing or wrong session token',
+          code: 'bad_token',
+        })
+        return
+      }
+      if (request.method !== 'GET' && request.method !== 'HEAD' && !originAllowed(request)) {
+        sendJson(response, 403, { ok: false, error: 'cross-origin request refused', code: 'bad_origin' })
+        return
+      }
+      host
+        .handle(request, response)
+        .catch((error) => {
+          /* The message is the error's, and errors from the host never carry a
+             password or a token; the ones that do are refused before they get
+             here. */
+          sendJson(response, 500, { ok: false, error: String((error && error.message) || error) })
+        })
+      return
+    }
+
+    sendText(response, 404, `not found: ${pathname}\n`)
   })
 
-  await new Promise((resolve, reject) => {
+  /* A request that never completes must not hold the process open forever. */
+  server.on('connection', (socket) => {
+    state.sockets.add(socket)
+    socket.setTimeout(60_000)
+    socket.on('close', () => state.sockets.delete(socket))
+  })
+
+  await new Promise((resolveListen, reject) => {
     server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
+    server.listen(portWanted, '127.0.0.1', resolveListen)
   })
 
-  const address = server.address()
+  const port = server.address().port
+  origin = `http://127.0.0.1:${port}`
+  const url = `${origin}/`
+
+  const record = {
+    instance: randomBytes(12).toString('base64url'),
+    pid: process.pid,
+    port,
+    url,
+    runtime: dir,
+    startedAt: new Date().toISOString(),
+  }
+  try {
+    claimInstance(dir, record)
+  } catch (error) {
+    /* Somebody else owns the directory: give the port back before failing, so a
+       refused start leaves nothing behind. */
+    await new Promise((done) => server.close(done))
+    if (typeof host.dispose === 'function') await host.dispose()
+    throw error
+  }
+
+  const idle = setInterval(() => {
+    if (Date.now() - state.lastSeen < idleMs) return
+    void close()
+  }, Math.min(30_000, Math.max(1_000, Math.floor(idleMs / 4))))
+  if (typeof idle.unref === 'function') idle.unref()
+
+  let closing = null
+
+  async function close() {
+    if (closing) return closing
+    state.closed = true
+    clearInterval(idle)
+    tickets.length = 0
+    /* Released first, and synchronously: the record says "a page is serving
+       this directory", and that stops being true the moment this function is
+       entered. Freeing the Python child takes longer, and a caller that only
+       awaited the server's close event must still find the directory free. */
+    releaseInstance(dir, record)
+    closing = (async () => {
+      for (const socket of state.sockets) {
+        try {
+          socket.destroy()
+        } catch {
+          /* already gone */
+        }
+      }
+      await new Promise((done) => server.close(done))
+      /* Ends the Python child. A force-killed node leaves no orphan either: the
+         child reads EOF on the closed pipe and exits by itself. */
+      if (typeof host.dispose === 'function') await host.dispose()
+    })()
+    return closing
+  }
+
   return {
     server,
     host,
-    sink,
-    url: `http://127.0.0.1:${address.port}/`,
-    async close() {
-      await new Promise((resolve) => server.close(resolve))
-      if (typeof host.dispose === 'function') await host.dispose()
+    dir,
+    port,
+    url,
+    /* The one origin a request is allowed to come from, and the one Host it may
+       name. Exposed so a caller (and the tests) can talk to the page the way the
+       page talks to itself. */
+    origin,
+    token,
+    ticket,
+    idleMs,
+    get exchanged() {
+      return exchanged
     },
+    /** The address a human is meant to open: the ticket rides in the fragment. */
+    get startUrl() {
+      return `${url}#t=${encodeURIComponent(ticket)}`
+    },
+    /* The fragment has to survive into the browser: a URL opened WITHOUT the
+       ticket renders the shell with nothing to exchange, and the shell then says
+       so instead of pretending to work. */
+    openBrowser: () => openBrowser(`${url}#t=${encodeURIComponent(ticket)}`),
+    close,
   }
 }
 
-const invoked = process.argv[1] && normalize(process.argv[1]) === normalize(fileURLToPath(import.meta.url))
-if (invoked) {
-  /* --dir <path>, so nothing has to be exported to try it out. */
+/**
+ * The CLI entry point: `ui/server.mjs --dir <path>`.
+ *
+ * Kept here as well as in src/cli.js so the server can be tried without the
+ * package's command dispatcher, exactly as it was during the prototype.
+ */
+async function main() {
   const args = process.argv.slice(2)
   const flag = (name) => {
     const at = args.indexOf(name)
@@ -178,18 +508,47 @@ if (invoked) {
   }
   const runtime = flag('--dir') || process.env.DB_MCP_RUNTIME
   const dbeaver = flag('--dbeaver')
-  try {
-    const app = await start({ dir: runtime, ...(dbeaver ? { dbeaverRoots: [dbeaver] } : {}) })
-    console.log(`dsh-db-mcp prototype ui: ${app.url}`)
-    console.log(`runtime: ${resolve(String(runtime))}`)
-    if (dbeaver) console.log(`DBeaver: ${resolve(String(dbeaver))}`)
-    const stop = () => {
-      app.close().then(() => process.exit(0))
-    }
-    process.on('SIGINT', stop)
-    process.on('SIGTERM', stop)
-  } catch (error) {
-    console.error(`dsh-db-mcp prototype ui: ${(error && error.message) || error}`)
+  const port = Number(flag('--port'))
+
+  if (!process.stdin.isTTY) {
+    process.stderr.write(
+      'dsh-db-mcp ui needs an interactive terminal: it prints a one-time start link, ' +
+        'stays in the foreground, and closes on Ctrl+C or after 30 idle minutes.\n',
+    )
     process.exit(2)
   }
+
+  let app
+  try {
+    app = await start({
+      dir: runtime,
+      port: Number.isInteger(port) && port > 0 ? port : undefined,
+      ...(dbeaver ? { dbeaverRoots: [dbeaver] } : {}),
+    })
+  } catch (error) {
+    process.stderr.write(`dsh-db-mcp ui: ${(error && error.message) || error}\n`)
+    process.exit(2)
+  }
+
+  process.stdout.write(`dsh-db-mcp ui: ${app.startUrl}\n`)
+  process.stdout.write(`runtime: ${app.dir}\n`)
+  if (dbeaver) process.stdout.write(`DBeaver: ${resolve(String(dbeaver))}\n`)
+  if (!app.openBrowser()) {
+    process.stdout.write('open the address above in a browser\n')
+  }
+
+  const stop = () => {
+    app.close().then(() => process.exit(0))
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+  process.on('SIGHUP', stop)
+}
+
+const invoked = process.argv[1] && normalize(process.argv[1]) === normalize(fileURLToPath(import.meta.url))
+if (invoked) {
+  main().catch((error) => {
+    process.stderr.write(`dsh-db-mcp ui: ${(error && error.stack) || error}\n`)
+    process.exit(1)
+  })
 }

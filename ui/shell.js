@@ -21,6 +21,159 @@
   var NS = 'db-mcp'
   var ELEMENT_ID = 'root'
 
+  /** ------------------------------------------------------------- the session
+   * The address printed by `dsh-db-mcp ui` carries a one-time ticket in the URL
+   * fragment. A fragment never leaves the browser, so it is not in any server or
+   * proxy log — but it IS in the address bar, so it is exchanged for a session
+   * token (kept in memory, one per origin) and then wiped from the address bar.
+   *
+   * The token goes on every API request as a header, never as a cookie: cookies
+   * for 127.0.0.1 are not separated by port, so another localhost service would
+   * be sent them.
+   *
+   * localStorage is per origin (port included), so a reload of this same tab
+   * finds its own token again; a token from an earlier run is worthless and the
+   * first 401 clears it.
+   */
+  var API_PREFIX = '/plugins/db-mcp/api'
+  var SESSION_PATH = '/ui/session'
+  var SESSION_HEADER = 'x-db-mcp-token'
+  var STORAGE_KEY = 'db-mcp-ui-token'
+  var session = { token: null, ready: null }
+
+  function ticketFromHash() {
+    var hash = String(window.location.hash || '')
+    if (hash.charAt(0) === '#') hash = hash.slice(1)
+    var match = /(?:^|&)t=([^&]+)/.exec(hash)
+    return match ? decodeURIComponent(match[1]) : null
+  }
+
+  function clearHash() {
+    try {
+      window.history.replaceState(null, '', window.location.pathname + window.location.search)
+    } catch (error) {
+      window.location.hash = ''
+    }
+  }
+
+  function storedToken() {
+    try {
+      return window.localStorage.getItem(STORAGE_KEY)
+    } catch (error) {
+      return null
+    }
+  }
+
+  function rememberToken(value) {
+    try {
+      if (value) window.localStorage.setItem(STORAGE_KEY, value)
+      else window.localStorage.removeItem(STORAGE_KEY)
+    } catch (error) {
+      /* Private mode: the token still works for this page's lifetime. */
+    }
+  }
+
+  function exchange(ticket) {
+    return fetch(SESSION_PATH, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ ticket: ticket }),
+    }).then(function (response) {
+      return response.json().then(function (body) {
+        if (!response.ok || !body || !body.token) {
+          throw new Error((body && body.error) || 'the start link was refused')
+        }
+        return body.token
+      })
+    })
+  }
+
+  /** Resolves once there is a token, or rejects with a sentence for the page. */
+  function startSession() {
+    if (session.ready) return session.ready
+    session.ready = new Promise(function (resolve, reject) {
+      var ticket = ticketFromHash()
+      if (ticket) {
+        /* One-time: wipe it before the network round trip, so a failure does not
+           leave the ticket sitting in the address bar for a screenshot to keep. */
+        clearHash()
+        exchange(ticket).then(
+          function (token) {
+            session.token = token
+            rememberToken(token)
+            resolve(token)
+          },
+          reject,
+        )
+        return
+      }
+      var saved = storedToken()
+      if (saved) {
+        session.token = saved
+        resolve(saved)
+        return
+      }
+      reject(new Error('no start link: run `dsh-db-mcp ui` and open the address it prints'))
+    })
+    return session.ready
+  }
+
+  /* One wrapper for the whole page: the panel's apiGet/apiPost build their own
+     requests and must not each know about the token. Installed before client.js
+     is parsed, so no request can slip out unauthenticated. */
+  var nativeFetch = window.fetch.bind(window)
+  window.fetch = function (input, init) {
+    var request = init || {}
+    var url = typeof input === 'string' ? input : input && input.url
+    var path = ''
+
+    try {
+      path = new URL(url, window.location.origin).pathname
+    } catch (error) {
+      path = ''
+    }
+
+    var isSession = path === SESSION_PATH
+    if (!isSession && path.indexOf(API_PREFIX) === 0) {
+      var headers = new Headers(request.headers || {})
+      if (session.token) headers.set(SESSION_HEADER, session.token)
+      request = Object.assign({}, request, { headers: headers })
+    }
+
+    var sent = nativeFetch(input, request)
+
+    if (!isSession && path.indexOf(API_PREFIX) === 0) {
+      return sent.then(function (response) {
+        if (response.status === 401) {
+          /* The token is no longer the one this server knows. Say so once rather
+             than letting every card show "HTTP 401". */
+          session.token = null
+          rememberToken(null)
+          showSessionProblem(
+            'the session expired: this page was started by an earlier `dsh-db-mcp ui`. ' +
+              'Restart it and open the new address.',
+          )
+        }
+        return response
+      })
+    }
+    return sent
+  }
+
+  function showSessionProblem(message) {
+    var root = document.getElementById(ELEMENT_ID)
+    if (!root) return
+    if (root.querySelector('[data-dbmcp-session-error]')) return
+    var box = document.createElement('div')
+    box.setAttribute('data-dbmcp-session-error', '')
+    box.style.cssText =
+      'margin:24px;padding:16px 18px;border:1px solid #d54444;border-radius:8px;' +
+      'font:13px/1.6 ui-monospace,Consolas,monospace;color:#d54444;white-space:pre-wrap'
+    box.textContent = 'dsh-db-mcp: ' + message
+    root.appendChild(box)
+  }
+
   /** ------------------------------------------------------------------ locale
    * The panel calls locale.bind(NS) to get `t`, and subscribes for language
    * switches. Registration arrives from apply() through ctx.effect, so the
@@ -228,22 +381,35 @@
     ReactDOM.createRoot(root).render(React.createElement(main.component))
   }
 
+  /* The panel's first act is GET /health, so the token has to exist before it is
+     rendered: mounting first would paint a page full of 401s and then have to
+     undo them. The session is therefore resolved first, and a refusal is shown
+     instead of the panel — never silently retried. */
+  function boot() {
+    return startSession().then(
+      function () {
+        mount()
+      },
+      function (error) {
+        reportStartupError(error)
+        throw error
+      },
+    )
+  }
+
   applyDocumentTheme()
 
-  if (document.readyState === 'loading')
-    document.addEventListener('DOMContentLoaded', function () {
-      try {
-        mount()
-      } catch (error) {
-        reportStartupError(error)
-      }
-    })
-  else
+  function begin() {
     try {
-      mount()
+      boot().catch(function () {})
     } catch (error) {
       reportStartupError(error)
     }
+  }
+
+  if (document.readyState === 'loading')
+    document.addEventListener('DOMContentLoaded', begin)
+  else begin()
 
   /** A blank page is the worst failure mode: say what broke, on the page. */
   function reportStartupError(error) {
