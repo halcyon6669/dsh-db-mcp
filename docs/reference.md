@@ -263,6 +263,30 @@ Windows refuses the requested one, and the panel shows the port actually in use)
 A conversation missing from that map, or listed with an empty `ids`, may use every
 data source.
 
+Two files belong to the command line and are ignored by the plugin:
+
+`install.json` records where `dsh-db-mcp` found the package when `client-config` ran:
+
+```json
+{
+  "packageRoot": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\dsh-db-mcp",
+  "version": "1.0.0",
+  "platform": "win32",
+  "architecture": "x64",
+  "node": "v22.19.0",
+  "updatedAt": "…"
+}
+```
+
+`packageRoot` is what the launcher reads, and it is a directory by design: no version
+number and no `npx` hash, so an in-place upgrade keeps it valid. The rest is provenance
+for the person reading the file.
+
+`dsh-db-mcp-launcher.mjs` is the script a client entry starts. It is generated from
+`launcherScript()` in `src/host.js`, resolves the package on every start (see
+[cli.md](cli.md#where-the-launcher-looks)) and hands over to `src/cli.js mcp`. It can be
+regenerated at any time by running `client-config` again, and it holds no secret.
+
 `relations/<sourceId>.json` holds the relation graph of one datasource — the only
 place that answers "what joins what". An inline source gets `inline-<hash>.json`.
 The Python child owns these files; the panel never writes them, it asks a tool.

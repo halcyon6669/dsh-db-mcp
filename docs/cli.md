@@ -1,0 +1,249 @@
+English | [中文](cli.zh.md)
+
+# Command line, without DSH
+
+The panel is one front end to this package; `dsh-db-mcp` is the other. It talks to
+the same `$DSH_HOME/db-mcp` directory, reads and writes the same
+`datasources.json`, `secrets.json` and `settings.json`, and encrypts passwords the
+same way — so a machine can use either, or both, and nothing needs converting.
+
+This page is for a machine that has **no DSH at all**: Cursor, Claude Code, Codex
+CLI and friends. For what an outside client may and may not do, see
+[safety.md](safety.md#which-rules-follow-you-out-of-dsh).
+
+## Install
+
+```sh
+npm install -g dsh-db-mcp
+dsh-db-mcp setup
+```
+
+`setup` finds a Python 3.10+ interpreter, creates `$DSH_HOME/db-mcp/.venv` if it is
+missing and installs `server/requirements.txt` into it. It prints the interpreter it
+picked and the version of each driver; run it again after an upgrade to repair the
+venv. If it fails it says whether the venv or the `pip` step was the problem.
+
+A project-local install works too, as long as the launcher can find the package
+(see [Where the launcher looks](#where-the-launcher-looks)).
+
+## The commands
+
+| Command | What it does |
+| --- | --- |
+| `setup` | detect Python, create the venv, install the dependencies |
+| `add` | add a data source; prompts for what you leave out |
+| `list` | list the sources, with their write and DDL state |
+| `edit <id>` | change a source; prompts for each field, Enter keeps the current value |
+| `remove <id>` | delete a source and its stored password |
+| `import dbeaver` | list the DBeaver connections and import the ones you pick |
+| `test <id>` | open the connection and report what answered |
+| `allow-write on\|off` | the global write switch |
+| `read-only <id> on\|off` | the per-source write lock |
+| `allow-ddl <id> on\|off` | schema changes on one source |
+| `audit` | the most recent calls, newest first |
+| `mcp` | run the MCP server on stdio |
+| `client-config <client>` | write one client's configuration |
+| `help` | the same list, on the terminal |
+
+On Windows the executable is `dsh-db-mcp` under the npm prefix; in a shell that
+cannot see the global bin directory, `npx dsh-db-mcp --help` also works for a
+one-off look, but see the warning about npx below.
+
+Everything is stored under `--runtime <dir>` when you pass it, otherwise
+`$DSH_HOME/db-mcp`, otherwise `~/.dsh/db-mcp`. That is the same directory the plugin
+uses, so the file names and permissions in
+[runtime.md](runtime.md#runtime-layout) apply unchanged.
+
+## Adding a source
+
+`add` asks only for what the flags do not already say, so both of these work:
+
+```sh
+# answer the questions
+dsh-db-mcp add
+
+# one line, no prompts
+dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 \
+  --database demo --user demo --name "Demo" --id demo
+```
+
+The kinds are `sqlite`, `postgres`, `gauss`, `mysql` and `oracle`. `oracle` wants
+`--service-name` or `--sid`. SQLite wants `--file`.
+
+**A password is never a command-line argument.** It comes from a hidden prompt, or
+from standard input:
+
+```sh
+printf '%s\n' "$DB_PASSWORD" | dsh-db-mcp add --kind postgres ... --password-stdin
+```
+
+Both paths keep it out of `ps`, out of shell history and out of the terminal echo. It
+is sealed into `secrets.json` with the same AES-256-GCM envelope and `0600`
+permissions the panel uses; `list` reports `stored` rather than ever printing it, and
+nothing on this page needs the plaintext back. The same rule covers a connection
+string: if you paste one that contains a password, the password is pulled out of it
+and stored in the envelope, and the registry keeps only host, port, database and
+user.
+
+A connection already registered — same kind, hosts, port, database and user — is
+refused with the id that already holds it, so importing twice does not produce a
+duplicate.
+
+## Testing
+
+`test <id>` runs the real login through the same Python drivers the tools use, not
+just a TCP poke:
+
+```
+$ dsh-db-mcp test demo
+ok  demo  postgres 127.0.0.1:5432/demo  41ms
+connected as demo, 6 table(s) visible
+```
+
+A failure prints what refused it and exits non-zero, which makes it usable in a
+pipeline (`dsh-db-mcp test demo && ...`).
+
+## Permissions
+
+Three gates, the same three the panel shows:
+
+- **the global switch** (`settings.json` → `allowWrite`, off by default),
+- **the per-source lock** (`readOnly`, on by default),
+- **schema changes** (`allowDdl`, off by default).
+
+Turning any of them *on* — `allow-write on`, `read-only <id> off`, `allow-ddl <id>
+on` — needs an interactive terminal and the confirmation word typed back. There is
+deliberately no `--yes`: an unattended process that could flip the switch would make
+the switch pointless. In a non-terminal the command refuses with exit code `2` and
+changes nothing, and the safe direction (`allow-write off`, `read-only <id> on`,
+`allow-ddl <id> off`) never asks.
+
+`dsh-db-mcp allow-write` with no word reports the state, and so do `read-only <id>`
+and `allow-ddl <id>`.
+
+The switch is re-read from `settings.json` on every call by whichever Python process
+runs the statement, so turning it off is enforced on the **next** call — including in
+a client that was started long before, with no restart:
+
+```sh
+dsh-db-mcp allow-write off   # an INSERT after this is refused
+```
+
+Read [safety.md](safety.md#which-rules-follow-you-out-of-dsh) for what this does and
+does not protect against. In one line: the typed confirmation raises the bar for the
+common accident; it is not a boundary against a program running as the same user,
+which can edit `settings.json` itself.
+
+## Connecting a client
+
+```sh
+dsh-db-mcp client-config              # list the clients this platform has a file for
+dsh-db-mcp client-config cursor       # write it
+dsh-db-mcp client-config codex --print   # show it, write nothing
+```
+
+| Client | File |
+| --- | --- |
+| `vscode` | `%USERPROFILE%\.copilot\mcp-config.json` (or `$COPILOT_HOME`) |
+| `cursor` | `~/.cursor/mcp.json` |
+| `jetbrains-air` | `~/.jetbrains/mcp/mcp.json` |
+| `claude-code` | `~/.claude.json` |
+| `claude-desktop` | `%APPDATA%\Claude\claude_desktop_config.json` |
+| `codex` | `~/.codex/config.toml` |
+
+The writers are the same ones the panel's **Connect** tab uses, so an existing file
+keeps its other entries, its comments and its formatting; only the `dsh-db-mcp` entry
+is replaced. Writing twice does not duplicate anything.
+
+`--http` writes the shared endpoint (`http://127.0.0.1:8765/dsh-db-mcp`) instead of a
+stdio entry. That endpoint only exists while DSH runs it, so on a machine without DSH
+the stdio form is the useful one.
+
+### What the written entry starts
+
+```json
+{
+  "command": "node",
+  "args": ["<runtime>/dsh-db-mcp-launcher.mjs", "mcp"],
+  "env": { "DB_MCP_RUNTIME": "<runtime>" }
+}
+```
+
+Not a Python path, and not `src/cli.js` under a versioned directory: both would be
+frozen at the version that wrote them. The launcher is a small script in the runtime
+directory that resolves the installed package **at every start** and then hands over to
+`dsh-db-mcp mcp`. It needs `node` on the client's `PATH` — the same Node that ran
+`npm install -g`.
+
+### Where the launcher looks
+
+In order, and it stops at the first that holds a real package:
+
+1. `DB_MCP_PACKAGE_DIR`, if you set it;
+2. `install.json` in the runtime directory — written by `client-config`, and it holds
+   a directory, never a version;
+3. `npm root -g` + `dsh-db-mcp`, which covers `npm install -g` even if the pointer is
+   gone.
+
+If none of them resolves, it exits non-zero with *cannot find the dsh-db-mcp package;
+run `npm install -g dsh-db-mcp` and then `dsh-db-mcp client-config` again* on stderr,
+and writes nothing to stdout. **An npx cache path is refused** on purpose:
+`~/.npm/_npx/<hash>` is keyed by a hash and gets collected, so a config pointing into
+it breaks after an upgrade or a clean. `client-config` refuses to write such a path, and
+the launcher refuses to use one.
+
+That is what makes an upgrade invisible: `npm install -g dsh-db-mcp@latest` replaces
+the package in place, the next client start resolves the new copy, and nothing has to
+be re-configured. Uninstalling leaves the entry pointing at nothing, which fails
+loudly with the message above instead of silently running an old copy; the entry is not
+edited for you, because rewriting a config you did not ask it to touch is worse.
+
+## The audit log
+
+Every MCP tool call writes one line to `$DSH_HOME/db-mcp/logs/audit.jsonl`, whichever
+transport ran it. `dsh-db-mcp audit` shows the tail:
+
+```
+$ dsh-db-mcp audit --limit 5
+file: C:\Users\you\.dsh\db-mcp\logs\audit.jsonl (128 total, showing 5)
+2026-11-29T04:51:45.513Z  ok    list_datasources        -      cursor 1.2.0
+2026-11-29T04:51:40.002Z  ok    execute_sql             demo   cursor 1.2.0
+    select id, name from customers limit 5
+```
+
+String literals in a statement are replaced by `?`, and result rows and bound values
+are never written — the file answers *who ran what*, not *what it returned*.
+
+The `mcp` subcommand sets `DB_MCP_AUDIT=1` in the child itself, so the log works even
+if the client's configuration was written by an older version or typed by hand. A
+hand-written `python server/main.py` entry without that variable records nothing;
+re-run `client-config` to replace it.
+
+## Running the server directly
+
+`dsh-db-mcp mcp` is what the client entry calls, and it is worth knowing what it does:
+it resolves the venv, execs `server/main.py --stdio` with stdout untouched, and keeps
+stderr for diagnostics. **stdout carries protocol frames and nothing else** — no
+banner, no version line. If the venv is missing it says so on stderr and exits
+non-zero, rather than emitting anything that would break the handshake.
+
+You can also run `python server/main.py` yourself; it takes `--stdio` (default),
+`--http`, `--sse`, `--host`, `--port` and `--path`, as described in
+[clients.md](clients.md).
+
+## Windows, macOS and Linux
+
+The same install and the same commands work on all three. What differs:
+
+- the venv interpreter is `.venv/Scripts/python.exe` on Windows and `.venv/bin/python`
+  elsewhere — `setup`, `test` and `mcp` find the right one themselves;
+- the client file paths are the ones in the table above;
+- on Windows, `node` must be on the `PATH` of the process that starts the client, since
+  the entry runs the launcher with `node` rather than an absolute path.
+
+## Not in the command line
+
+Deliberately left to the panel: the relation graph and scenes, the trace tools, the
+per-conversation limit (which keys off a DSH conversation id, so it means nothing
+outside DSH), the tool switches (they trim what the DSH agent sees), and the HTTP
+endpoint — the CLI never opens a listening port.

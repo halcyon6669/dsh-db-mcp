@@ -40,6 +40,41 @@ report of each version in more detail.
   choice in `settings.json` instead.
 
 ### Added
+- **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
+  installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
+  the panel does — same files, same encryption, same 0600 permissions, nothing to
+  migrate — so Cursor, Claude Code and Codex CLI can be wired up on a machine where
+  the plugin will never run. `setup` finds Python 3.10+, builds the venv and installs
+  the drivers; `add`/`list`/`edit`/`remove` manage sources (a duplicate connection is
+  refused with the id that already holds it); `import dbeaver` reuses the importer and
+  its dedup; `test <id>` logs in for real; `allow-write`, `read-only` and `allow-ddl`
+  move the three gates; `audit` reads the tail of `logs/audit.jsonl`; `mcp` runs the
+  server on stdio with stdout carrying protocol frames only; `client-config <client>`
+  writes the same entry the **Connect** tab writes. Passwords come from a hidden
+  prompt or standard input and never from an argument — that covers a connection
+  string pasted with a password in it, which is unwrapped and sealed like any other.
+  Every command reads `--runtime`, then `$DSH_HOME/db-mcp`, then `~/.dsh/db-mcp`.
+  (`src/cli.js`, `bin/dsh-db-mcp.js`, `host.cli` in `src/host.js`, `docs/cli.md`.)
+- **The CLI's client entry survives an upgrade, an uninstall and a Node switch.**
+  `client-config` writes a `node` launcher in the runtime directory rather than a
+  path into the installed package or a Python binary, because those freeze at the
+  version that wrote them. On every start the launcher resolves the package through
+  `DB_MCP_PACKAGE_DIR`, then an `install.json` pointer holding a directory (never a
+  version), then `npm root -g`; an `npx` cache path is refused at both ends, since
+  `~/.npm/_npx/<hash>` is keyed by a hash and gets collected. When nothing resolves
+  it says so on stderr and writes nothing to stdout. Uninstalling therefore fails
+  loudly instead of running a stale copy, and the entry is not silently rewritten.
+  The panel keeps writing its original python entry — the launcher is opt-in.
+  (`launcherScript()` in `src/host.js`.)
+- **Turning a write permission on needs a terminal and a typed word.** `allow-write
+  on`, `read-only <id> off` and `allow-ddl <id> on` prompt for a confirmation (the
+  word `allow-write`, or the source id) and refuse in a non-terminal with exit code
+  `2`; there is deliberately no `--yes`, because a flag that skips the prompt would
+  make the prompt meaningless. The safe direction never asks, and a bare `allow-write`
+  reports the state. This raises the bar for the ordinary accident; it is not a
+  boundary against another program running as the same user, which can edit
+  `settings.json` itself — the page says so plainly. (`confirmDangerous` in
+  `src/cli.js`, `docs/cli.md`.)
 - **The Relations page can be searched, and shows two edges to a row.** A text box
   next to the status filters narrows the graph by table, column, `where` condition,
   edge id, note or one of the `file:line` places a scan recorded. It composes with

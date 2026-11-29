@@ -76,10 +76,32 @@ you with one click:
 | Codex CLI | `[mcp_servers.dsh-db-mcp]` in `~/.codex/config.toml` |
 
 Point JetBrains AI or anything else that speaks MCP at the same URL and it works
-too. Data sources, the read-only flag and the DDL switch are shared; the audit
-log, the tool list and the conversation-level limit stay inside DSH. [The safety
+too. Data sources, the read-only flag, the DDL switch and the audit log are shared;
+the tool list and the conversation-level limit stay inside DSH. [The safety
 page](docs/safety.md#which-rules-follow-you-out-of-dsh) has the line-by-line
 table; [clients.md](docs/clients.md) walks through the endpoint.
+
+## Without DSH
+
+A machine that has no DSH at all — only Cursor, Claude Code, Codex CLI — can use the
+same sources through the bundled command line:
+
+```sh
+npm install -g dsh-db-mcp
+dsh-db-mcp setup                       # finds Python, builds the venv, installs the drivers
+dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
+dsh-db-mcp test demo
+dsh-db-mcp client-config cursor        # writes ~/.cursor/mcp.json, keeps its other entries
+```
+
+`setup`, `add`/`list`/`edit`/`remove`, `import dbeaver`, `test`, `allow-write`,
+`read-only`, `allow-ddl`, `audit`, `mcp` and `client-config` all drive the same
+`~/.dsh/db-mcp` files the panel does, so a machine can use either or both and nothing
+needs converting. Passwords never go on a command line — they come from a hidden
+prompt or standard input. Turning writes on needs an interactive terminal and a typed
+confirmation word, and there is no flag to skip it. [cli.md](docs/cli.md) is the full
+page, including where the launcher looks for the package after an upgrade or an
+uninstall.
 
 ## Requirements
 
@@ -252,6 +274,7 @@ that finds nothing is visible before the scene is saved.
 | [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, structure browser |
 | [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
+| [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line: setup, add/list/edit/remove, import, test, permissions, audit, `mcp`, `client-config` — the no-DSH path |
 | [docs/runtime.md](docs/runtime.md) | Runtime directory, Python dependencies, Docker test databases, troubleshooting |
 | [docs/reference.md](docs/reference.md) | HTTP routes, tool contracts, registry and settings files, plugin config |
 | [docs/development.md](docs/development.md) | Repository layout, hot reload, test suites, release flow |

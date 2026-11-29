@@ -66,6 +66,14 @@ One consequence worth knowing: turning a tool off on the *Tools* tab trims what 
 model can see. It does not take the capability away: an outside client can still call
 that tool, and so can the panel's own `/mcp/call` route.
 
+The command line (`dsh-db-mcp`) is another way into the same three gates, and it adds one
+thing of its own: turning a permission **on** — `allow-write on`, `read-only <id> off`,
+`allow-ddl <id> on` — needs an interactive terminal and the confirmation word typed back,
+with no flag to skip it, and refuses in a non-terminal. Read that for what it is: it stops
+the ordinary accident and the copy-pasted command, not a program running as the same user,
+which can write `settings.json` itself. The state, the file and the enforcement are
+identical either way — the gate is the file, not the prompt.
+
 Nothing above needs a restart to take effect. The panel writes `settings.json`, and each
 Python process reads its switches out of that file per call, so a client that was already
 running — including one DSH never started and therefore cannot replace — sees the new

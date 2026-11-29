@@ -63,6 +63,13 @@ process has to be restarted.
 The Copilot entry carries `type` and `tools: ["*"]` because that file takes the
 portable shape; the other JSON clients get the bare `command`/`url` entry.
 
+The command line writes the same files through the same code, with one difference on
+purpose: `dsh-db-mcp client-config` points the entry at a `node` launcher in the runtime
+directory instead of at this package's Python path, so the entry stays valid across an
+upgrade, an uninstall and a Node switch — there is no DSH there to re-write it.
+[cli.md](cli.md#what-the-written-entry-starts) explains what it resolves and why an npx
+cache path is refused.
+
 The panel only lists a client when this platform has a configuration file for it,
 so on Linux Claude Desktop is absent.
 

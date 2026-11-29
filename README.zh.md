@@ -50,7 +50,21 @@
 | Claude Desktop | `claude_desktop_config.json` 里的 stdio 条目 |
 | Codex CLI | `~/.codex/config.toml` 里的 `[mcp_servers.dsh-db-mcp]` |
 
-JetBrains Air 或任何支持 MCP 的客户端，把这个地址填进去同样能用。数据源、只读标记与 DDL 开关是共享的；审计日志、工具清单与会话级限制只存在于 DSH 内。[安全](docs/safety.zh.md#哪些规则在-dsh-之外仍然生效) 一页有逐项对照表，[接入其它客户端](docs/clients.zh.md) 讲端点怎么配。
+JetBrains Air 或任何支持 MCP 的客户端，把这个地址填进去同样能用。数据源、只读标记、DDL 开关与审计日志是共享的；工具清单与会话级限制只存在于 DSH 内。[安全](docs/safety.zh.md#哪些规则在-dsh-之外仍然生效) 一页有逐项对照表，[接入其它客户端](docs/clients.zh.md) 讲端点怎么配。
+
+## 不用 DSH
+
+完全没装 DSH 的机器——只有 Cursor、Claude Code、Codex CLI——也能通过随包附带的命令行用同一批数据源：
+
+```sh
+npm install -g dsh-db-mcp
+dsh-db-mcp setup                       # 找 Python、建 venv、装驱动
+dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
+dsh-db-mcp test demo
+dsh-db-mcp client-config cursor        # 写 ~/.cursor/mcp.json，保留它原有的其他条目
+```
+
+`setup`、`add`/`list`/`edit`/`remove`、`import dbeaver`、`test`、`allow-write`、`read-only`、`allow-ddl`、`audit`、`mcp`、`client-config` 动的是面板用的同一份 `~/.dsh/db-mcp` 文件，所以一台机器上想用面板、命令行或两者都用都行，不需要迁移任何东西。密码从不作为命令行参数——只来自隐藏输入或标准输入。开启写入需要交互终端并手输确认词，没有跳过它的参数。[docs/cli.zh.md](docs/cli.zh.md) 是完整的一页，包括升级或卸载之后启动器去哪里找这个包。
 
 ## 运行要求
 
@@ -142,6 +156,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | [docs/guide.zh.md](docs/guide.zh.md) | 面板操作：安装、连接串、导入、分组、结构浏览（中文） |
 | [docs/safety.zh.md](docs/safety.zh.md) | 三道闸门、DDL 开关，以及外部客户端仍受哪些约束（中文） |
 | [docs/clients.zh.md](docs/clients.zh.md) | HTTP 端点、接入其它客户端、工具清单（中文） |
+| [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行：setup、增删改查、导入、测试、权限、审计、`mcp`、`client-config` —— 不用 DSH 的那条路（中文） |
 | [docs/runtime.zh.md](docs/runtime.zh.md) | 运行时目录、Python 依赖、Docker 测试库、排错（中文） |
 | [docs/reference.md](docs/reference.md) | HTTP 接口、工具契约、注册表与设置文件、插件配置（英文） |
 | [docs/development.md](docs/development.md) | 目录结构、热重载、测试套件、发布流程（英文） |

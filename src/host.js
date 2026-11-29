@@ -125,7 +125,7 @@ export function launcherScript() {
     `    const root = join(npmRoot, "dsh-db-mcp");\n` +
     `    if (existsSync(join(root, "src", "cli.js"))) return root;\n` +
     `  } catch {}\n` +
-    `  fail("找不到 dsh-db-mcp 安装，请先 npm install -g dsh-db-mcp 或重新运行 client-config");\n` +
+    `  fail("cannot find the dsh-db-mcp package; run \\"npm install -g dsh-db-mcp\\" and then \\"dsh-db-mcp client-config\\" again");\n` +
     `}\n` +
     `\n` +
     `const runtime = process.env.DB_MCP_RUNTIME || dirname(fileURLToPath(import.meta.url));\n` +
@@ -2508,6 +2508,31 @@ export function createHost(options = {}) {
     // entry under their own section.
     if (transport === "stdio") {
       const stdio = await stdioEntry({ launcher: payload.launcher === true });
+      if (payload.dryRun) {
+        const entry =
+          target.shape === "toml"
+            ? stdio
+            : portable
+              ? {
+                  type: "stdio",
+                  command: stdio.command,
+                  args: stdio.args,
+                  env: stdio.env,
+                  tools: ["*"],
+                }
+              : { command: stdio.command, args: stdio.args, env: stdio.env };
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            client: target.id,
+            label: target.label,
+            file: target.file,
+            transport,
+            entry,
+          },
+        };
+      }
       if (target.shape === "toml") {
         const block = [
           `[mcp_servers.${CLIENT_ENTRY}]`,
@@ -4259,6 +4284,7 @@ export function createHost(options = {}) {
       dir,
       launcherFile: launcherFile(),
       installFile: join(dir, INSTALL_POINTER_FILE),
+      auditFile,
       listDatasources,
       health,
       readSettings,
@@ -4268,11 +4294,18 @@ export function createHost(options = {}) {
       removeDatasource: deleteDatasource,
       testDatasource,
       importDatasources,
+      scanDbeaver: async () =>
+        scanDBeaver({
+          withSecrets: true,
+          existing: (await readRegistry()).datasources,
+          ...(dbeaverRootsOf ? { roots: dbeaverRootsOf } : {}),
+        }),
       setupPython,
       pythonEnv,
       callTool,
       configureClient,
       stdioEntry,
+      clientTargets: targetsOf(),
     },
     __test: {
       parseJdbcUrl,

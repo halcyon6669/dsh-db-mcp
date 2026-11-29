@@ -74,6 +74,8 @@ node dev/build-client.mjs        # rebuild client.js from client.parts/
 node dev/build-client.mjs --check # fail if the committed client.js is stale
 npm run test:mcp      # real Python server, real SQLite; Oracle when its container is up
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
+npm run test:audit-entries # one audit line per entry point, three real Python processes
+npm run test:cli      # the dsh-db-mcp command line, offline
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
 npm run test:changelog # the changelog's structure and its per-version sections
 ```
@@ -92,6 +94,8 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/i18n.test.mjs` | en/zh key parity, no dead keys, no stray copy outside the dictionaries |
 | `dev/p5.test.mjs` | settings, audit rotation, Python environment discovery |
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
+| `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
+| `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes (including `node --check`), TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
 
@@ -100,6 +104,13 @@ Oracle port and reports a skip when the container is down, and it skips its quer
 when no SQLite source is registered on this machine, so a green `npm test` never depends
 on what happens to be configured here. The DBeaver check in `selftest.mjs` works the same
 way: the suite writes its own DBeaver home instead of reading the editor's.
+
+The two suites added for the command line follow the same rule from the other side:
+`cli.test.mjs` builds its own runtime directory in `tmpdir()` and points a fake
+`USERPROFILE`/`HOME`/`APPDATA` at a scratch folder before writing any client config, so it
+never reads or edits a real editor file; `audit-entries.test.mjs` starts real Python
+processes and therefore needs a venv — it is in `npm test` but not in `test:ci`, which
+stays portable.
 
 Both of those traps now have a regression test, because a fix nobody tests is a fix that
 comes undone. `dev/infra.test.mjs` runs `selftest.mjs` with `--dir=<path>` into a scratch
