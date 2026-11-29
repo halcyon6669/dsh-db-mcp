@@ -42,6 +42,7 @@ A project-local install works too, as long as the launcher can find the package
 | `allow-ddl <id> on\|off` | schema changes on one source |
 | `audit` | the most recent calls, newest first |
 | `mcp` | run the MCP server on stdio |
+| `ui` | open the management page in a browser |
 | `client-config <client>` | write one client's configuration |
 | `help` | the same list, on the terminal |
 
@@ -249,6 +250,73 @@ be re-configured. Uninstalling leaves the entry pointing at nothing, which fails
 loudly with the message above instead of silently running an old copy; the entry is not
 edited for you, because rewriting a config you did not ask it to touch is worse.
 
+## The management page
+
+```sh
+dsh-db-mcp ui
+dsh-db-mcp ui --port 7788     # a fixed port instead of a random one
+```
+
+`ui` serves the same panel the DSH plugin draws, from this package, on a loopback
+port — for the case this whole document is about: a machine with an MCP client and no
+DSH. It installs nothing on first run; if the Python environment is missing, the
+**Runtime** tab has the same `setup` button the plugin has.
+
+It needs a terminal, and it says three things there:
+
+```
+dsh-db-mcp ui: http://127.0.0.1:7788/#t=eyJ…
+runtime: C:\Users\you\.dsh\db-mcp
+```
+
+Open that link. **It is good for one page load.** The token after `#` never reaches
+the server in a URL — a fragment is not sent — so the page trades it for a session
+token over `POST /ui/session`, wipes it from the address bar, and keeps the session
+token in `localStorage` and in an `x-db-mcp-token` header on every request. Reloading
+the same tab works; opening the link in a second tab, or pasting it tomorrow, does
+not: restart `ui` and open the new link.
+
+Everything the server answers is checked against that token, GETs included, and the
+`Host` header must be exactly `127.0.0.1:<port>`. Requests that change anything also
+need an `Origin` header of the same origin — a form post from another site carries one,
+so the check is a real one and not a formality.
+
+### What the page cannot do here
+
+The page is the plugin's, but a few of its controls exist only because DSH has agents.
+Without DSH they are gone from the page *and* refused by the server, so hiding a button
+is not the only thing standing in the way:
+
+| Not available | Why |
+| --- | --- |
+| the tool switches (**Tools** tab) | they trim what the DSH agent sees; nothing else reads them. Row limits, the long-text policy and the cost budget stay |
+| the session **scope** card | it keys off a DSH conversation id |
+| starting the shared HTTP endpoint | the plugin starts that for its own agent; standalone there is no long-lived process to host it |
+| writing an **http** client entry | same reason — only the launcher-based stdio entry is written |
+
+Asking for any of them directly gets `404` with `code: "dsh_only"` (or `400` for the
+http client entry), which is what a page that still had the button would have got.
+
+### Typed words
+
+Three actions widen what the server may do, and in this page each of them asks for a
+word to be typed first: turning **global writes** on (`allow-write`), clearing one
+source's **read-only** flag (its id), and allowing **DDL** on it (its id). The same
+words are what `allow-write on`, `read-only <id> off` and `allow-ddl <id> on` ask for,
+so the two front ends agree on what is being asked.
+
+This raises the bar against a stray click. It is **not** a security boundary: the page
+and the server run as the same user, and anything that user can run can post the same
+request. It is there so a database cannot be opened for writes with one careless click.
+
+### Leaving
+
+Ctrl+C, closing the window and 30 minutes of no requests all end the page. The Python
+child goes with it — the process is stopped before `ui` returns, and a `SIGKILL` on the
+node process leaves nothing behind either, because the server exits when its stdin
+closes. One record per runtime directory (`ui.json`) refuses a second `ui`; a record
+left by a dead process does not block the next start.
+
 ## The audit log
 
 Every MCP tool call writes one line to `$DSH_HOME/db-mcp/logs/audit.jsonl`, whichever
@@ -294,7 +362,8 @@ The same install and the same commands work on all three. What differs:
 
 ## Not in the command line
 
-Deliberately left to the panel: the relation graph and scenes, the trace tools, the
-per-conversation limit (which keys off a DSH conversation id, so it means nothing
-outside DSH), the tool switches (they trim what the DSH agent sees), and the HTTP
-endpoint — the CLI never opens a listening port.
+Deliberately left to the panel `ui` opens: the relation graph and scenes, the trace
+tools, the per-conversation limit (which keys off a DSH conversation id, so it means
+nothing outside DSH), the tool switches (they trim what the DSH agent sees), and the
+HTTP endpoint — neither the CLI nor the standalone page opens a listening port other
+than the page's own, and that one only on loopback.

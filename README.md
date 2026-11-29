@@ -92,16 +92,19 @@ dsh-db-mcp setup                       # finds Python, builds the venv, installs
 dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
 dsh-db-mcp test demo
 dsh-db-mcp client-config cursor        # writes ~/.cursor/mcp.json, keeps its other entries
+dsh-db-mcp ui                          # the panel, in a browser, on a loopback port
 ```
 
 `setup`, `add`/`list`/`edit`/`remove`, `import dbeaver`, `test`, `allow-write`,
-`read-only`, `allow-ddl`, `audit`, `mcp` and `client-config` all drive the same
+`read-only`, `allow-ddl`, `audit`, `mcp`, `ui` and `client-config` all drive the same
 `~/.dsh/db-mcp` files the panel does, so a machine can use either or both and nothing
 needs converting. Passwords never go on a command line — they come from a hidden
 prompt or standard input. Turning writes on needs an interactive terminal and a typed
-confirmation word, and there is no flag to skip it. [cli.md](docs/cli.md) is the full
-page, including where the launcher looks for the package after an upgrade or an
-uninstall.
+confirmation word, and there is no flag to skip it. `ui` is that same panel served from
+the package with no DSH behind it: it prints a one-time link, and the parts of the page
+that only make sense with a DSH agent are absent from it and refused by the server.
+[cli.md](docs/cli.md) is the full page, including where the launcher looks for the
+package after an upgrade or an uninstall.
 
 ## Requirements
 
@@ -274,7 +277,7 @@ that finds nothing is visible before the scene is saved.
 | [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, structure browser |
 | [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
-| [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line: setup, add/list/edit/remove, import, test, permissions, audit, `mcp`, `client-config` — the no-DSH path |
+| [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line: setup, add/list/edit/remove, import, test, permissions, audit, `mcp`, `ui`, `client-config` — the no-DSH path |
 | [docs/runtime.md](docs/runtime.md) | Runtime directory, Python dependencies, Docker test databases, troubleshooting |
 | [docs/reference.md](docs/reference.md) | HTTP routes, tool contracts, registry and settings files, plugin config |
 | [docs/development.md](docs/development.md) | Repository layout, hot reload, test suites, release flow |

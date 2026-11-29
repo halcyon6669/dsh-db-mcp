@@ -175,6 +175,66 @@ report of each version in more detail.
   boundary against another program running as the same user, which can edit
   `settings.json` itself — the page says so plainly. (`confirmDangerous` in
   `src/cli.js`, `docs/cli.md`.)
+- **`dsh-db-mcp ui` opens the panel itself, with no DSH installed.** The command line
+  could configure a source and wire a client, but the page that makes a source usable —
+  the importer, the schema view, the audit tail, the connect diagnostics — only existed
+  inside the DSH plugin. `ui` serves that same page from the package, on a loopback port
+  chosen at random unless `--port` names one, for exactly the machine this whole
+  no-DSH effort is about. It opens the browser, prints the address it opened, and stays
+  in the foreground until Ctrl+C, the window closes, or thirty minutes pass without a
+  request; the Python child goes with it on all three, and a `SIGKILL` on `node` leaves
+  nothing behind because the server exits when its stdin closes. One record per runtime
+  directory (`ui.json`) refuses a second `ui`, while a record left by a dead process
+  does not block the next start. It installs nothing on first run: the **Runtime** tab
+  carries the same `setup` button the plugin has.
+- **The page authenticates with a one-time link, not a bare localhost port.** The
+  printed URL carries a token in the fragment, which a browser never sends to a server,
+  so it cannot reach an access log or a `Referer`; the page trades it over
+  `POST /ui/session`, wipes the fragment from the address bar before it even answers,
+  and then sends a session token in an `x-db-mcp-token` header on every request —
+  cookie isolation on localhost is per host and not per port, so a cookie would have
+  been shared with every other local page. The trade is good once. Everything the
+  server answers is checked against that token, GETs and HEADs included, and the `Host`
+  header must be exactly `127.0.0.1:<port>`: unlike the plugin's own check, a missing
+  `Origin` is not accepted in this mode, because a preflight-less form post from another
+  site carries one. Responses carry a policy with no `unsafe-eval`, no inline script and
+  no framing, and the two vendored React files are checked to contain no `eval`/`new
+  Function`, so that policy costs nothing. The token is kept in `localStorage` rather
+  than a cookie for a related reason: `localStorage` is scoped to scheme, host **and
+  port**, so it is unreadable from another local page, and the page never sends it
+  anywhere but its own origin.
+- **Without DSH, the parts of the page that only make sense with agents are gone from
+  the page and refused by the server.** The tool switches trim what a DSH agent sees,
+  the session scope keys off a DSH conversation id, and the shared HTTP endpoint exists
+  because the plugin's own child hosts it. Standalone, `GET /health` reports
+  `standalone: true`, the page hides those controls, and the routes behind them answer
+  `404` with `code: "dsh_only"` (an http client entry gets `400`) — so hiding a button
+  is a courtesy and not the guard. What stays is what a machine without DSH still needs:
+  the row limit, the long-text policy and the cost budget, and the launcher-based stdio
+  entry the **Connect** tab writes, which is now the only transport it offers.
+- **The three widening actions ask for a word in the page, as they do in the terminal.**
+  Turning global writes on, clearing a source's read-only flag and allowing DDL each
+  open a field that must be typed exactly (`allow-write`, or the source id) before the
+  confirm button enables; Escape cancels and the container is a labelled group, not a
+  dialog. The words are the ones `allow-write on`, `read-only <id> off` and
+  `allow-ddl <id> on` ask for, so the two front ends agree on what is being asked. The
+  prompt also covers the create form: saving a new source with the read-only box
+  cleared is a widening and asks first. As in the terminal, this raises the bar for the
+  ordinary accident and is not a boundary against another program run by the same user,
+  which the text in the prompt says. DSH's panel keeps its one-click switches — the
+  guard belongs to the page that has no plugin behind it. (`DangerConfirm` in
+  `client.parts/app.js`; `ui-server.test.mjs` drives the shell's token exchange and
+  `render.test.mjs` the prompt's behaviour.)
+- **A standalone page and a DSH plugin can never disagree about which child is theirs.**
+  `bridge` gained a `publish` option: the plugin has a `tools` service to register into,
+  the standalone page has neither a ctx nor an agent, and before this the bridge threw
+  `no_tools_service` in that case. Standalone now asks for `publish: false` instead of
+  handing the bridge a fake registry, and the panel still gets the full catalog, because
+  that is read from the catalog rather than the registry. Passing no ctx also means the
+  plugin's HTTP mount never arms, which is what the test asserts by counting the
+  listening sockets of the `ui` process itself. `health()` awaits the first child in
+  standalone mode where DSH draws an idle answer and comes back, so the page's first
+  paint reports a real count instead of zero tools.
 - **The Relations page can be searched, and shows two edges to a row.** A text box
   next to the status filters narrows the graph by table, column, `where` condition,
   edge id, note or one of the `file:line` places a scan recorded. It composes with

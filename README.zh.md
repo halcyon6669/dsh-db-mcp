@@ -62,9 +62,10 @@ dsh-db-mcp setup                       # 找 Python、建 venv、装驱动
 dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
 dsh-db-mcp test demo
 dsh-db-mcp client-config cursor        # 写 ~/.cursor/mcp.json，保留它原有的其他条目
+dsh-db-mcp ui                          # 面板，开在浏览器里，监听回环端口
 ```
 
-`setup`、`add`/`list`/`edit`/`remove`、`import dbeaver`、`test`、`allow-write`、`read-only`、`allow-ddl`、`audit`、`mcp`、`client-config` 动的是面板用的同一份 `~/.dsh/db-mcp` 文件，所以一台机器上想用面板、命令行或两者都用都行，不需要迁移任何东西。密码从不作为命令行参数——只来自隐藏输入或标准输入。开启写入需要交互终端并手输确认词，没有跳过它的参数。[docs/cli.zh.md](docs/cli.zh.md) 是完整的一页，包括升级或卸载之后启动器去哪里找这个包。
+`setup`、`add`/`list`/`edit`/`remove`、`import dbeaver`、`test`、`allow-write`、`read-only`、`allow-ddl`、`audit`、`mcp`、`ui`、`client-config` 动的是面板用的同一份 `~/.dsh/db-mcp` 文件，所以一台机器上想用面板、命令行或两者都用都行，不需要迁移任何东西。密码从不作为命令行参数——只来自隐藏输入或标准输入。开启写入需要交互终端并手输确认词，没有跳过它的参数。`ui` 就是把同一个面板从包里起来、后面没有 DSH：它打印一个一次性的链接，而只有 DSH 智能体在场才有意义的那些控件，页面里没有，服务端也会拒绝。[docs/cli.zh.md](docs/cli.zh.md) 是完整的一页，包括升级或卸载之后启动器去哪里找这个包。
 
 ## 运行要求
 
@@ -156,7 +157,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | [docs/guide.zh.md](docs/guide.zh.md) | 面板操作：安装、连接串、导入、分组、结构浏览（中文） |
 | [docs/safety.zh.md](docs/safety.zh.md) | 三道闸门、DDL 开关，以及外部客户端仍受哪些约束（中文） |
 | [docs/clients.zh.md](docs/clients.zh.md) | HTTP 端点、接入其它客户端、工具清单（中文） |
-| [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行：setup、增删改查、导入、测试、权限、审计、`mcp`、`client-config` —— 不用 DSH 的那条路（中文） |
+| [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行：setup、增删改查、导入、测试、权限、审计、`mcp`、`ui`、`client-config` —— 不用 DSH 的那条路（中文） |
 | [docs/runtime.zh.md](docs/runtime.zh.md) | 运行时目录、Python 依赖、Docker 测试库、排错（中文） |
 | [docs/reference.md](docs/reference.md) | HTTP 接口、工具契约、注册表与设置文件、插件配置（英文） |
 | [docs/development.md](docs/development.md) | 目录结构、热重载、测试套件、发布流程（英文） |
