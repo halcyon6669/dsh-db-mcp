@@ -76,6 +76,7 @@ npm run test:mcp      # real Python server, real SQLite; Oracle when its contain
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
 npm run test:audit-entries # one audit line per entry point, three real Python processes
 npm run test:cli      # the dsh-db-mcp command line, offline
+npm run test:manual   # the two offline probes' --self-check verdict rules
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
 npm run test:changelog # the changelog's structure and its per-version sections
 ```
@@ -96,6 +97,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
+| `dev/manual.test.mjs` | the two offline probes' verdict rules: `catalog-smoke.py --self-check` over its four recorded summaries (nothing read, fewer than asked, one table failed, all read) and `catalog-blackhole.py --self-check` over its three (raised, returned without timing out, reached the deadline). Exit code and case count are both asserted, so a rule that stops covering a case fails here. No database, no socket, no driver import |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
 
@@ -173,7 +175,9 @@ asked for is not evidence about cost, so the script prints `SMOKE FAILED:` with 
 reason on stderr and exits 1 rather than 0 — `checked 0` (nothing read at all), a
 `checked` count below `--tables` (the catalog is smaller than the ask; it names the
 number to pass instead), or any failed table. `--self-check` exercises that rule over
-four recorded summaries with no database at all.
+four recorded summaries with no database at all, and `dev/manual.test.mjs` runs it on
+every push — the exit-code rule is part of what CI covers, not just what a release check
+covers.
 
 ### Probes that need no working database
 
@@ -195,7 +199,7 @@ allowance — otherwise the exit code is 1. A call that raised, or that returned
 ever reaching its deadline, prints `UNEXPECTED` and says why: those answers came back
 before the budget could be tested, so counting them as green was a lie in the one
 direction that matters. `--self-check` runs the three verdicts over recorded answers,
-no sockets involved.
+no sockets involved, and `dev/manual.test.mjs` runs it on every push.
 
 ```
 python dev/manual/catalog-blackhole.py --kind postgres   --budget-ms 3000
@@ -347,9 +351,10 @@ the packed tarball globally, starts the command it installed, and uninstalls it 
 
 Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
 copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
-includes the command line, `selftest`, the docs check and the changelog check, so those
-have no step of their own. Anything that starts a Python child (`engines`, `mcp`,
-`audit-entries`) keeps one, because a failure there is best read on its own.
+includes the command line, `selftest`, the two manual probes' `--self-check` verdicts,
+the docs check and the changelog check, so those have no step of their own. Anything
+that starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because a
+failure there is best read on its own.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable
@@ -449,7 +454,8 @@ empty percentiles — and exited 0, so a log line looked like a pass. Measured a
 local PostgreSQL container, 60 tables: `checked 0` before, `checked 60` after
 (`total time 485 ms`, `p95 10.85 ms`, suggestions `per-table ≈ 1000 ms` / `budget ≈ 5000 ms`).
 `--self-check` runs the exit-code rule over four recorded summaries without touching a
-database, and it is part of `npm run test:docs`.
+database; `dev/manual.test.mjs` runs it as part of `test:ci`, so the rule is checked on
+every push rather than only on a release run.
 
 `catalog-blackhole.py` gives a pass only to the run that proves the budget: `timedOut` true,
 `notChecked` equal to the table count, nothing read, no `error`, and an answer inside the
@@ -461,7 +467,8 @@ says nothing about it. Before that rule, the `error` case was reported as
 (127.0.0.1:15999, budget 3000 ms) still comes back through the deadline path as
 `timedOut: true, checked 0, notChecked 10` after 8012 ms, so that path is hard to reach —
 `--kind bogus` reaches the second one and prints `UNEXPECTED` with exit 1. `--self-check`
-runs the three verdicts over recorded answers, and it is part of `npm run test:docs`.
+runs the three verdicts over recorded answers and is part of `test:ci` through
+`dev/manual.test.mjs`.
 
 ## Releasing
 
