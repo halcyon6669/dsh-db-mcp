@@ -1895,6 +1895,22 @@
       .dbmcp-item-meta > .dbmcp-item-target {
         margin-top: 0;
       }
+      /* The copy button of a row whose reason could not be mapped shares the line
+         with that reason: the text wraps, the button never does, so a long JDBC
+         URL inside the message cannot push the action out of the card. */
+      .dbmcp-item-reason {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .dbmcp-item-reason-text {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .dbmcp-item-reason .dbmcp-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+      }
       .dbmcp-item-name > .is-renamable,
       .dbmcp-group-name.is-renamable {
         cursor: text;

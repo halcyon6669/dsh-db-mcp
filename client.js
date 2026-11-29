@@ -214,6 +214,9 @@ window.__ModuleLoader__.load({
         'import.matches': '{n} of {total}',
         'import.selectAll': 'Select all',
         'import.credentialsMissing': 'not present — the password has to be typed in manually later',
+        'import.copyReason': 'Copy',
+        'import.copyReasonHint': 'Copy this reason, so it can be pasted into an issue',
+        'import.copied': 'Copied',
         'diag.title': 'Runtime diagnostics',
         'diag.hostApi': 'Host API',
         'diag.node': 'Node',
@@ -234,6 +237,10 @@ window.__ModuleLoader__.load({
         'diag.catalogFailures': '{n} failed write(s)',
         'diag.catalogLastFailure': 'last failure:',
         'diag.catalogWhy': 'A failed catalog write never fails the metadata read that triggered it, so it is recorded here instead.',
+        'diag.connects': 'Stalled connects',
+        'diag.connectsNone': 'none',
+        'diag.connectsSome': '{n} still running · {total} since start',
+        'diag.connectsHint': 'A connection attempt the server stopped waiting for. The driver cannot cancel a blocked read, so the attempt finishes on its own and then closes whatever it obtained.',
         'diag.uptime': 'Host uptime',
         'diag.tip': 'Tip',
         'diag.restartNeeded': 'Restart the DSH desktop app once — the plugin entry is imported at process start, so the tool bridge only activates after a restart.',
@@ -279,6 +286,9 @@ window.__ModuleLoader__.load({
         'catalog.watchdogMarginMs': 'Stop margin',
         'catalog.watchdogMarginMsUnit': 'ms',
         'catalog.watchdogMarginMsHint': 'After the whole-run budget, the watchdog waits this long before returning a partial answer and stopping the refresher. The hard wall-clock limit.',
+        'catalog.connectCooldownMs': 'Retry pause',
+        'catalog.connectCooldownMsUnit': 'ms',
+        'catalog.connectCooldownMsHint': 'After a data source fails to answer, its next connection attempts fail immediately for this long, saying how many seconds are left, instead of each waiting out the deadline again. One source pausing never affects another. 0 turns the pause off.',
         'catalog.saved': 'Catalog limit saved.',
         'scopes.title': 'Conversation limits',
         'scopes.empty': 'No conversation is limited — every session can reach every data source.',
@@ -866,6 +876,9 @@ window.__ModuleLoader__.load({
         'import.matches': '{n} / {total}',
         'import.selectAll': '全选',
         'import.credentialsMissing': '不存在——口令需要稍后手动填写',
+        'import.copyReason': '复制',
+        'import.copyReasonHint': '复制这条原因，便于贴进 issue',
+        'import.copied': '已复制',
         'diag.title': '运行时诊断',
         'diag.hostApi': 'Host 接口',
         'diag.node': 'Node',
@@ -886,6 +899,10 @@ window.__ModuleLoader__.load({
         'diag.catalogFailures': '失败 {n} 次',
         'diag.catalogLastFailure': '最近一次失败：',
         'diag.catalogWhy': '目录写入失败不会让触发它的元数据读取失败，所以记在这里，而不是丢掉。',
+        'diag.connects': '中断的连接尝试',
+        'diag.connectsNone': '无',
+        'diag.connectsSome': '仍在进行 {n} 个 · 累计 {total} 个',
+        'diag.connectsHint': '服务端已经不再等待、但驱动里仍卡着的连接尝试。驱动的阻塞读取无法取消，所以它自己结束后会关闭拿到的连接。',
         'diag.uptime': 'Host 已运行',
         'diag.tip': '提示',
         'diag.restartNeeded': '需要重启一次 DSH 桌面应用：插件入口只在进程启动时导入，重启后工具桥接才会生效。',
@@ -931,6 +948,9 @@ window.__ModuleLoader__.load({
         'catalog.watchdogMarginMs': '停止余量',
         'catalog.watchdogMarginMsUnit': '毫秒',
         'catalog.watchdogMarginMsHint': '整轮预算之后，看门狗再等这么久就返回部分结果并终止刷新，这是墙钟硬限制。',
+        'catalog.connectCooldownMs': '重试间隔',
+        'catalog.connectCooldownMsUnit': '毫秒',
+        'catalog.connectCooldownMsHint': '某个数据源连不上之后，在这么长时间内它的新连接尝试会立刻失败并提示还剩几秒，不再各自等一遍超时；一个源暂停不影响其它源。设为 0 关闭。',
         'catalog.saved': '目录限制已保存。',
         'scopes.title': '会话访问范围',
         'scopes.empty': '没有会话被限制——每个会话都能访问所有数据源。',
@@ -3282,6 +3302,22 @@ window.__ModuleLoader__.load({
       }
       .dbmcp-item-meta > .dbmcp-item-target {
         margin-top: 0;
+      }
+      /* The copy button of a row whose reason could not be mapped shares the line
+         with that reason: the text wraps, the button never does, so a long JDBC
+         URL inside the message cannot push the action out of the card. */
+      .dbmcp-item-reason {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .dbmcp-item-reason-text {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .dbmcp-item-reason .dbmcp-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
       }
       .dbmcp-item-name > .is-renamable,
       .dbmcp-group-name.is-renamable {
@@ -6032,6 +6068,7 @@ function groupTables(tables) {
       const [selected, setSelected] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [filter, setFilter] = React.useState('')
+      const [copiedReason, setCopiedReason] = React.useState(null)
 
       React.useEffect(() => {
         let alive = true
@@ -6062,6 +6099,19 @@ function groupTables(tables) {
           setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         } finally {
           setBusy(false)
+        }
+      }
+
+      /* Copy the reason verbatim. It is the one thing on an unmappable row worth
+         carrying away, and the button reports its own success for 1.6 s the same
+         way the datasource card's copy button does, so a click is not silent. */
+      const copyReason = async (id, reason) => {
+        try {
+          await copyText(String(reason || ''))
+          setCopiedReason(id)
+          setTimeout(() => setCopiedReason((prev) => (prev === id ? null : prev)), 1600)
+        } catch (error) {
+          setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         }
       }
 
@@ -6154,6 +6204,9 @@ function groupTables(tables) {
                     source.connections.map((item) => {
                       const duplicate = item.alreadyImported === true
                       const taken = duplicate || existing.includes(item.id)
+                      /* "Unmappable" is its own case: the row has no target and
+                         nothing to import, only the reason the Host refused it. */
+                      const unmappable = !item.importable && !duplicate && Boolean(item.reason)
                       return h(
                         'li',
                         { className: 'dbmcp-item' + (duplicate ? ' is-taken' : ''), key: item.id },
@@ -6178,10 +6231,34 @@ function groupTables(tables) {
                           ),
                           h(
                             'div',
-                            { className: 'dbmcp-item-target' },
+                            { className: 'dbmcp-item-target' + (unmappable ? ' dbmcp-item-reason' : '') },
                             duplicate
                               ? t('import.alreadyAs').replace('{name}', item.duplicateName || item.duplicateId || '')
-                              : [item.importable ? item.target : item.reason, item.user].filter(Boolean).join(' · '),
+                              : unmappable
+                                ? h('span', { className: 'dbmcp-item-reason-text' }, item.reason)
+                                : [item.target, item.user].filter(Boolean).join(' · '),
+                            /* A row that could not be mapped exists only because
+                               of its reason, and that reason is the input to a bug
+                               report or a config fix — retyping an "incomplete
+                               host/database in the DBeaver entry (host=…, url=…)"
+                               by hand is exactly what this button is for. It sits
+                               beside the text, not under it, so a long JDBC URL
+                               does not push it out of sight. */
+                            unmappable
+                              ? h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'dbmcp-btn is-small is-plain',
+                                    title: t('import.copyReasonHint'),
+                                    onClick: (event) => {
+                                      event.stopPropagation()
+                                      void copyReason(item.id, item.reason)
+                                    },
+                                  },
+                                  copiedReason === item.id ? t('import.copied') : t('import.copyReason'),
+                                )
+                              : null,
                           ),
                           duplicate
                             ? null
@@ -6990,6 +7067,10 @@ function groupTables(tables) {
       // What the Python side recorded about catalog cache writes: a failed write
       // never fails the metadata read, so this is the only place it shows up.
       const catalogHealth = (data && data.catalog) || null
+      // Connection attempts the MCP server stopped waiting for. A driver stuck
+      // in a read cannot be interrupted, so the attempt outlives the answer; the
+      // server counts them, and this is where the count becomes visible.
+      const connectHealth = (data && data.connects) || null
       /* The host checks every stored source as /health is built, so the page can
          say what is wrong before a single Test button is pressed. */
       const problems = (data && data.problems) || null
@@ -7355,6 +7436,7 @@ function groupTables(tables) {
         totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
         connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
         watchdogMarginMs: [t('catalog.watchdogMarginMs'), t('catalog.watchdogMarginMsUnit'), t('catalog.watchdogMarginMsHint')],
+        connectCooldownMs: [t('catalog.connectCooldownMs'), t('catalog.connectCooldownMsUnit'), t('catalog.connectCooldownMsHint')],
       }
 
       const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
@@ -12687,6 +12769,27 @@ function groupTables(tables) {
               catalogHealth && catalogHealth.lastFailure
                 ? h(Row, { label: t('diag.tip') }, h('span', { className: 'dbmcp-hint' }, t('diag.catalogWhy')))
                 : null,
+              /* An abandoned attempt is not an error: the caller was told the
+                 connection did not answer and moved on. It is still worth
+                 showing, because one is noise and a number that keeps growing
+                 is the signature of a datasource that drops connections. */
+              h(
+                Row,
+                { label: t('diag.connects') },
+                h(
+                  'span',
+                  {
+                    className: connectHealth && connectHealth.unfinished ? 'dbmcp-hint is-warn' : 'dbmcp-hint',
+                    title: t('diag.connectsHint'),
+                  },
+                  connectHealth && (connectHealth.unfinished || connectHealth.abandoned)
+                    ? fmt(t('diag.connectsSome'), {
+                        n: connectHealth.unfinished,
+                        total: connectHealth.abandoned,
+                      })
+                    : t('diag.connectsNone'),
+                ),
+              ),
               h(Row, { label: t('diag.uptime') }, formatUptime(data.host && data.host.uptimeMs)),
             ),
           ),

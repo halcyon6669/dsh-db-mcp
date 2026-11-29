@@ -560,6 +560,15 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
+- **A DBeaver connection that cannot be mapped can now hand over its reason.** The
+  import list explains why a connection is not importable in a single long line —
+  `incomplete host/database in the DBeaver entry (host=…, database=…, url=…)`, with
+  the whole JDBC URL inside it — and that line is exactly what a bug report or a
+  fix needs, which made it painful to retype. Such a row now carries a **Copy**
+  button beside the reason; it copies the text verbatim and confirms for a moment,
+  the same way the datasource card's copy button does. Importable and already-added
+  rows are unchanged: there is no reason on them to copy. The reason itself is
+  still produced, worded and printed as before — only the button is new.
 - **The *Open folder* button now shows the folder.** `POST /reveal` started the file
   manager with `windowsHide: true`, a flag every other spawn in the package needs (it
   keeps helper consoles from flashing up) but which Windows applies to the process it

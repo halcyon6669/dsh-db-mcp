@@ -878,6 +878,30 @@ check(
     connectionMatches({ name: 'mysql' }, 'postgres') === false,
 )
 
+/* An unmappable row carries nothing but its reason, and that reason is exactly
+   what a bug report needs — "incomplete host/database in the DBeaver entry
+   (host=…, database=…, url=…)" is too long to retype. So the row offers a copy
+   action next to the text, and only such a row does: an importable one shows a
+   target instead, and a duplicate is already in the registry. */
+const importBody = source.slice(source.indexOf('function ImportView'), source.indexOf('function SchemaView'))
+check(
+  'import: an unmappable row offers its reason to copy',
+  /const unmappable = !item\.importable && !duplicate && Boolean\(item\.reason\)/.test(importBody) &&
+    /unmappable[\s\S]{0,900}copyReason\(item\.id, item\.reason\)/.test(importBody),
+)
+check(
+  'import: the copy button reports its own success',
+  /copiedReason === item\.id \? t\('import\.copied'\) : t\('import\.copyReason'\)/.test(importBody),
+)
+check(
+  'import: a copy that fails says so instead of staying silent',
+  /const copyReason = async[\s\S]{0,500}setState\(\(prev\) => \(\{ \.\.\.prev, error: /.test(importBody),
+)
+check(
+  'import: the reason text itself is still printed',
+  /unmappable\s*\n\s*\? h\('span', \{ className: 'dbmcp-item-reason-text' \}, item\.reason\)/.test(importBody),
+)
+
 const { Breadcrumbs } = mod.__test
 const { localClock, localStamp } = mod.__test
 const crumbs = render('breadcrumbs', () =>
@@ -1465,6 +1489,28 @@ if (problemsTree) {
   check('problems: the count is in the title', lines.includes('problems.title'), lines.join('|'))
   check('problems: the rows read out in the viewer language', lines.includes('problem.databaseMissing'), lines.join('|'))
 }
+
+/* A stalled connection is not an error — the caller was told the connection did
+   not answer and moved on — but one is noise and a number that keeps growing is
+   the signature of a datasource that drops connections. So the count gets a row
+   of its own on the diagnostics page, and it flags itself only when something is
+   still running. */
+check(
+  'diagnostics: the stalled-connect count has a row of its own',
+  source.includes("label: t('diag.connects')"),
+  'no diag.connects row',
+)
+check(
+  'diagnostics: a running attempt is flagged, a settled one is not',
+  source.includes("className: connectHealth && connectHealth.unfinished ? 'dbmcp-hint is-warn' : 'dbmcp-hint'"),
+  'the warn class is not conditional on unfinished',
+)
+check(
+  'diagnostics: the row names both numbers',
+  source.includes('n: connectHealth.unfinished') && source.includes('total: connectHealth.abandoned'),
+  'the running and cumulative counts are not both passed',
+)
+check('diagnostics: an idle panel says none rather than zero', source.includes("t('diag.connectsNone')"))
 
 
 /* The global write switch has moved twice: out of the diagnostics card, then
