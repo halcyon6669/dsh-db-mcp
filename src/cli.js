@@ -687,8 +687,8 @@ async function commandPermission(flags, positional, field) {
           ]
         : [
             `${id} currently refuses schema changes.`,
-            "DDL does not need the global write switch, but the source must",
-            "not be read-only.",
+            "DDL needs the global write switch on, and the source must not",
+            "be read-only. Both are checked before any statement runs.",
           ],
       word: id,
     });

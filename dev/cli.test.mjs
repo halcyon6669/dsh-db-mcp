@@ -732,6 +732,12 @@ if (existsSync(sqliteFile)) {
   const body = end === -1 ? setup : setup.slice(0, end)
   check('setup: records the install pointer', /writeInstallPointer\(host, PACKAGE_ROOT\)/.test(body))
   check('setup: does not record an npx cache path', /isNpxCache\(PACKAGE_ROOT\)/.test(body))
+
+  // The allow-ddl confirmation used to claim DDL skips the global write switch.
+  // server/engines.py checks allow_write() before readOnly — the prompt must not
+  // tell people the opposite, or they will enable DDL and be blocked anyway.
+  check('allow-ddl: the prompt does not claim DDL skips the global switch', !/DDL does not need the global write switch/.test(source))
+  check('allow-ddl: the prompt states the global switch is required', /DDL needs the global write switch on/.test(source))
 }
 
 /* ------------------------------------------------- writing real config files */
