@@ -35,8 +35,8 @@ report of each version in more detail.
   edit form shows both switches as withdrawn the moment the target changes, saying
   they can be turned on again after saving. A rename and a new password for the same
   connection are not a move and leave the flags alone; the username does count, since
-  another account is another login. The command line already reset them on `edit` and
-  is unchanged. (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  another account is another login. (`src/host.js`, `client.parts/app.js`,
+  `client.parts/dict.js`,
   `docs/safety.md`, `docs/safety.zh.md`, `docs/reference.md`, `docs/cli.md`,
   `docs/cli.zh.md`, `dev/target-change-permissions.test.mjs`.)
 
@@ -129,19 +129,17 @@ report of each version in more detail.
   the row limit, the long-text policy and the cost budget, and the launcher-based stdio
   entry the **Connect** tab writes, which is now the only transport it offers.
 
-- **The three widening actions ask for a word in the page, as they do in the terminal.**
-  Turning global writes on, clearing a source's read-only flag and allowing DDL each
+- **The three widening actions ask for a word in the page.** Turning global writes on,
+  clearing a source's read-only flag and allowing DDL each
   open a field that must be typed exactly (`allow-write`, or the source id) before the
   confirm button enables; Escape cancels and the container is a labelled group, not a
-  dialog. The words are the ones `allow-write on`, `read-only <id> off` and
-  `allow-ddl <id> on` ask for, so the two front ends agree on what is being asked. The
-  prompt also covers the create form: saving a new source with the read-only box
-  cleared is a widening and asks first. As in the terminal, this raises the bar for the
-  ordinary accident and is not a boundary against another program run by the same user,
-  which the text in the prompt says. DSH's panel keeps its one-click switches — the
-  guard belongs to the page that has no plugin behind it. (`DangerConfirm` in
-  `client.parts/app.js`; `ui-server.test.mjs` drives the shell's token exchange and
-  `render.test.mjs` the prompt's behaviour.)
+  dialog. The prompt also covers the create form: saving a new source with the read-only box
+  cleared is a widening and asks first. This raises the bar for the ordinary accident
+  and is not a boundary against another program run by the same user, which the text in
+  the prompt says. DSH's panel keeps its one-click switches — the guard belongs to the
+  page that has no plugin behind it. (`DangerConfirm` in `client.parts/app.js`;
+  `ui-server.test.mjs` drives the shell's token exchange and `render.test.mjs` the
+  prompt's behaviour.)
 
 - **A standalone page and a DSH plugin can never disagree about which child is theirs.**
   `bridge` gained a `publish` option: the plugin has a `tools` service to register into,
@@ -153,6 +151,27 @@ report of each version in more detail.
   listening sockets of the `ui` process itself. `health()` awaits the first child in
   standalone mode where DSH draws an idle answer and comes back, so the page's first
   paint reports a real count instead of zero tools.
+
+### Removed
+- **The command line is `setup`, `ui`, `mcp`, `client-config` and `help` — nothing else.**
+  `add`, `list`, `edit`, `remove`, `test`, `import dbeaver`, `allow-write`, `read-only`,
+  `allow-ddl` and `audit` are gone, along with the `collectDatasource` and
+  `importSelection` helpers behind them. Data sources are added, imported, tested, edited,
+  deleted and given permissions **in the page `ui` opens**, which reaches the same
+  `saveDatasource`, `testDatasource`, `bulkDatasources`, `deleteDatasource` and
+  `readSettings` code through the web routes it always used. Keeping a second front end
+  meant the permission rules existed twice — and they had already drifted once, when
+  `edit` reset `readOnly`/`allowDdl` on a target change three releases before the panel
+  learned to. Every retired word exits with code 2 and one sentence pointing at
+  `ui`, rather than "unknown command", so a shell history from 2.0.1 gets an answer.
+  The `host.cli` facade shrank to the six entries the remaining commands and the page
+  need; `matchesConfirmWord` went with the commands, because the typed word is now only
+  asked for in the page, where `POWER_DOORS` already lists every widening. `dev/cli.test.mjs`
+  keeps the argument parsing, the surplus-word rule, the retired-command answers, the
+  whole launcher lab, the MCP handoff, the `client-config` writers and the `install.json`
+  assertions; the data-source cases moved to `dev/target-change-permissions.test.mjs` and
+  `dev/ui-server.test.mjs`, which drive the same rules through `/datasources/save`.
+  (`src/cli.js`, `src/host.js`, `dev/cli.test.mjs`.)
 
 ## [2.0.1] - 2026-11-30
 

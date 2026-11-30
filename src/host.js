@@ -4808,30 +4808,19 @@ export function createHost(options = {}) {
     handle,
     /* The CLI drives these exact same implementations the panel uses, without
        opening an HTTP server or requiring DSH. The facade is additive: nothing
-       in the panel path changes. */
+       in the panel path changes.
+
+       It is deliberately short. Everything a data source needs — adding one,
+       testing it, changing its permissions, reading the audit log — happens on
+       the page, which reaches these same functions through `handle` and the web
+       routes. Only the four commands that cannot live on a page are here: the
+       Python install, the MCP stdio handoff, the client-config writers and the
+       launcher. */
     cli: {
       dir,
       launcherFile: launcherFile(),
-      installFile: join(dir, INSTALL_POINTER_FILE),
-      auditFile,
-      listDatasources,
-      health,
-      readSettings,
-      writeSettings,
-      readAudit,
-      addDatasource: saveDatasource,
-      removeDatasource: deleteDatasource,
-      testDatasource,
-      importDatasources,
-      scanDbeaver: async () =>
-        scanDBeaver({
-          withSecrets: true,
-          existing: (await readRegistry()).datasources,
-          ...(dbeaverRootsOf ? { roots: dbeaverRootsOf } : {}),
-        }),
       setupPython,
       pythonEnv,
-      callTool,
       configureClient,
       stdioEntry,
       clientTargets: targetsOf(),

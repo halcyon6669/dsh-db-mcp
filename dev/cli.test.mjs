@@ -1,25 +1,26 @@
-// Offline tests for the no-DSH command line: argument parsing, the
-// confirmation rule, password handling, and the whole add → list → test →
-// remove path driven through the real CLI against a throwaway runtime.
+// Offline tests for the no-DSH command line: argument parsing, the surplus-word
+// rule, the retired commands, and the four things the CLI still does — install
+// the server, hand MCP over stdio, write a client entry, open the page.
 //
-// Nothing here needs a network, a database server, or a DSH installation. The
-// parts that need a Python (the SQLite fixture, `test`) use whichever the
-// runner provides; their absence is a skip locally and a failure in CI.
+// The data-source commands are gone, so their cases are gone with them: a
+// source is added, tested and given permissions on the page, and the tests for
+// that live in dev/ui-server.test.mjs (the routes) and
+// dev/target-change-permissions.test.mjs (the rules).
+//
+// Nothing here needs a network, a database server, or a DSH installation, and
+// nothing here needs Python: the `mcp` handoff is asserted on its failure path,
+// which is the one a fresh machine actually hits.
 
 import { spawnSync } from 'node:child_process'
-import { chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { requireTestPython } from './python.mjs'
-
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.join(here, '..')
 const cliFile = path.join(root, 'src', 'cli.js')
-const { parseArgs, matchesConfirmWord } = await import(
-  new URL('../src/cli.js', import.meta.url).href
-)
+const { parseArgs } = await import(new URL('../src/cli.js', import.meta.url).href)
 const { launcherScript } = await import(new URL('../src/host.js', import.meta.url).href)
 
 let passed = 0
@@ -58,21 +59,20 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
 /* ------------------------------------------------------------ arg parsing */
 
 {
-  const { positional, flags } = parseArgs(['add', '--kind', 'sqlite', '--file', 'a b.db', '--json'])
-  equal('parse: positionals', positional.join(','), 'add')
-  equal('parse: value flag', flags.kind, 'sqlite')
-  equal('parse: value with space', flags.file, 'a b.db')
-  equal('parse: boolean flag', flags.json, true)
+  const { positional, flags } = parseArgs(['client-config', 'cursor', '--print'])
+  equal('parse: positionals', positional.join(','), 'client-config,cursor')
+  equal('parse: boolean flag', flags.print, true)
 }
 
 {
-  const { flags } = parseArgs(['--id=shop', 'test'])
-  equal('parse: --flag=value form', flags.id, 'shop')
+  const { flags } = parseArgs(['--port=8770', 'ui'])
+  equal('parse: --flag=value form', flags.port, '8770')
 }
 
 {
-  const { flags } = parseArgs(['allow-write', 'on'])
-  equal('parse: bare word is positional, not a flag', Object.keys(flags).length, 0)
+  const { positional, flags } = parseArgs(['--http', 'client-config', 'codex'])
+  equal('parse: http is a switch', flags.http, true)
+  equal('parse: the words around a switch stay positional', positional.join(','), 'client-config,codex')
 }
 
 {
@@ -80,94 +80,24 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
   equal('parse: a value flag with no value is boolean', flags.runtime, true)
 }
 
-/* --------------------------------------------------------- confirmations */
-
-check('confirm: exact match', matchesConfirmWord('allow-write', 'allow-write'))
-check('confirm: surrounding space is tolerated', matchesConfirmWord('  shop  ', 'shop'))
-check('confirm: empty answer does not confirm', !matchesConfirmWord('', 'shop'))
-check('confirm: a different word does not confirm', !matchesConfirmWord('shop ', 'shops'))
-check('confirm: case matters', !matchesConfirmWord('SHOP', 'shop'))
-
-/* --------------------------------------------------------------- the CLI */
-
-// A fresh runtime with one real SQLite database. `sqlite3` ships with CPython,
-// so any interpreter will do — the venv is merely the one that is certainly
-// present on a developer machine.
-const sqliteFile = path.join(work, 'shop.db')
-const sqlitePython = requireTestPython('cli')
-if (!sqlitePython) {
-  skipped.push('add / list / test / remove: no Python to create a SQLite fixture with')
-} else {
-  const made = spawnSync(sqlitePython, [
-    '-c',
-    'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("create table customers(id integer primary key, name text)")\nc.execute("insert into customers(name) values (\'ada\')")\nc.commit()\nc.close()\n',
-    sqliteFile,
-  ], { encoding: 'utf8' })
-  check('fixture: sqlite database created', made.status === 0, made.stderr?.slice(0, 200))
-}
-
-{
-  const result = run(work, ['list'])
-  equal('list: empty runtime exits 0', result.status, 0)
-  check('list: empty runtime explains itself', /No data sources yet/.test(result.err))
-}
-
-{
-  // --kind is required when there is no terminal to ask at, and the error is a
-  // usage error (2), not a crash.
-  const result = run(work, ['add', '--file', 'x.db'])
-  equal('add: missing kind without a terminal is a usage error', result.status, 2)
-  check('add: missing kind names the choices', /--kind is required/.test(result.err))
-}
-
-{
-  const result = run(work, ['test', 'nope'])
-  check('test: unknown id fails', result.status !== 0)
-  check('test: unknown id names it', /unknown datasource: nope/.test(result.err))
-}
-
-{
-  const result = run(work, ['read-only', 'nope', 'off'])
-  check('read-only: unknown id fails', result.status !== 0)
-}
-
-{
-  // Turning write access on from a non-terminal must be refused with a clear
-  // message and an exit code, and must not touch settings.
-  const result = run(work, ['allow-write', 'on'])
-  equal('allow-write: refused without a terminal', result.status, 2)
-  check('allow-write: says why', /needs an interactive terminal/.test(result.err))
-  const settingsFile = path.join(work, 'settings.json')
-  const settings = existsSync(settingsFile) ? JSON.parse(readFileSync(settingsFile, 'utf8')) : null
-  check('allow-write: settings untouched when refused', !settings || settings.allowWrite !== true)
-}
-
-{
-  const result = run(work, ['allow-write'])
-  equal('allow-write: bare word reports the switch', result.status, 0)
-  check('allow-write: reports off by default', /write switch: off/.test(result.out))
-}
+/* The typed confirmation word used to be asserted here. It is not a command
+   line rule any more: no command hands out permission, so the only place a word
+   is asked for is the page, and dev/render.test.mjs covers it there —
+   `DangerConfirm` refuses until the word is typed, and every power door is
+   listed in POWER_DOORS so an unlisted one cannot ask at all. */
 
 /* ------------------------------------------- surplus positional arguments */
 
-// A word in the wrong place used to be ignored outright — `list extra-junk`
-// exited 0 and `test a b` complained only about `a` — so a mistyped command
-// looked like it had worked. Each command now knows how many words it reads.
-// The value is never echoed: it may be a password.
+// A word in the wrong place used to be ignored outright, so a mistyped command
+// looked like it had worked. Each command knows how many words it reads. The
+// value is never echoed: it may be a password.
 {
   const secret = 'POSITIONAL-LEAK-CANARY'
   const cases = [
-    ['list', 0],
     ['setup', 0],
-    ['audit', 0],
-    ['help', 0],
+    ['ui', 0],
     ['mcp', 0],
-    ['edit', 1],
-    ['remove', 1],
-    ['test', 1],
-    ['allow-write', 1],
-    ['read-only', 2],
-    ['allow-ddl', 2],
+    ['help', 0],
     ['client-config', 1],
   ]
   for (const [command, allowed] of cases) {
@@ -182,235 +112,73 @@ if (!sqlitePython) {
 }
 
 {
-  // The rejection happens before any work: a surplus word on `add` must not
-  // create a data source, and on `remove` must not delete one.
-  const before = existsSync(path.join(work, 'datasources.json'))
-    ? readFileSync(path.join(work, 'datasources.json'), 'utf8')
-    : null
-  const added = run(work, ['add', '--kind', 'sqlite', '--file', 'nope.db', 'surplus'])
-  equal('add: surplus word is refused before anything is written', added.status, 2)
-  const after = existsSync(path.join(work, 'datasources.json'))
-    ? readFileSync(path.join(work, 'datasources.json'), 'utf8')
-    : null
-  check('add: registry untouched by the refused run', before === after)
+  // The rejection happens before any work: the runtime directory is not even
+  // created, so a mis-typed command cannot leave a half-initialised install.
+  const fresh = path.join(work, 'not-created')
+  const result = run(fresh, ['setup', 'surplus'])
+  equal('surplus: refused before the runtime exists', result.status, 2)
+  check('surplus: nothing was written', !existsSync(fresh))
 }
 
 {
   // The exact counts each command does accept still work.
-  const listed = run(work, ['list'])
-  equal('list: still accepts no arguments', listed.status, 0)
-  const reported = run(work, ['allow-write'])
-  equal('allow-write: still accepts no argument', reported.status, 0)
   const configs = run(work, ['client-config'])
   equal('client-config: still prints the list with no argument', configs.status, 0)
-  const unknown = run(work, ['read-only', 'nope', 'off'])
-  equal('read-only: two words still reach the command', unknown.status, 1)
-  check('read-only: reached the datasource lookup', /unknown datasource: nope/.test(unknown.err))
+  const helped = run(work, ['help'])
+  equal('help: still accepts no arguments', helped.status, 0)
+  const handed = run(work, ['mcp'])
+  check(
+    'mcp: one bare word is not a usage error',
+    !/positional argument/.test(handed.err + handed.out),
+    handed.err.slice(0, 200),
+  )
 }
 
 {
   // Unknown options are a usage error, and the error names only the flag —
   // never the value that followed it (it could be a password).
-  const result = run(work, ['add', '--password', 'top-secret-value'])
+  const result = run(work, ['setup', '--password', 'top-secret-value'])
   equal('parse: --password is rejected', result.status, 2)
   check('parse: the unknown flag is named', /unknown flag: --password/.test(result.err), result.err)
   check('parse: the value is never echoed', !/top-secret-value/.test(result.err + result.out), result.err)
 }
 
 {
-  const result = run(work, ['list', '--bogus=hidden-value'])
+  const result = run(work, ['client-config', '--bogus=hidden-value'])
   equal('parse: --flag=value with an unknown name is rejected', result.status, 2)
   check('parse: the =value is never echoed', !/hidden-value/.test(result.err + result.out), result.err)
 }
 
 {
-  const result = run(work, ['audit'])
-  equal('audit: empty log exits 0', result.status, 0)
-  check('audit: empty log names the file', /audit\.jsonl/.test(result.err))
+  // The flags the old data-source commands took are unknown now, and the same
+  // rule applies: name the flag, never the value.
+  const result = run(work, ['setup', '--kind=hidden-value'])
+  equal('parse: a retired flag is rejected', result.status, 2)
+  check('parse: a retired flag is named', /unknown flag: --kind/.test(result.err), result.err)
+  check('parse: a retired flag value is never echoed', !/hidden-value/.test(result.err + result.out))
+}
+
+/* ------------------------------------------------------- retired commands */
+
+// Sources are managed on the page now. A person who has the old commands in
+// their shell history must be told what happened, not shown "unknown command",
+// and the answer must be a usage error rather than a partial run.
+{
+  const retired = ['add', 'list', 'edit', 'remove', 'rm', 'import', 'test', 'allow-write', 'read-only', 'allow-ddl', 'audit']
+  for (const command of retired) {
+    const result = run(work, [command])
+    equal(`${command}: is a usage error`, result.status, 2)
+    check(`${command}: says it is not a command any more`, /is not a command any more/.test(result.err), result.err)
+    check(`${command}: points at the page`, /dsh-db-mcp ui/.test(result.err), result.err)
+    check(`${command}: does not answer with "unknown command"`, !/unknown command/.test(result.err), result.err)
+  }
 }
 
 {
-  // With rows present the path moves to stdout, and `readAudit` does not carry
-  // it — it answers with entries and a total. The command used to print
-  // `file: undefined` here.
-  mkdirSync(path.join(work, 'logs'), { recursive: true })
-  writeFileSync(
-    path.join(work, 'logs', 'audit.jsonl'),
-    `${JSON.stringify({
-      at: '2026-11-29T00:00:00.000Z',
-      tool: 'mcp__db__execute_sql',
-      datasource: 'shop',
-      ok: true,
-      ms: 4,
-      rows: 1,
-      client: 'dsh-db-mcp 0.3.0',
-    })}\n`,
-    'utf8',
-  )
-  const result = run(work, ['audit'])
-  equal('audit: populated log exits 0', result.status, 0)
-  check('audit: names the file it read', /file: .*audit\.jsonl/.test(result.out), result.out.slice(0, 120))
-  check('audit: never prints an undefined path', !/undefined/.test(result.out), result.out.slice(0, 120))
-  check('audit: shows the tool without its prefix', /execute_sql/.test(result.out) && !/mcp__db__/.test(result.out))
-  check('audit: shows the datasource and the client', /shop/.test(result.out) && /dsh-db-mcp 0\.3\.0/.test(result.out))
-}
-
-/* ------------------------------------------------- add / list / remove path */
-
-if (existsSync(sqliteFile)) {
-  {
-    // The password arrives on stdin, never on the command line.
-    const result = run(
-      work,
-      ['add', '--kind', 'sqlite', '--file', sqliteFile, '--id', 'shop', '--name', 'Shop', '--password-stdin'],
-      { input: 'correct horse battery staple\n' },
-    )
-    equal('add: exits 0', result.status, 0)
-    check('add: names the new id', /added shop/.test(result.out))
-    check('add: warns that writes are still off', /readOnly/.test(result.err))
-  }
-
-  {
-    // `add` with an id that already exists must not overwrite the row. It is a
-    // usage error and points at `edit` instead.
-    const result = run(
-      work,
-      ['add', '--kind', 'sqlite', '--file', path.join(work, 'another.db'), '--id', 'shop', '--name', 'Overwrite'],
-      { input: '\n' },
-    )
-    equal('add: an existing id is a usage error', result.status, 2)
-    check('add: the id error names edit', /already exists; use .*edit shop/.test(result.err), result.err)
-    check('add: the id error does not report an added row', !/added shop/.test(result.out), result.out)
-    const after = run(work, ['list', '--json'])
-    let parsed = null
-    try { parsed = JSON.parse(after.out) } catch {}
-    const row = parsed && (parsed.datasources || []).find((item) => item.id === 'shop')
-    check('add: the existing row was not overwritten', row && row.name === 'Shop', row && row.name)
-  }
-
-  {
-    const result = run(work, ['list'])
-    equal('list: one source', result.status, 0)
-    check('list: shows the id', /\bshop\b/.test(result.out))
-    check('list: shows sqlite', /sqlite/.test(result.out))
-    check('list: writes are off', /\bno\b/.test(result.out))
-    check('list: a secret is stored', /stored/.test(result.out))
-  }
-
-  {
-    const result = run(work, ['list', '--json'])
-    equal('list --json: exits 0', result.status, 0)
-    let parsed = null
-    try {
-      parsed = JSON.parse(result.out)
-    } catch {
-      parsed = null
-    }
-    check('list --json: parses', parsed !== null, result.out.slice(0, 120))
-    if (parsed) {
-      equal('list --json: one source', parsed.datasources.length, 1)
-      equal('list --json: readOnly defaults on', parsed.datasources[0].readOnly, true)
-      equal('list --json: allowDdl defaults off', parsed.datasources[0].allowDdl, false)
-      equal('list --json: the secret is present but not printed', parsed.datasources[0].hasSecret, true)
-      check(
-        'list --json: the password itself never appears',
-        !result.out.includes('correct horse battery staple'),
-        'the password leaked into list output',
-      )
-    }
-  }
-
-  {
-    // The stored password must never be readable from the registry on disk.
-    const registry = readFileSync(path.join(work, 'datasources.json'), 'utf8')
-    check(
-      'storage: the password is not in datasources.json',
-      !registry.includes('correct horse battery staple'),
-    )
-    const secrets = readFileSync(path.join(work, 'secrets.json'), 'utf8')
-    const sealed = JSON.parse(secrets).secrets?.shop
-    const envelope = sealed && (sealed.password || sealed['#password'])
-    check('storage: the secret is sealed', typeof envelope === 'string' && envelope.startsWith('v1.'))
-    check(
-      'storage: the plaintext is not in secrets.json',
-      !secrets.includes('correct horse battery staple'),
-    )
-  }
-
-  if (sqlitePython) {
-    const result = run(work, ['test', 'shop'])
-    equal('test: exits 0', result.status, 0)
-    check('test: reports ok', /\bok\b/.test(result.out))
-    check('test: names the target', /shop\.db/.test(result.out))
-  }
-
-  {
-    // A repeated connection is refused, and the message points at the existing
-    // source so the user is not left guessing.
-    const result = run(
-      work,
-      ['add', '--kind', 'sqlite', '--file', sqliteFile, '--id', 'shop2'],
-      { input: '\n' },
-    )
-    check('add: a duplicate connection is refused', result.status !== 0)
-    check('add: the duplicate names the existing id', /\bShop\b/.test(result.err), result.err)
-  }
-
-  {
-    // A write-enabled source is moved onto a different database file. The
-    // permissions belonged to the old connection and must not carry over.
-    const first = path.join(work, 'shop.db')
-    const moved = path.join(work, 'shop-two.db')
-    if (existsSync(sqlitePython || '')) {
-      // The fixture interpreter built the original DB; reuse it for the second.
-      spawnSync(sqlitePython, [
-        '-c',
-        'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("create table t(id integer primary key)")\nc.commit()\nc.close()\n',
-        moved,
-      ], { encoding: 'utf8' })
-    }
-    // Open writes directly in the registry: the CLI gate needs a TTY, which the
-    // test harness deliberately does not provide.
-    const registryFile = path.join(work, 'datasources.json')
-    const registry = JSON.parse(readFileSync(registryFile, 'utf8'))
-    const row = (registry.datasources || []).find((item) => item.id === 'shop')
-    if (row) {
-      row.readOnly = false
-      row.allowDdl = true
-      writeFileSync(registryFile, JSON.stringify(registry, null, 2), 'utf8')
-    }
-    const before = run(work, ['list', '--json'])
-    let beforeRow = null
-    try { beforeRow = JSON.parse(before.out).datasources.find((item) => item.id === 'shop') } catch {}
-    check('edit: fixture source is writable before the move', beforeRow && beforeRow.readOnly === false && beforeRow.allowDdl === true)
-
-    const result = run(work, ['edit', 'shop', '--file', moved])
-    equal('edit: moving the target exits 0', result.status, 0)
-    check('edit: reports the permission reset', /write access reset \(readOnly=true, allowDdl=false\)/.test(result.out), result.out)
-    // The advice must name both steps that writes need. Naming only the global
-    // switch left the source read-only, so following it changed nothing.
-    check('edit: the way back names read-only shop off', /read-only shop off/.test(result.out), result.out)
-    check('edit: the way back names the global switch', /allow-write on/.test(result.out), result.out)
-    const writeLines = result.out.split('\n').filter((line) => /allow-write on/.test(line))
-    check('edit: the global switch is not offered as the whole answer', writeLines.every((line) => !/allow-ddl/.test(line)), writeLines.join(' | '))
-    check('edit: DDL is described as optional', /optional/.test(result.out) && /only if you need/.test(result.out), result.out)
-    const after = run(work, ['list', '--json'])
-    let afterRow = null
-    try { afterRow = JSON.parse(after.out).datasources.find((item) => item.id === 'shop') } catch {}
-    check('edit: readOnly restored on disk', afterRow && afterRow.readOnly === true)
-    check('edit: allowDdl cleared on disk', afterRow && afterRow.allowDdl === false)
-
-    // Restore the original file path for the tests that follow.
-    run(work, ['edit', 'shop', '--file', sqliteFile])
-  }
-
-  {
-    const result = run(work, ['remove', 'shop'])
-    equal('remove: exits 0', result.status, 0)
-    check('remove: names what went', /removed shop/.test(result.out))
-    const after = run(work, ['list'])
-    check('remove: the source is gone', !/\bshop\b/.test(after.out))
-  }
+  // An unknown word that was never a command still gets the plain answer.
+  const result = run(work, ['frobnicate'])
+  equal('unknown command: is a usage error', result.status, 2)
+  check('unknown command: says so', /unknown command: frobnicate/.test(result.err), result.err)
 }
 
 /* ---------------------------------------------------------- client config */
@@ -795,7 +563,7 @@ if (existsSync(sqliteFile)) {
   // `dsh-db-mcp setup` and then starts the launcher is the behavioural proof.
   const source = readFileSync(cliFile, 'utf8')
   const setup = source.slice(source.indexOf('async function commandSetup'))
-  const end = setup.indexOf('async function commandList')
+  const end = setup.indexOf('async function commandMcp')
   const body = end === -1 ? setup : setup.slice(0, end)
   /* The pointer writer is shared with the standalone page and lives in
      src/host.js, so the call now names the runtime directory and the version. */
@@ -805,12 +573,6 @@ if (existsSync(sqliteFile)) {
     body.slice(-400),
   )
   check('setup: does not record an npx cache path', /isNpxCache\(PACKAGE_ROOT\)/.test(body))
-
-  // The allow-ddl confirmation used to claim DDL skips the global write switch.
-  // server/engines.py checks allow_write() before readOnly — the prompt must not
-  // tell people the opposite, or they will enable DDL and be blocked anyway.
-  check('allow-ddl: the prompt does not claim DDL skips the global switch', !/DDL does not need the global write switch/.test(source))
-  check('allow-ddl: the prompt states the global switch is required', /DDL needs the global write switch on/.test(source))
 }
 
 /* ------------------------------------------------- writing real config files */
@@ -912,67 +674,6 @@ if (existsSync(sqliteFile)) {
   }
 
   rmSync(home, { recursive: true, force: true })
-}
-
-/* ------------------------------------------------------------ dbeaver import */
-
-{
-  const result = run(work, ['import', 'mysql'])
-  equal('import: only dbeaver is accepted', result.status, 2)
-  check('import: says so', /only `import dbeaver`/.test(result.err))
-}
-
-{
-  const result = run(work, ['import', 'dbeaver', '--ids', 'no-such-id'])
-  check('import --ids: an unknown id is refused', result.status !== 0)
-  check('import --ids: names the id', /no-such-id/.test(result.err))
-}
-
-{
-  // A scan against a made-up DBeaver home. `--ids` takes the generated id, but
-  // a person reads the name off the list, so both have to work — and the id has
-  // to be visible on the list in the first place.
-  const home = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-dbeaver-'))
-  const workspace = path.join(home, 'DBeaverData', 'workspace6', 'General', '.dbeaver')
-  mkdirSync(workspace, { recursive: true })
-  const first = path.join(home, 'one.db')
-  const second = path.join(home, 'two.db')
-  writeFileSync(
-    path.join(workspace, 'data-sources.json'),
-    JSON.stringify({
-      folders: {},
-      connections: {
-        'sqlite-a': {
-          provider: 'sqlite',
-          driver: 'sqlite_jdbc',
-          name: 'First Sample',
-          configuration: { database: first, url: `jdbc:sqlite:${first}`, configurationType: 'MANUAL' },
-        },
-        'sqlite-b': {
-          provider: 'sqlite',
-          driver: 'sqlite_jdbc',
-          name: 'Second Sample',
-          configuration: { database: second, url: `jdbc:sqlite:${second}`, configurationType: 'MANUAL' },
-        },
-      },
-    }),
-  )
-  const env = { APPDATA: home, USERPROFILE: home, HOME: home }
-
-  const listed = run(work, ['import', 'dbeaver'], { env })
-  check('import: the list names each connection', /First Sample/.test(listed.out), listed.out.slice(0, 200))
-  check('import: the list shows the id `--ids` wants', /id: sqlite-a/.test(listed.out), listed.out.slice(0, 240))
-
-  const byName = run(work, ['import', 'dbeaver', '--ids', 'Second Sample'], { env })
-  equal('import --ids: a name selects the connection', byName.status, 0)
-  check('import --ids: reports what it imported', /second-sample/.test(byName.out), byName.out.slice(0, 240))
-  rmSync(home, { recursive: true, force: true })
-}
-
-{
-  // Imported rows are ordinary data sources afterwards.
-  const listed = run(work, ['list'])
-  check('import: the imported source is listed', /second-sample/.test(listed.out), listed.out.slice(0, 240))
 }
 
 rmSync(work, { recursive: true, force: true })
