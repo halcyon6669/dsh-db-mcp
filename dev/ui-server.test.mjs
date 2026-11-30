@@ -754,6 +754,26 @@ async function main() {
     }
   }
 
+  /* --- 4a. a bare stdio entry commands a string, not a probe record ------ */
+  {
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      /* A bare stdio entry — the one the DSH panel still offers — used to put
+         the Python probe's result record where a command string belongs, so the
+         client file said `[object Object]` and could not start. `detectPython`
+         answers `{ok, command, version, attempts}` on purpose: the panel shows
+         why each candidate failed. */
+      const bare = await app.host.cli.stdioEntry({ preview: true })
+      check('a bare stdio entry commands a string', typeof bare.command === 'string', `typeof=${typeof bare.command}`)
+      check('a bare stdio entry commands no probe record', bare.command !== '[object Object]' && !/^\{/.test(bare.command), String(bare.command))
+      check('a bare stdio entry still names a script', Array.isArray(bare.args) && String(bare.args[0]).endsWith('main.py'), JSON.stringify(bare.args))
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
   /* --- 5. static files are public, and only the ones we ship ------------ */
   {
     const box = sandbox()

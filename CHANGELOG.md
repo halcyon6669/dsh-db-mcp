@@ -22,7 +22,12 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
-- **The standalone page could rewrite the settings DSH depends on.** It shares one
+- **A bare stdio entry could carry the Python probe's result record as its command.**
+  `detectPython` answers with `{ok, command, version, attempts}` — the panel shows why
+  each candidate failed — and that record was used where a command string belongs, so a
+  client config written without the launcher said `"[object Object]"` and could not
+  start. The record is unwrapped to its `command`, and the entry still falls back to
+  `"python"`.- **The standalone page could rewrite the settings DSH depends on.** It shares one
   runtime directory with any DSH that uses it, and `POST /settings` accepted every field:
   the page could switch tools off and move the HTTP port, so a DSH install sharing the
   directory would start behaving differently because someone clicked in a page that runs

@@ -185,7 +185,9 @@ the stdio form is the useful one.
 ```
 
 Not a Python path, and not `src/cli.js` under a versioned directory: both would be
-frozen at the version that wrote them. The launcher is a small script in the runtime
+frozen at the version that wrote them. (A bare stdio entry without the launcher is still
+available to the DSH panel, and its `command` is a string — the interpreter a probe
+reported — never the probe's own result record.) The launcher is a small script in the runtime
 directory that resolves the installed package **at every start** and then hands over to
 `dsh-db-mcp mcp`. It needs `node` on the client's `PATH` — the same Node that ran
 `npm install -g`.

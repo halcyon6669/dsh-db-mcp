@@ -169,7 +169,8 @@ dsh-db-mcp client-config codex --print    # 只打印，不写
 不是 Python 路径，也不是某个带版本号的目录下的 `src/cli.js`：那两者都会被写它们的那
 个版本冻住。启动器是运行目录里的一个小脚本，**每次启动时**重新解析已安装的包，然后
 交给 `dsh-db-mcp mcp`。它需要客户端进程的 `PATH` 上有 `node`——就是跑
-`npm install -g` 的那个 Node。
+`npm install -g` 的那个 Node。（不带启动器的裸 stdio 条目仍然留给 DSH 面板用，它的
+`command` 是一个字符串——探测出来的解释器路径——不会把探测结果那个对象写进去。）
 
 ### 启动器去哪里找包
 

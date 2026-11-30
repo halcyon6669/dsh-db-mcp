@@ -2612,13 +2612,19 @@ export function createHost(options = {}) {
     const live = bridge.httpStatus();
     const venvPython = join(dir, ".venv", "Scripts", "python.exe");
     const venvPosix = join(dir, ".venv", "bin", "python");
+    /* `detectPython` answers with a record — `{ok, command, version, attempts}` —
+       not with a path, because the panel wants to show why each candidate failed.
+       Using that record as the command put `[object Object]` in the client's
+       configuration file, which no client can run. The record is unwrapped here,
+       so what lands in the file is always a string: the live endpoint's
+       interpreter, the venv one, or the command that probed successfully. */
     const interpreter =
       live.python ||
       (existsSync(venvPython)
         ? venvPython
         : existsSync(venvPosix)
           ? venvPosix
-          : await detectPython(config, pythonCache));
+          : ((await detectPython(config, pythonCache)) || {}).command || null);
     const entry = join(
       options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
       "server",
