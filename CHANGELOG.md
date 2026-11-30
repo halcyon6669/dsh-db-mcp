@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-01
+
 ### Breaking
 - **Ten command-line commands are gone, and no flag can bring them back.** If a script,
   a Makefile or a shell history still calls `add`, `list`, `edit`, `remove`, `test`,
@@ -1728,7 +1730,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.10...v1.0.0
