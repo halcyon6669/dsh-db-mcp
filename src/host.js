@@ -53,7 +53,7 @@ const PLUGIN_NAME = "dsh-db-mcp";
 // every start, so an npm upgrade never needs a client-config rewrite.
 const INSTALL_POINTER_FILE = "install.json";
 const LAUNCHER_FILE = "dsh-db-mcp-launcher.mjs";
-const PLUGIN_VERSION = "2.0.0";
+const PLUGIN_VERSION = "2.0.1";
 const SCHEMA_VERSION = 1;
 const REGISTRY_FILE = "datasources.json";
 const SECRETS_FILE = "secrets.json";

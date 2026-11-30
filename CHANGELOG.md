@@ -1530,7 +1530,7 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...HEAD
 [2.0.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.10...v1.0.0
