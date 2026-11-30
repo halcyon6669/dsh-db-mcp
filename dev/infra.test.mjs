@@ -503,5 +503,39 @@ check(
   `single=${/manual:\s*true/.test(testBody)} batch=${/manual:\s*true/.test(batchBody)}`,
 )
 
+/**
+ * The workflows install the packed tarball and then run the installed command.
+ * Those lines are the only place in the repository that names a subcommand from
+ * outside `src/cli.js`, so retiring a command leaves them behind: the CI job
+ * died at "The installed command runs the installed package" with a bare
+ * `exit code 2`, and the same stale line sat in the release workflow, where it
+ * would have failed a tag push AFTER the version was already spent.
+ *
+ * The command list is read from `src/cli.js` itself rather than repeated here,
+ * so this cannot drift from the real dispatch. Only subcommand calls are
+ * checked — `--help`, the client name and the flags are not commands.
+ */
+const cliSource = await readFile(join(root, 'src', 'cli.js'), 'utf8')
+const dispatch = cliSource.slice(cliSource.indexOf('async function main()'))
+const commands = new Set([...dispatch.matchAll(/case\s+"([^"]+)":/g)].map((m) => m[1]))
+/* `rm` is an alias of `remove`, not a separate word a workflow should use. */
+check(
+  'workflows: the command list came from the dispatcher, not a copy',
+  commands.size >= 4 && commands.has('setup') && commands.has('client-config'),
+  `found ${commands.size}: ${[...commands].join(', ')}`,
+)
+for (const file of ['ci.yml', 'publish.yml']) {
+  const text = await readFile(join(root, '.github', 'workflows', file), 'utf8')
+  const used = [...text.matchAll(/^\s*(\S*)dsh-db-mcp\s+([a-z][a-z-]*)/gm)]
+    .map((m) => m[2])
+    .filter((word) => !word.startsWith('-'))
+  const stale = used.filter((word) => !commands.has(word))
+  check(
+    `workflows: ${file} only calls subcommands that exist`,
+    stale.length === 0,
+    stale.length ? `no such command: ${[...new Set(stale)].join(', ')}` : '',
+  )
+}
+
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1
