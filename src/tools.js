@@ -73,6 +73,70 @@ function renderTrace(value) {
     const line = `${step.index}. ${step.table}.${step.condition ? step.condition.column : ''}  ${count}${label ? `  [${label}]` : ''}${fanout}${when}`
     return line
   })
+  // The traced key itself never goes into the text: only the column names do.
+  // An agent reading this should see the shape of the walk and its decisions,
+  // not the customer's order number or amount.
+  const traced = String(value.value == null ? '' : value.value)
+
+  // A scene read is a business story, not a list of SQL steps. Say which stage
+  // each table fills, how it was found, and what it read — but never a sample
+  // cell equal to the key the reader typed.
+  const stages = value.stages || {}
+  const stageRows = Array.isArray(stages.rows) ? stages.rows : []
+  if (stageRows.length) {
+    lines.push('')
+    lines.push(`stages (${stages.scene || 'scene'}, business order):`)
+    for (const row of stageRows) {
+      const locate = row.locate || 'edge'
+      const count = row.pendingConfirm
+        ? 'pending approval'
+        : row.incomplete
+        ? 'unfinished (timed out)'
+        : row.missed
+        ? 'not found'
+        : `${row.found || 0} row(s)`
+      const notes = []
+      if (row.status !== undefined && row.status !== null && row.status !== '') notes.push(String(row.status))
+      if (row.amount !== undefined && row.amount !== null) notes.push(`amount ${row.amount}`)
+      if (row.time !== undefined && row.time !== null) notes.push(`at ${row.time}`)
+      notes.push(`by ${locate}`)
+      lines.push(`  ${row.stage || row.table}: ${count}  [${notes.join(' · ')}]`)
+      const sample = row.sample || {}
+      const cells = (Array.isArray(sample.rows) && sample.rows[0]) || []
+      const shown = cells
+        .filter((cell) => String(cell == null ? '' : cell) !== traced)
+        .slice(0, 4)
+        .map((cell) => String(cell == null ? 'NULL' : cell))
+      if (shown.length) lines.push(`    sample: ${shown.join(' | ')}`)
+    }
+  }
+  const weak = Array.isArray(stages.weak) ? stages.weak : []
+  if (weak.length) {
+    lines.push('weak matches (shown, never walked):')
+    for (const row of weak) {
+      lines.push(`  ${row.stage || row.table}: ${row.found || 0} row(s) — ${row.matchRule || 'loose match'}${row.inTruncated ? '  [value list truncated]' : ''}`)
+    }
+  }
+  const other = Array.isArray(stages.other) ? stages.other : []
+  if (other.length) {
+    lines.push(`other tables reached: ${other.map((row) => row.table).join(', ')}`)
+  }
+
+  // A refused scan is a decision the reader has to make. Its id is a query id
+  // (alias:/weak:), NOT a relation edge — never offer it for feedback_relation.
+  const confirmTargets = Array.isArray(value.confirmTargets) ? value.confirmTargets : []
+  if (confirmTargets.length) {
+    lines.push('refused scans (tick to approve, then re-run):')
+    for (const item of confirmTargets) {
+      const rows = typeof item.rowEstimate === 'number' ? ` (~${item.rowEstimate} rows)` : ''
+      lines.push(`  ${item.table}.${item.column} [${item.edge}]: ${item.reason || 'expensive scan'}${rows}`)
+    }
+  }
+  const outside = Array.isArray(value.outside) ? value.outside : []
+  if (outside.length) {
+    lines.push(`outside the scene (not walked): ${outside.map((item) => item.table).join(', ')}`)
+  }
+
   const tail = []
   const pending = Array.isArray(value.pending) ? value.pending : []
   for (const item of pending) {
@@ -141,6 +205,28 @@ export function renderResult(value) {
       }
       const isolated = scene.isolated || [];
       if (isolated.length) lines.push(`  no join reaches: ${isolated.join(', ')}`);
+      const stages = (scene.stages || []).map((s) => `${s.name} (${s.table}, ${s.locate || 'edge'})`);
+      if (stages.length) lines.push(`  stages: ${stages.join(', ')}`);
+      const aliases = scene.aliases || {};
+      const aliasNames = Object.keys(aliases);
+      if (aliasNames.length) {
+        for (const name of aliasNames) {
+          const cols = (aliases[name] || []).map((c) => `${c.table}.${c.column}`).join(', ');
+          lines.push(`  business key ${name}${scene.inputAlias === name ? ' [input]' : ''}: ${cols}`);
+        }
+      }
+      const weakMatch = scene.weakMatch || [];
+      if (weakMatch.length) {
+        for (const w of weakMatch) {
+          lines.push(`  weak link: ${w.fromStage}.${w.fromColumn} -> ${w.toColumn} (${w.op || 'eq'}${w.op === 'within_minutes' ? ` ${w.minutes || 60}m` : ''})`);
+        }
+      }
+      const costly = scene.costly || [];
+      if (costly.length) {
+        for (const c of costly) {
+          lines.push(`  costly join: ${c.table}.${c.column}${typeof c.rowEstimate === 'number' ? ` (~${c.rowEstimate} rows)` : ''}${c.reason ? ` — ${c.reason}` : ''}`);
+        }
+      }
     }
     lines.push('');
     lines.push('pass the scene name as `scene` to trace_by_key to walk only these tables');
@@ -324,6 +410,25 @@ function safeParameters(inputSchema) {
 }
 
 /**
+ * Whether one call counts as a success in the audit log.
+ *
+ * A tool reports a failure two ways: by raising (the Host catches it and passes
+ * `error`) or by returning `{"ok": false, "error": {...}}` as ordinary data.
+ * The second shape is what a refused write looks like, and the MCP envelope's
+ * own `isError` stays false for it, so the payload has to be consulted — the
+ * Python writer in `server/audit.py` reads it the same way, and both writers
+ * must agree or the same call would be logged two different ways depending on
+ * who spawned the server.
+ */
+export function auditOk(outcome, error) {
+  if (error) return false;
+  if (outcome && outcome.isError === true) return false;
+  const parsed = outcome && outcome.parsed;
+  if (parsed && typeof parsed === 'object' && parsed.ok === false) return false;
+  return true;
+}
+
+/**
  * @param {object} options
  * @param {any} options.ctx host context (needs `tools` and `logger`/`console`)
  * @param {object} options.config plugin config
@@ -395,7 +500,7 @@ export function createBridge({
       at: new Date().toISOString(),
       tool: `${TOOL_PREFIX}${name}`,
       datasource: typeof call.datasource === 'string' ? call.datasource : null,
-      ok: !error && !(outcome && outcome.isError === true),
+      ok: auditOk(outcome, error),
       ms: Date.now() - startedAt,
       // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
       // An outside client never reaches the Host — the Python child logs it and
@@ -410,7 +515,13 @@ export function createBridge({
       // A write reports how many rows it touched; a read reports how many came back.
       const rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
       if (typeof rows === 'number') entry.rows = rows;
-      if (parsed && parsed.error && parsed.error.code) entry.code = parsed.error.code;
+      // A refusal travels as data, so the code and the sentence live in the
+      // payload — the same fields the Python writer lifts out of it.
+      const failure = parsed && parsed.error;
+      if (failure && typeof failure === 'object') {
+        if (failure.code) entry.code = failure.code;
+        if (failure.message) entry.error = String(failure.message);
+      }
     }
     try {
       void audit(entry);
@@ -429,7 +540,7 @@ export function createBridge({
       if (!active || !active.running) {
         throw new McpError('the database MCP server is not running', { code: 'not_running' });
       }
-      const result = await active.callTool(name, withRowLimit(name, args), {
+      const result = await active.callTool(name, await withRowLimit(name, args), {
         timeoutMs: TOOL_TIMEOUT_MS,
       });
       if (audited) auditEntry(name, args, startedAt, result, null, caller);
@@ -551,12 +662,33 @@ export function createBridge({
 
   let rowLimits = { sampleRows: 20, maxRows: 200 };
 
-  function withRowLimit(name, args) {
+  /**
+   * The row limits in force right now.
+   *
+   * Read from `settings.json` on every call instead of once at start-up: the
+   * panel writes that file, and a process the user is not going to restart (the
+   * one an outside client owns, and the Host's own child too) has to see the
+   * change on the next call, not the next boot.
+   */
+  async function currentRowLimits() {
+    if (!settings) return rowLimits;
+    const live = await settings().catch(() => null);
+    const limits = live && live.limits ? live.limits : {};
+    const next = {};
+    for (const [name, rule] of Object.entries(ROW_LIMIT_TOOLS)) {
+      const value = limits[rule.key];
+      if (Number.isInteger(value)) next[rule.key] = Math.min(Math.max(value, rule.min), rule.max);
+    }
+    return { ...rowLimits, ...next };
+  }
+
+  async function withRowLimit(name, args) {
     const rule = ROW_LIMIT_TOOLS[name];
     if (!rule) return args;
     const explicit = args[rule.argument];
     if (explicit !== undefined && explicit !== null && explicit !== '') return args;
-    const value = rowLimits[rule.key];
+    const limits = await currentRowLimits();
+    const value = limits[rule.key];
     if (!Number.isInteger(value)) return args;
     return { ...args, [rule.argument]: value };
   }
@@ -565,7 +697,8 @@ export function createBridge({
    * What the panel shows: every tool the server offers, its purpose, and whether
    * it is currently published to the agent.
    */
-  function toolCatalog() {
+  async function toolCatalog() {
+    const limits = await currentRowLimits();
     const tools = catalog.map((tool) => {
       const rule = ROW_LIMIT_TOOLS[tool.name];
       return {
@@ -578,7 +711,7 @@ export function createBridge({
           ? {
               key: rule.key,
               argument: rule.argument,
-              value: rowLimits[rule.key],
+              value: limits[rule.key],
               min: rule.min,
               max: rule.max,
             }
@@ -677,8 +810,6 @@ export function createBridge({
       throw new McpError(`server/main.py not found under ${packageDir}`, { code: 'server_missing' });
     }
     const current = settings ? await settings().catch(() => ({ allowWrite: false })) : { allowWrite: false };
-    const allowWrite = current && current.allowWrite === true;
-    const textPolicy = current && current.textPolicy ? current.textPolicy : 'auto';
     disabledTools = Array.isArray(current && current.disabledTools)
       ? current.disabledTools.map((name) => String(name || '').trim()).filter(Boolean)
       : [];
@@ -698,12 +829,14 @@ export function createBridge({
         command: candidate,
         args: [entry],
         cwd: join(packageDir, 'server'),
+        /* The write switch and the text policy are deliberately *not* passed
+           here: this child re-reads `settings.json` on every call, so a panel
+           change reaches it without a restart. Pinning them at spawn time is
+           what used to make `allowWrite` stale until the process was replaced. */
         env: {
           PYTHONIOENCODING: 'utf-8',
           PYTHONUTF8: '1',
           DB_MCP_RUNTIME: runtimeDir,
-          DB_MCP_ALLOW_WRITE: allowWrite ? '1' : '0',
-          DB_MCP_TEXT_POLICY: textPolicy,
         },
         label: `db-mcp (${candidate})`,
       });
@@ -909,19 +1042,16 @@ export function createBridge({
       return httpStatus();
     }
     const entry = serverEntry(packageDir);
-    const current = settings ? await settings().catch(() => ({ allowWrite: false })) : { allowWrite: false };
     const child = spawn(python, [entry, '--http', '--host', host, '--port', String(bindPort), '--path', HTTP_PATH], {
       cwd: join(packageDir, 'server'),
+      /* As in `boot()`: the switches come from `settings.json` per call, so they
+         are not pinned here. What *is* set is `DB_MCP_AUDIT`, because this child
+         serves clients that never pass through the Host and therefore has to
+         write its own lines. */
       env: childEnvironment({
         PYTHONIOENCODING: 'utf-8',
         PYTHONUTF8: '1',
         DB_MCP_RUNTIME: runtimeDir,
-        DB_MCP_ALLOW_WRITE: current && current.allowWrite === true ? '1' : '0',
-        DB_MCP_TEXT_POLICY: current && current.textPolicy ? current.textPolicy : 'auto',
-        // This child serves clients that never pass through the Host, so it has
-        // to write its own audit lines. The stdio child deliberately does not
-        // get this: the Host records those calls, and one call must not be
-        // logged twice.
         DB_MCP_AUDIT: '1',
       }),
       windowsHide: true,
@@ -962,10 +1092,11 @@ export function createBridge({
   }
 
   /**
-   * Restart the HTTP process in place, so a settings change that the child reads
-   * at start-up (`allowWrite`) takes effect there too. Only does anything when an
-   * endpoint is already running: a stopped one stays stopped, because the panel
-   * decides when to listen, not a settings write.
+   * Restart the HTTP process in place, keeping its port.
+   *
+   * Settings no longer need this — the child re-reads them per call — so it is
+   * only for an operator who wants the process itself replaced. A stopped
+   * endpoint stays stopped, because the panel decides when to listen.
    */
   async function restartHttp() {
     const previous = httpState;

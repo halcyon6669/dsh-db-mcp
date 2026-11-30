@@ -1,0 +1,507 @@
+/**
+ * Regression guards for the test infrastructure itself.
+ *
+ * `docs/development.md` names two traps that have bitten this repository
+ * before. Both fixes are in place, but nothing failed if someone undid them —
+ * these two checks are that missing alarm.
+ *
+ *   1. `dev/selftest.mjs` takes `--dir=<path>`. The value has to be sliced off
+ *      the flag before it is used as a directory; passing the whole argument on
+ *      creates a folder literally named `--dir=C:\...` next to the caller and
+ *      the run looks fine while writing somewhere it was told not to.
+ *   2. Line-anchored regexes must tolerate a trailing `\r`. Windows checkouts
+ *      with `core.autocrlf` hand the reader CRLF files, and an anchored `$`
+ *      then matches nothing at all — the parser returns zero statements for a
+ *      project full of joins. The `\r` half of that lives in
+ *      `dev/sources.test.py` (a CRLF mapper has to scan the same as an LF one);
+ *      the built artifact is guarded by `dev/build-client.mjs --check`.
+ *
+ * Run through `npm test`.
+ */
+import { execFile, execFileSync } from 'node:child_process'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
+
+const run = promisify(execFile)
+const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
+
+let pass = 0
+let fail = 0
+function check(name, condition, detail = '') {
+  if (condition) {
+    pass += 1
+    console.log(`  ok   ${name}`)
+  } else {
+    fail += 1
+    console.log(`  FAIL ${name}${detail ? ` — ${detail}` : ''}`)
+  }
+}
+
+/**
+ * The selftest writes into the directory it is given and deletes it again on a
+ * clean run, so `--keep` is what makes the result inspectable. A run without it
+ * still proves the point: a mis-sliced `--dir=` leaves a stray folder behind and
+ * the kept directory would not exist at all.
+ */
+const scratch = await mkdtemp(join(tmpdir(), 'dbmcp-infra-'))
+const target = join(scratch, 'runtime dir')
+try {
+  const { stdout } = await run(process.execPath, ['dev/selftest.mjs', `--dir=${target}`, '--keep'], {
+    cwd: root,
+    timeout: 120_000,
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  const kept = await stat(target).catch(() => null)
+  check(
+    'selftest: --dir= is read as a path, not passed through as a flag',
+    Boolean(kept && kept.isDirectory()),
+    `no directory at ${target}; tail: ${stdout.trim().split('\n').slice(-2).join(' | ')}`,
+  )
+
+  const entries = await readdir(root)
+  const strays = entries.filter((entry) => entry.startsWith('--dir'))
+  check('selftest: a --dir= run leaves no folder named after the flag', strays.length === 0, strays.join(', '))
+
+  check('selftest: the run itself finishes green', /checks passed/.test(stdout) && !/FAIL /.test(stdout), stdout.trim().split('\n').slice(-1)[0])
+} finally {
+  await rm(scratch, { recursive: true, force: true })
+}
+
+/**
+ * The catalog refresh limits are needed by three layers: `server/store.py` obeys
+ * them, `src/host.js` clamps them, the panel renders them. Three hand-kept copies
+ * drift silently — the panel would accept 3000 ms while the server clamped 5000.
+ * So the numbers live in `server/catalog-limits.json` and this block proves every
+ * layer reads that file instead of stating its own.
+ */
+const limitsFile = JSON.parse(await readFile(join(root, 'server', 'catalog-limits.json'), 'utf8'))
+const storeSource = await readFile(join(root, 'server', 'store.py'), 'utf8')
+const hostSource = await readFile(join(root, 'src', 'host.js'), 'utf8')
+const clientSource = await readFile(join(root, 'client.parts', 'app.js'), 'utf8')
+
+check(
+  'limits: server/store.py reads the shared file',
+  /CATALOG_LIMITS_FILE\s*=\s*Path\(__file__\)\.resolve\(\)\.parent \/ "catalog-limits\.json"/.test(storeSource),
+)
+
+const storeFallback = /_FALLBACK_LIMITS\s*=\s*\{[\s\S]{0,200}?"defaults":\s*\{([^}]*)\}/.exec(storeSource)
+// Every key in the file, not a hand-picked pair: a fifth limit added to
+// `catalog-limits.json` must be added to both fallbacks too, and a check that
+// names the keys it knows about would let the new one drift in silence.
+const defaultKeys = Object.keys(limitsFile.defaults)
+check(
+  'limits: the store fallback still matches the file',
+  Boolean(storeFallback) &&
+    defaultKeys.every(
+      (key) =>
+        Number(new RegExp(`"?${key}"?\\s*:\\s*(\\d+)`).exec(storeFallback[1])?.[1]) ===
+        limitsFile.defaults[key],
+    ),
+  storeFallback ? storeFallback[1].replace(/\s+/g, ' ').trim() : 'no _FALLBACK_LIMITS found',
+)
+
+check(
+  'limits: src/host.js reads the shared file',
+  /CATALOG_LIMIT_FILE = join\([\s\S]{0,160}?"server",\s*"catalog-limits\.json",?\s*\)/.test(hostSource),
+)
+
+const hostFallback = /CATALOG_LIMIT_FALLBACK\s*=\s*\{([\s\S]{0,400}?)\n  \};/.exec(hostSource)
+const hostBody = hostFallback ? hostFallback[1] : ''
+const hostDefaultsOk = defaultKeys.every(
+  (key) => Number(new RegExp(`\\b${key}:\\s*(\\d+)`).exec(hostBody)?.[1]) === limitsFile.defaults[key],
+)
+const hostBoundsOk = Object.keys(limitsFile.bounds).every((key) => {
+  const pair = new RegExp(`\\b${key}:\\s*\\[\\s*(\\d+)\\s*,\\s*(\\d+)\\s*\\]`).exec(hostBody)
+  return Number(pair?.[1]) === limitsFile.bounds[key][0] && Number(pair?.[2]) === limitsFile.bounds[key][1]
+})
+check(
+  'limits: the host fallback still matches the file',
+  Boolean(hostFallback) && hostDefaultsOk && hostBoundsOk,
+  hostFallback ? hostFallback[0].replace(/\s+/g, ' ').slice(0, 200) : 'no CATALOG_LIMIT_FALLBACK found',
+)
+
+check(
+  'limits: the panel states no numbers of its own',
+  /const CATALOG_RULES = catalogRulesFrom\(tools\)/.test(clientSource) &&
+    !/key: 'perTableMs',\s*min: \d+/.test(clientSource) &&
+    !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
+)
+
+/* A shared file only helps if it is in the tarball. `files` listed `server/*.py`
+   and `server/requirements.txt`, so `server/catalog-limits.json` — the one place
+   the three layers read their numbers from — was left out of `npm pack` and an
+   installed copy silently fell back to the constants inside `store.py` and
+   `src/host.js`. The two fallbacks agree today, which is exactly why nothing
+   failed: the next person to edit the JSON would have shipped a package that
+   ignored the edit. Asserted against `files` because that is the list npm uses. */
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
+const ships = Array.isArray(pkg.files) ? pkg.files : []
+const covered = (relative) =>
+  ships.some((entry) => {
+    const pattern = entry.replace(/^\.\//, '')
+    if (!pattern.includes('*')) return relative === pattern || relative.startsWith(`${pattern}/`)
+    const regex = new RegExp(`^${pattern.split('*').map((part) => part.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}$`)
+    return regex.test(relative) || (pattern.endsWith('/**') && relative.startsWith(pattern.slice(0, -3)))
+  })
+
+const mustShip = [
+  'bin/dsh-db-mcp.js',
+  'src/cli.js',
+  'src/host.js',
+  'server/catalog-limits.json',
+  'server/main.py',
+  'server/requirements.txt',
+  'docs/cli.md',
+  'docs/cli.zh.md',
+]
+const missing = mustShip.filter((relative) => !covered(relative))
+check(
+  'packaging: every file the code loads at runtime is in `files`',
+  missing.length === 0,
+  missing.length ? `not matched by "files": ${missing.join(', ')}` : '',
+)
+
+/* The check above names eight paths, and a list of eight paths cannot fail for a
+   ninth file. That is what happened with `server/catalog-limits.json`: it was
+   added to a directory `files` covers by extension, nothing enumerated the
+   directory, and the package shipped without it. So the real question is asked
+   here: every file this checkout would ship from a shipped directory has to be
+   named by a `files` pattern, and npm has to agree — a glob that reads correctly
+   but that npm matches differently is the same bug one layer down. */
+const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale']
+
+/* The working tree keeps files that must not reach a user. Each rule is here so
+   that a new exclusion has to be justified instead of being smuggled in by
+   widening a catch-all. `docs/development.md` deliberately keeps the diagrams
+   and `asset/` out of the tarball; bytecode is generated by running the suites. */
+const notShipped = [
+  { rule: /^docs\/[^/]+\.drawio$/, why: 'design documents stay out of the tarball' },
+  { rule: /(^|\/)__pycache__\//, why: 'bytecode is generated' },
+  { rule: /\.pyc$/, why: 'bytecode is generated' },
+  { rule: /(^|\/)(\.DS_Store|Thumbs\.db)$/, why: 'editor and OS noise' },
+]
+
+/* The directory is walked, not `git ls-files`-ed: an untracked file is exactly
+   the moment the mistake is cheapest to catch, and a checkout's ignore rules are
+   not what decides whether a file ships. */
+async function walk(relative) {
+  const found = []
+  for (const entry of await readdir(join(root, relative), { withFileTypes: true })) {
+    const child = `${relative}/${entry.name}`
+    if (entry.isDirectory()) found.push(...(await walk(child)))
+    else if (entry.isFile()) found.push(child)
+  }
+  return found
+}
+
+const onDisk = (await Promise.all(shippedDirs.map(walk))).flat()
+const expectedToShip = onDisk.filter((relative) => !notShipped.some(({ rule }) => rule.test(relative)))
+
+const uncovered = expectedToShip.filter((relative) => !covered(relative))
+check(
+  'packaging: no file in a shipped directory is left out of `files`',
+  uncovered.length === 0,
+  uncovered.length
+    ? `${uncovered.length} not matched by "files": ${uncovered.slice(0, 8).join(', ')}`
+    : '',
+)
+
+/* `npm.cmd` cannot be spawned with execFile on Windows (EINVAL, Node's CVE-2024-27980
+   mitigation), which is the same trap the launcher fell into; going through the
+   shell lets cmd resolve `npm` on PATH and is harmless on POSIX. */
+const packJson = JSON.parse(
+  (
+    await run(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['pack', '--dry-run', '--json'], {
+      cwd: root,
+      shell: true,
+      maxBuffer: 16 * 1024 * 1024,
+    })
+  ).stdout,
+)
+const packed = new Set(packJson[0].files.map((file) => file.path))
+const dropped = expectedToShip.filter((relative) => !packed.has(relative))
+check(
+  'packaging: npm actually puts those files in the tarball',
+  dropped.length === 0,
+  dropped.length ? `${dropped.length} absent from npm pack: ${dropped.slice(0, 8).join(', ')}` : '',
+)
+
+/**
+ * The reveal route exists to show a folder, so its launcher must not be hidden.
+ * Windows applies `windowsHide` to the process it starts: explorer.exe under
+ * `windowsHide: true` creates the window already invisible, and the route still
+ * answers `{ok: true}` — a bug you can only see, never read in a response. The
+ * other spawns in the package are helper processes and keep the flag on, so
+ * this check is scoped to the revealDir body instead of the whole file.
+ */
+const revealStart = hostSource.indexOf('async function revealDir(')
+const revealEnd = hostSource.indexOf('async function listDatasources(')
+/* Comments are stripped first: the comment above the spawn names the wrong
+   value while explaining it, and a check that reads prose would fail on the
+   explanation instead of the code. */
+const revealBody =
+  revealStart >= 0 && revealEnd > revealStart
+    ? hostSource.slice(revealStart, revealEnd).replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+    : ''
+check(
+  'reveal: the launcher is not hidden from the user',
+  /windowsHide:\s*false/.test(revealBody) && !/windowsHide:\s*true/.test(revealBody),
+  revealBody ? 'revealDir spawns with windowsHide: false' : 'no revealDir body found',
+)
+
+/* The trusted publisher recorded on npmjs.org for this package leaves its
+   Environment field blank, and npm compares the `environment` claim inside the
+   OIDC token against that record. A job that declares `environment:` therefore
+   fails at the token exchange with a bare 404 — an error that reads like a
+   permissions problem and sends you looking in the wrong file entirely. The
+   workflow declared `environment: npm-publish` once; nobody noticed because
+   that line only fails on a real publish. This check is the alarm: declaring an
+   environment is a two-sided change, so it has to be deliberate, and the comment
+   beside the record has to say so. */
+const publishYml = await readFile(join(root, '.github', 'workflows', 'publish.yml'), 'utf8')
+const publishJob = publishYml.slice(publishYml.indexOf('\njobs:'))
+const declaredEnvironment = /^\s+environment:\s*(\S.*)$/m.exec(publishJob)
+check(
+  'publish: the job declares no environment the npm trust record does not have',
+  publishYml.includes('\njobs:') && !declaredEnvironment,
+  declaredEnvironment
+    ? `publish.yml declares "${declaredEnvironment[1].trim()}" — change the trusted publisher on npmjs.org in the same breath`
+    : '',
+)
+check(
+  'publish: the header still says the Environment field is blank',
+  /^#\s+Environment:\s*\(leave blank\)$/m.test(publishYml),
+  publishYml.includes('Environment:') ? 'header names an environment' : 'no Environment line in the header',
+)
+
+/* A tag can name any commit — a side branch, a squash that was never merged,
+   one that was force-pushed away. Publishing from such a commit spends the
+   version on a tarball no commit on `main` can reproduce, and the only repair
+   is another release. The workflow blocks that with `merge-base --is-ancestor`,
+   which is worth nothing if the step is quietly edited out, if the checkout
+   goes back to a shallow clone (then every tag looks unmerged), or if the
+   step is moved after the suites (then it fails late, after a long run).
+   Comparing byte offsets in the file text is enough to pin the ordering: the
+   ancestry step must appear before the first `npm run test:` in the file. */
+const ancestryStep = /- name: The tagged commit is on main\b/.exec(publishYml)
+const ancestryBody = ancestryStep
+  ? publishYml.slice(ancestryStep.index, publishYml.indexOf('- name:', ancestryStep.index + 10))
+  : ''
+check(
+  'publish: the tag has to name a commit on main',
+  Boolean(ancestryStep) && /git merge-base --is-ancestor/.test(ancestryBody),
+  ancestryStep ? 'step exists but does not call merge-base --is-ancestor' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the ancestry check runs before any test suite',
+  Boolean(ancestryStep) && ancestryStep.index < publishYml.search(/npm run test:/),
+  ancestryStep ? `step at byte ${ancestryStep.index}` : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the checkout fetches enough history to answer the ancestry check',
+  /uses: actions\/checkout@v\d+[\s\S]{0,400}?fetch-depth:\s*0/.test(publishYml),
+  'the default shallow clone would make every tag look unmerged',
+)
+
+/* A `workflow_dispatch` run is a rehearsal, not a release. It shares every
+   step with the tag push — including `npm publish` — so the two steps that
+   touch the registry must carry an `if` that is false for a manual run.
+   Checking the exact expression matters: `github.ref_type == 'tag'` alone is
+   true when someone chooses an old tag in the manual UI, and deleting the
+   guard would silently publish from a manual run. The ancestry check above is
+   deliberately exempt: it must still run on every trigger (it answers "not a
+   tag, nothing to compare" on a manual run), so no condition is added to it. */
+const publishGuard = "github.event_name == 'push' && github.ref_type == 'tag'"
+function stepBody(name) {
+  const match = new RegExp(`- name: ${name}\\b`).exec(publishYml)
+  if (!match) return ''
+  const next = publishYml.indexOf('- name:', match.index + 10)
+  return publishYml.slice(match.index, next < 0 ? publishYml.length : next)
+}
+const releaseOnly = ['Publish', 'Verify the release landed']
+for (const name of releaseOnly) {
+  const body = stepBody(name)
+  check(
+    `publish: ${name} runs only on a pushed tag`,
+    Boolean(body) && new RegExp(`^\\s+if:\\s*${publishGuard.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(body),
+    body ? 'the step is present but its `if` guard is missing or different' : `no step named ${name} in publish.yml`,
+  )
+}
+check(
+  'publish: the ancestry check has no condition of its own',
+  Boolean(ancestryBody) && !/^\s+if:\s/m.test(ancestryBody),
+  ancestryBody ? 'the ancestry step carries an `if` — it must run on every trigger' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the rehearsal still runs through npm pack --dry-run',
+  /npm pack --dry-run/.test(publishYml) &&
+    publishYml.search(/npm pack --dry-run/) < publishYml.search(/- name: Publish\b/),
+  'the dry run must come before the guarded publish step',
+)
+
+/* Reading the version-check step's YAML is not enough: the fix for a manual
+   run dying at this step lives INSIDE the script (`GITHUB_REF_TYPE != tag`
+   → print why and continue). So actually execute the script three times —
+   a matching tag, a mismatching tag and a non-tag run — with a disposable
+   package.json, and assert the three outcomes. A step with no `if` that still
+   compares on a manual run would fail the third case; a script that skips on
+   a real tag would fail the first two. */
+
+function stepScript(name) {
+  const lines = stepBody(name).split('\n')
+  const idx = lines.findIndex((line) => /^\s+run:\s*\|\s*$/.test(line))
+  if (idx < 0) return ''
+  const indent = (lines[idx].match(/^(\s*)/) || ['', ''])[1].length
+  const body = []
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!line.trim()) {
+      body.push('')
+      continue
+    }
+    const lead = (line.match(/^(\s*)/) || ['', ''])[1].length
+    if (lead <= indent) break
+    body.push(line.slice(indent + 2))
+  }
+  return body.join('\n')
+}
+const versionScript = stepScript('Check the tag matches package.json')
+check(
+  'publish: the version-check step has no step-level `if`',
+  Boolean(versionScript),
+  versionScript ? '' : 'no runnable script found in the version-check step',
+)
+check(
+  'publish: the version-check step has no condition of its own',
+  !/^\s+if:\s/m.test(stepBody('Check the tag matches package.json')),
+  'a step-level `if` here would skip the check on a tag or run it wrongly on a manual trigger',
+)
+
+function findBash() {
+  /* `where.exe bash` on Windows finds System32's WSL shim first: it exists,
+     echoes nothing useful and always exits 1 because WSL is not installed.
+     Probe the known Git Bash locations before trusting anything on PATH, and
+     drop any candidate that cannot echo a sentinel. */
+  const candidates = [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'D:\\software\\Git\\bin\\bash.exe',
+  ]
+  try {
+    const where = process.platform === 'win32' ? 'where.exe' : 'which'
+    const located = execFileSync(where, ['bash'], { encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    for (const hit of located) {
+      if (process.platform === 'win32') {
+        const lower = hit.toLowerCase()
+        /* System32's bash.exe is the WSL shim, and WindowsApps' is a store
+           alias; neither runs a shell here. */
+        if (lower.includes('system32\\bash.exe') || lower.includes('windowsapps\\bash.exe')) continue
+      }
+      candidates.push(hit)
+    }
+  } catch {
+    /* fall through to the known locations */
+  }
+  if (process.platform !== 'win32') {
+    candidates.push('/bin/bash', '/usr/bin/bash')
+  }
+  for (const candidate of candidates) {
+    try {
+      const out = execFileSync(candidate, ['-c', 'echo dbmcp-bash-ok'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      if (out.includes('dbmcp-bash-ok')) return candidate
+    } catch {
+      /* try the next one */
+    }
+  }
+  return null
+}
+const bash = findBash()
+if (!bash) {
+  check('publish: a bash interpreter is available to run the version-check script', false,
+    'CI (ubuntu/macOS/windows) has bash on PATH; a local checkout needs Git Bash')
+} else {
+  const versionScratch = await mkdtemp(join(tmpdir(), 'dbmcp-version-'))
+  try {
+    await writeFile(join(versionScratch, 'package.json'), `${JSON.stringify({ version: '1.2.3' })}\n`)
+    const runVersion = (refType, refName) => {
+      try {
+        const out = execFileSync(bash, ['-c', versionScript], {
+          cwd: versionScratch,
+          env: { ...process.env, GITHUB_REF_TYPE: refType, GITHUB_REF_NAME: refName },
+          encoding: 'utf8',
+          timeout: 20_000,
+          windowsHide: true,
+        })
+        return { code: 0, out: `${out}`.trim() }
+      } catch (error) {
+        return {
+          code: error.status,
+          out: `${error.stdout || ''}${error.stderr || ''}`.trim(),
+        }
+      }
+    }
+    const match = runVersion('tag', 'v1.2.3')
+    check('publish: a tag whose version matches package.json passes', match.code === 0,
+      `exit ${match.code}: ${match.out}`)
+    check('publish: a matching tag still prints the publishing line', /publishing 1\.2\.3/.test(match.out),
+      match.out)
+
+    const wrong = runVersion('tag', 'v9.9.9')
+    check('publish: a tag whose version differs fails with exit 1', wrong.code === 1,
+      `exit ${wrong.code}: ${wrong.out}`)
+    check('publish: the mismatch names the tag and the package version',
+      /v9\.9\.9/.test(wrong.out) && /1\.2\.3/.test(wrong.out), wrong.out)
+
+    const branch = runVersion('branch', 'main')
+    check('publish: a non-tag run passes the version check and says why', branch.code === 0 &&
+      /skipping/i.test(branch.out), `exit ${branch.code}: ${branch.out}`)
+  } finally {
+    await rm(versionScratch, { recursive: true, force: true })
+  }
+}
+
+/**
+ * The panel's Test button and an agent's `test_connection` call reach the same
+ * Python tool, so the only thing separating them is a flag on the request. If
+ * either half of that chain loses it, the button silently starts answering from
+ * the retry window — a failure the user sees but cannot explain. The Python side
+ * is covered by `dev/engines.test.py`; this checks the two JavaScript hops that
+ * would otherwise only fail on a machine with a stalled host.
+ */
+const probeStart = hostSource.indexOf('async function remoteProbe(')
+const probeEnd = hostSource.indexOf('async function testDatasource(')
+const probeBody =
+  probeStart >= 0 && probeEnd > probeStart ? hostSource.slice(probeStart, probeEnd) : ''
+const testStart = hostSource.indexOf('async function testDatasource(')
+/* The body ends at the next top-level `async function`; a plain `function `
+   appears earlier, inside the body's own callback arguments. */
+const testEnd = hostSource.indexOf('\n  async function ', testStart + 10)
+const testBody =
+  testStart >= 0 ? hostSource.slice(testStart, testEnd > testStart ? testEnd : testStart + 4000) : ''
+const batchStart = hostSource.indexOf('if (action === "test")')
+const batchEnd = hostSource.indexOf('if (action ===', batchStart + 10)
+const batchBody =
+  batchStart >= 0 ? hostSource.slice(batchStart, batchEnd > batchStart ? batchEnd : batchStart + 3000) : ''
+check(
+  'probe: a manual press is forwarded to the child',
+  /manual/.test(probeBody) && /args\.manual\s*=\s*true/.test(probeBody),
+  probeBody ? 'remoteProbe forwards manual' : 'no remoteProbe body found',
+)
+check(
+  'probe: the panel test routes say they are manual',
+  /manual:\s*true/.test(testBody) && /manual:\s*true/.test(batchBody),
+  `single=${/manual:\s*true/.test(testBody)} batch=${/manual:\s*true/.test(batchBody)}`,
+)
+
+console.log(`\n${pass}/${pass + fail} checks passed`)
+if (fail > 0) process.exitCode = 1

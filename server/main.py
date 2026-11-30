@@ -131,13 +131,29 @@ mcp = FastMCP(
 )
 
 
+def _row_default() -> int:
+    """The default row cap, re-read per call.
+
+    The panel writes `limits.maxRows` into `settings.json`, and a process that an
+    outside client started cannot be restarted by us — so the number is read here
+    rather than captured when the interpreter came up.
+    """
+    limits = store.load_settings().get("limits")
+    if isinstance(limits, dict):
+        value = limits.get("maxRows")
+        if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+            return min(value, HARD_MAX_ROWS)
+    return DEFAULT_MAX_ROWS
+
+
 def _clamp_rows(limit: Optional[int]) -> int:
+    default = _row_default()
     try:
-        value = int(limit) if limit is not None else DEFAULT_MAX_ROWS
+        value = int(limit) if limit is not None else default
     except (TypeError, ValueError):
-        value = DEFAULT_MAX_ROWS
+        value = default
     if value <= 0:
-        value = DEFAULT_MAX_ROWS
+        value = default
     return min(value, HARD_MAX_ROWS)
 
 
@@ -171,9 +187,10 @@ def _source(profile: dict) -> dict:
         target = config.get("file") or ""
     elif kind == "oracle":
         target = f"{config.get('host')}:{config.get('port') or 1521}/{config.get('serviceName') or config.get('sid') or ''}"
-    elif kind == "gauss" and isinstance(config.get("hosts"), list) and len(config["hosts"]) > 1:
+    elif kind in ("gauss", "mysql", "postgres") and isinstance(config.get("hosts"), list) and len(config["hosts"]) > 1:
+        default_port = config.get("port") or (5432 if kind in ("gauss", "postgres") else 3306)
         nodes = ",".join(str(node.get("host")) for node in config["hosts"] if isinstance(node, dict))
-        target = f"{nodes}:{config.get('port') or 5432}/{config.get('database') or ''}"
+        target = f"{nodes}:{default_port}/{config.get('database') or ''}"
     else:
         target = f"{config.get('host')}:{config.get('port') or ''}/{config.get('database') or ''}"
     return {
@@ -184,6 +201,69 @@ def _source(profile: dict) -> dict:
         "isDefault": bool(profile.get("isDefault")),
         "target": target,
     }
+
+
+def _remember_catalog(profile: dict, tables=(), columns=()) -> None:
+    """Fold metadata just read into the local catalog cache, without querying data.
+
+    `list_tables` contributes table names, `describe_table` contributes typed
+    columns and `discover_relations` contributes column names on both ends. Each
+    call merges into what is already cached, so a walk through the panel builds a
+    usable directory over time, and only the tables this call actually looked at
+    get a fresh read time — a filtered listing cannot make the rest look new.
+
+    The write is best-effort: a broken cache must not turn a successful metadata
+    read into an error. It is not silent, though: a failed write is counted and
+    the last reason kept, so the diagnostics page can explain why previews keep
+    saying "not checked".
+    """
+    touched: list = []
+    payload: dict | None = None
+    try:
+        catalog = store.load_catalog(profile) or {"tables": {}}
+        known = catalog.get("tables")
+        if not isinstance(known, dict):
+            known = {}
+            catalog["tables"] = known
+        typed: dict[str, dict] = {}
+        for name in tables or ():
+            entry = known.setdefault(str(name), {})
+            if not isinstance(entry, dict):
+                entry = {}
+                known[str(name)] = entry
+            entry.setdefault("columns", {})
+            touched.append(str(name))
+        for table, column, type_name in columns or ():
+            entry = known.setdefault(str(table), {})
+            if not isinstance(entry, dict):
+                entry = {}
+                known[str(table)] = entry
+            cols = entry.get("columns")
+            if not isinstance(cols, dict):
+                cols = {}
+                entry["columns"] = cols
+            key = str(column)
+            # A union from foreign keys has no type; never let it erase a type
+            # a describe_table call already recorded for the same column.
+            if key not in cols or cols[key] is None or type_name is not None:
+                cols[key] = type_name
+            typed.setdefault(str(table), {})[key] = cols[key]
+        payload = typed
+    except Exception as error:  # noqa: BLE001 - the cache is an aid, never the answer
+        store.note_catalog_failure(f"{type(error).__name__}: {error}")
+        return
+    # `read` names exactly what this call saw, so save_catalog restamps those
+    # tables and leaves every other table's read time alone.
+    read = [(name, payload.get(name) if payload else None) for name in touched]
+    for table, columns_seen in (payload or {}).items():
+        if all(name != table for name in touched):
+            read.append((table, columns_seen))
+    try:
+        store.save_catalog(profile, catalog, schema=store.catalog_schema(profile), read=read)
+    except Exception as error:  # noqa: BLE001 - report, do not fail the read
+        store.note_catalog_failure(f"{type(error).__name__}: {error}")
+        return
+    store.note_catalog_success()
 
 
 def _inline_profile(kind: str, config: Any, read_only: Optional[bool]) -> dict:
@@ -257,26 +337,34 @@ def _orient(profile: dict, connection, schema: Optional[str], pairs: list[dict])
             ambiguous.append({**item, "reason": "both unique" if left_unique else "neither unique"})
             continue
         parent, child = (left, right) if left_unique else (right, left)
-        found.append(
-            {
-                "table": child["table"],
-                "column": child["column"],
-                "refTable": parent["table"],
-                "refColumn": parent["column"],
-                "name": item.get("name") or f"seen {item['hits']} time(s)",
-            }
-        )
+        row = {
+            "table": child["table"],
+            "column": child["column"],
+            "refTable": parent["table"],
+            "refColumn": parent["column"],
+            "name": item.get("name") or f"seen {item['hits']} time(s)",
+        }
+        # Where the join was read, so the edge itself can point a reader at the
+        # mapper that writes it. The graph is what someone opens weeks later; the
+        # scan report is gone by then.
+        if item.get("places"):
+            row["places"] = list(item["places"])
+        found.append(row)
     return found, ambiguous
 
 
 def _audited(fn):
     """Record one audit line per call, when this process owns the log.
 
-    The Host's wrapper only sees the calls it forwarded itself, so a client pointed
-    straight at the HTTP endpoint would otherwise leave no trace. Every tool goes
-    through here; `audit.record` is a no-op unless the Host set `DB_MCP_AUDIT=1`,
-    which it does for the HTTP child only — so the stdio path keeps exactly one
-    writer and the file never gets two lines for one call.
+    Every tool goes through here, and whoever started this process decides
+    whether the log is ours: the Host sets `DB_MCP_AUDIT=1` for the process it
+    starts for an outside client, and leaves it unset for its own stdio child,
+    whose calls the Host records itself. One call is logged once, by whoever owns
+    it — `audit.record` is a no-op when this process does not.
+
+    The same wrapper refreshes the switches that live in `settings.json`, so a
+    change made in the panel is in force on the next call rather than at the next
+    restart this process may never get.
 
     `functools.wraps` keeps the signature FastMCP reads for the tool schema.
     """
@@ -284,6 +372,7 @@ def _audited(fn):
     @functools.wraps(fn)
     def wrapper(*args, **kwargs):
         started = time.time()
+        engines.apply_settings()
         # FastMCP calls tools by keyword, but a direct call in the tests may not:
         # zip the extra positional ones back onto the parameter names so the
         # recorded line always carries `datasource`, `sql` and `table`.
@@ -314,6 +403,7 @@ def test_connection(
     config: Optional[dict] = None,
     password: Optional[str] = None,
     read_only: Optional[bool] = None,
+    manual: Optional[bool] = None,
 ) -> dict:
     """Log in to a database and run one trivial query, without returning data.
 
@@ -321,6 +411,12 @@ def test_connection(
     `password`, `read_only`) to test a connection that has not been saved yet.
     Returns the server banner, the connected user, the database/schema and how
     long the login took.
+
+    `manual` is set by the panel's Test button and is not something an agent
+    needs: it clears the retry window a previous timeout left on that datasource,
+    so an explicit press always gets a real attempt. Without it the window still
+    answers immediately, which is what keeps a burst of automatic attempts from
+    each waiting out the same deadline.
     """
     try:
         if kind and config is not None:
@@ -329,7 +425,7 @@ def test_connection(
         else:
             profile, secrets = store.resolve(datasource)
             secret = password if password is not None else store.password_of(profile, secrets)
-        result = engines.probe(profile, secret)
+        result = engines.probe(profile, secret, manual=manual is True)
         return {**result, "datasource": _source(profile)}
     except Exception as error:  # noqa: BLE001 - reported as structured data
         payload = _error(error)
@@ -370,6 +466,7 @@ def list_tables(datasource: Optional[str] = None, schema: Optional[str] = None) 
             result = engines.list_tables(profile, connection, schema)
         finally:
             close()
+        _remember_catalog(profile, tables=[t.get("name") for t in (result.get("tables") or []) if isinstance(t, dict)])
         return {"ok": True, "datasource": _source(profile), **result}
     except Exception as error:  # noqa: BLE001
         return _error(error)
@@ -395,6 +492,9 @@ def describe_table(table: str, datasource: Optional[str] = None, schema: Optiona
             result = engines.describe_table(profile, connection, table, schema)
         finally:
             close()
+        _remember_catalog(profile, columns=[
+            (table, c.get("name"), c.get("type")) for c in (result.get("columns") or []) if isinstance(c, dict)
+        ])
         return {"ok": True, "datasource": _source(profile), **result}
     except Exception as error:  # noqa: BLE001
         return _error(error)
@@ -502,6 +602,11 @@ def discover_relations(datasource: Optional[str] = None, schema: Optional[str] =
         finally:
             close()
         result = relations.import_edges(profile, found.get("relations") or [])
+        _remember_catalog(profile, columns=[
+            (r.get("table"), r.get("column"), None) for r in (found.get("relations") or []) if isinstance(r, dict)
+        ] + [
+            (r.get("refTable"), r.get("refColumn"), None) for r in (found.get("relations") or []) if isinstance(r, dict)
+        ])
         return {"ok": True, "datasource": _source(profile), **result}
     except Exception as error:  # noqa: BLE001
         return _error(error)
@@ -611,7 +716,7 @@ def scan_code_relations(
                 key = mining._key(left, right)
                 spot = f"{item['file']}:{item['line']}"
                 bucket = places.setdefault(key, [])
-                if spot not in bucket and len(bucket) < 5:
+                if spot not in bucket and len(bucket) < relations.PLACES_LIMIT:
                     bucket.append(spot)
         for item in mined:
             left = item["left"]
@@ -953,28 +1058,47 @@ def save_scene(
 @mcp.tool()
 @_audited
 def preview_aliases(
-    scene_id: str,
-    value: str,
+    scene_id: Optional[str] = None,
+    value: str = "",
     datasource: Optional[str] = None,
     limit: int = 10,
+    aliases: Optional[dict] = None,
+    tables: Optional[list] = None,
 ) -> dict:
-    """Trial-run a scene's business-key aliases before saving them.
+    """Trial-run business-key aliases against a value, saved or still a draft.
+
+    Pass `aliases` and `tables` to preview what is on screen before it is saved
+    (an explicitly empty aliases object still means "the draft"); leave them out
+    and `scene_id` reads the saved scene. The two-positional-argument call,
+    `preview_aliases(scene_id, value)`, keeps working as before. Only the live
+    catalogue is consulted: columns outside those `tables` are never queried, and
+    nothing here writes a scene file.
 
     For every alias column this reports the live type, a bounded hit count for
     `value`, a few sample values and a warning when the column is missing or its
-    type disagrees with its siblings. Type compatibility is a warning here only
-    — `save_scene` still accepts any structurally valid alias. Sample values and
-    hit counts stay in this return value and are never written to the audit log.
-    The catalog is read live once per call; nothing is cached across sessions.
+    type disagrees with its siblings. `zeroHits` marks a column that was queried
+    and matched nothing — separate from `warning` so the panel can still offer
+    an acknowledgement when several warnings apply. Type compatibility is a
+    warning here only — `save_scene` still accepts any structurally valid alias.
+    Sample values and hit counts stay in this return value and are never written
+    to the audit log. The catalog is read live once per call; nothing is cached.
     """
     try:
         capped = max(1, min(int(limit), PREVIEW_LIMIT))
         profile, (connection, close) = _open(datasource)
         try:
-            chosen = scenes.resolve(profile, scene_id)
-            if chosen is None:
-                return _error(store.StoreError("user_error", f"no scene {scene_id!r}", "save one first"))
-            known = scenes._table_list(chosen.get("tables"))
+            draft = aliases is not None or tables is not None
+            if draft:
+                # A draft is validated with the same structural rules as saving,
+                # but never stored. An empty aliases object is a valid draft.
+                chosen_aliases = scenes._alias_map(aliases)
+                known = scenes._table_list(tables)
+            else:
+                chosen = scenes.resolve(profile, scene_id)
+                if chosen is None:
+                    return _error(store.StoreError("user_error", f"no scene {scene_id!r}", "save one first"))
+                chosen_aliases = scenes._alias_map(chosen.get("aliases"))
+                known = scenes._table_list(chosen.get("tables"))
             allowed = set()
             for table in known:
                 try:
@@ -984,7 +1108,7 @@ def preview_aliases(
                 for column in info.get("columns") or []:
                     allowed.add((scenes._fold(table), scenes._fold(column.get("name"))))
             result = []
-            for name, columns in (chosen.get("aliases") or {}).items():
+            for name, columns in chosen_aliases.items():
                 families = []
                 for item in columns:
                     table = item.get("table")
@@ -998,6 +1122,7 @@ def preview_aliases(
                         "samples": [],
                         "ms": 0,
                         "warning": None,
+                        "zeroHits": False,
                     }
                     if scenes._fold(table) not in {scenes._fold(t) for t in known}:
                         entry["warning"] = "stale — table left the scene"
@@ -1037,6 +1162,9 @@ def preview_aliases(
                             )
                             entry["hits"] = int(hits.get("hits") or 0)
                             entry["truncated"] = bool(hits.get("truncated"))
+                            # The column really was queried: a zero here is a
+                            # finding, independent of any warning attached later.
+                            entry["zeroHits"] = entry["hits"] == 0
                             sample = engines.sample_values(
                                 profile, connection, table, column, allowed, limit=capped
                             )
@@ -1051,7 +1179,7 @@ def preview_aliases(
                         if entry["alias"] == name and entry["warning"] is None:
                             entry["warning"] = "type families disagree across this alias"
                 for entry in result:
-                    if entry["alias"] == name and entry["warning"] is None and not entry["hits"]:
+                    if entry["alias"] == name and entry["warning"] is None and entry["zeroHits"]:
                         entry["warning"] = "0 hits for this value — confirm before saving"
             return {"ok": True, "datasource": _source(profile), "value": value, "keys": result}
         finally:

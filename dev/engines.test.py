@@ -9,6 +9,7 @@ vanished when the connection closed. Run it through `dev/engines.test.mjs`
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -33,6 +34,9 @@ sys.path.insert(0, str(PACKAGE / "server"))
 SPEC = importlib.util.spec_from_file_location("db_mcp_engines", PACKAGE / "server" / "engines.py")
 engines = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(engines)
+# The abandoned-connection record lives in `store`, and the cap is counted from
+# it, so the tests assert against the same file the MCP server writes.
+import store  # noqa: E402  (after sys.path above)
 
 
 class FakeCursor:
@@ -136,6 +140,164 @@ CONFIG = {
 }
 
 
+class LiveSettings(unittest.TestCase):
+    """The panel's switches are read from `settings.json`, on every call.
+
+    The bug this guards against: `allowWrite` and the text policy were read once,
+    when the process started. Flipping a switch in the panel therefore had to
+    replace both Python children — and could never reach the stdio process an
+    outside client had started, which no restart of ours can replace.
+
+    For the write switch the file is the authority: a hard `DB_MCP_ALLOW_WRITE=0`
+    forces read-only, but `=1` is only a fallback when the file has no say. The
+    classes above set `=1` to grant writes without writing a settings file, which
+    still works because they have no settings file at all.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved_runtime = os.environ.get("DB_MCP_RUNTIME")
+        self.saved_write = os.environ.get("DB_MCP_ALLOW_WRITE")
+        self.saved_policy = os.environ.get("DB_MCP_TEXT_POLICY")
+        self.saved_policy_value = engines.TEXT_POLICY
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        os.environ.pop("DB_MCP_ALLOW_WRITE", None)
+        os.environ.pop("DB_MCP_TEXT_POLICY", None)
+
+    def tearDown(self):
+        engines.TEXT_POLICY = self.saved_policy_value
+        for key, value in (
+            ("DB_MCP_RUNTIME", self.saved_runtime),
+            ("DB_MCP_ALLOW_WRITE", self.saved_write),
+            ("DB_MCP_TEXT_POLICY", self.saved_policy),
+        ):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.tmp.cleanup()
+
+    def _write(self, **payload):
+        (Path(self.tmp.name) / "settings.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_no_settings_file_reads_as_no_permission(self):
+        self.assertFalse(engines.allow_write())
+
+    def test_the_write_switch_comes_from_the_file_when_the_environment_is_silent(self):
+        self._write(allowWrite=True)
+        self.assertTrue(engines.allow_write())
+        self._write(allowWrite=False)
+        self.assertFalse(engines.allow_write(), "a rewrite must be seen on the next call")
+
+    def test_only_a_real_true_grants_a_write(self):
+        for value in ("true", 1, "yes", None):
+            with self.subTest(value=value):
+                self._write(allowWrite=value)
+                self.assertFalse(engines.allow_write())
+
+    def test_env_zero_forces_read_only_even_when_the_file_allows_writes(self):
+        self._write(allowWrite=True)
+        os.environ["DB_MCP_ALLOW_WRITE"] = "0"
+        self.assertFalse(engines.allow_write())
+
+    def test_env_one_cannot_override_a_file_that_denies_writes(self):
+        self._write(allowWrite=False)
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.assertFalse(engines.allow_write(), "the file is the authority")
+
+    def test_env_one_is_a_fallback_when_the_file_has_no_field(self):
+        self._write(httpPort=8765)  # a valid file with no allowWrite field
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.assertTrue(engines.allow_write())
+
+    def test_env_one_does_not_rescue_a_corrupt_file(self):
+        (Path(self.tmp.name) / "settings.json").write_text("{not json", encoding="utf-8")
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.assertFalse(engines.allow_write())
+
+    def test_the_text_policy_is_refreshed_from_the_file(self):
+        self._write(textPolicy="full")
+        engines.apply_settings()
+        self.assertEqual(engines.TEXT_POLICY, "full")
+        long = "x" * 300
+        self.assertEqual(engines._cell(long), long)
+        self._write(textPolicy="auto")
+        engines.apply_settings()
+        self.assertEqual(engines.TEXT_POLICY, "auto")
+        self.assertIn("…(300 chars)…", engines._cell(long))
+
+    def test_an_unknown_policy_in_the_file_falls_back_to_auto(self):
+        self._write(textPolicy="headtail")
+        engines.apply_settings()
+        self.assertEqual(engines.TEXT_POLICY, "auto")
+
+    def test_an_exported_policy_wins_over_the_file(self):
+        os.environ["DB_MCP_TEXT_POLICY"] = "auto"
+        self._write(textPolicy="full")
+        engines.apply_settings()
+        self.assertEqual(engines.TEXT_POLICY, "auto")
+
+    def test_a_settings_document_can_be_passed_in(self):
+        self._write(textPolicy="auto")
+        engines.apply_settings({"textPolicy": "full"})
+        self.assertEqual(engines.TEXT_POLICY, "full")
+
+    def test_a_corrupt_settings_file_is_no_preference_not_a_crash(self):
+        (Path(self.tmp.name) / "settings.json").write_text("{not json", encoding="utf-8")
+        self.assertFalse(engines.allow_write())
+        engines.apply_settings()
+        self.assertEqual(engines.TEXT_POLICY, "auto")
+
+
+class SettingsCache(unittest.TestCase):
+    """`store.load_settings` is called on every tool call, so it caches the parse.
+
+    A cache that merely expires after a fixed delay is not enough: the panel writes
+    the file, and the very next call has to see it. These cases pin that, and pin
+    that a rewrite is noticed even when it lands with the same length.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        import store
+
+        self.store = store
+        self.path = Path(self.tmp.name) / "settings.json"
+        store._settings_cache = None
+
+    def tearDown(self):
+        self.store._settings_cache = None
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_a_missing_file_is_an_empty_document(self):
+        self.assertEqual(self.store.load_settings(), {})
+
+    def test_a_rewrite_is_visible_on_the_very_next_call(self):
+        self.path.write_text(json.dumps({"allowWrite": False}), encoding="utf-8")
+        self.assertFalse(self.store.load_settings()["allowWrite"])
+        self.path.write_text(json.dumps({"allowWrite": True}), encoding="utf-8")
+        self.assertTrue(self.store.load_settings()["allowWrite"])
+
+    def test_a_same_length_rewrite_is_still_noticed(self):
+        # `auto` and `full` are the same length, so a cache keyed on size — or one
+        # that trusts a timestamp with a coarse granularity — would hand back the
+        # old policy. The bytes themselves have to be compared.
+        self.path.write_text(json.dumps({"textPolicy": "auto"}), encoding="utf-8")
+        self.assertEqual(self.store.load_settings()["textPolicy"], "auto")
+        self.path.write_text(json.dumps({"textPolicy": "full"}), encoding="utf-8")
+        self.assertEqual(self.store.load_settings()["textPolicy"], "full")
+
+    def test_a_corrupt_file_reads_as_no_preference(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        self.assertEqual(self.store.load_settings(), {})
+
+
 def profile(kind: str, read_only: bool = False, allow_ddl: bool = False) -> dict:
     """A source that may write; unqualified writes land in its default schema."""
     return {
@@ -159,6 +321,38 @@ class WritePermission(unittest.TestCase):
 
     def allow_write(self, allowed: bool = True):
         os.environ["DB_MCP_ALLOW_WRITE"] = "1" if allowed else "0"
+
+    def test_turning_the_file_switch_off_is_refused_on_the_next_call(self):
+        # No env: the file is the only authority. A write is allowed first, then
+        # the file changes to false and the very next call must be refused —
+        # without restarting anything.
+        os.environ.pop("DB_MCP_ALLOW_WRITE", None)
+        tmp = tempfile.TemporaryDirectory()
+        previous = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = tmp.name
+        import store
+
+        store._settings_cache = None
+        path = Path(tmp.name) / "settings.json"
+        try:
+            path.write_text(json.dumps({"allowWrite": True}), encoding="utf-8")
+            connection = FakeConnection(FakeCursor(rowcount=1))
+            engines.execute_sql(profile("mysql"), connection, "insert into t (id) values (1)", 200)
+            self.assertEqual(connection.commits, 1)
+
+            path.write_text(json.dumps({"allowWrite": False}), encoding="utf-8")
+            connection = FakeConnection(FakeCursor(rowcount=1))
+            with self.assertRaises(engines.DbError) as caught:
+                engines.execute_sql(profile("mysql"), connection, "insert into t (id) values (2)", 200)
+            self.assertEqual(caught.exception.code, "user_error")
+            self.assertEqual(connection.commits, 0)
+        finally:
+            store._settings_cache = None
+            if previous is None:
+                os.environ.pop("DB_MCP_RUNTIME", None)
+            else:
+                os.environ["DB_MCP_RUNTIME"] = previous
+            tmp.cleanup()
 
     def test_insert_is_committed_on_mysql(self):
         self.allow_write()
@@ -549,6 +743,70 @@ class SslMapping(unittest.TestCase):
             self.assertEqual(engines._mysql_tls({"sslMode": mode} if mode is not None else {}), {})
 
 
+class MysqlCharset(unittest.TestCase):
+    """The `charset` a JDBC URL carries has to reach PyMySQL in its own spelling.
+
+    PyMySQL resolves a charset through `pymysql.charset.charset_by_name`, which
+    knows MySQL's protocol names only. A JDBC URL says `UTF-8`, and passing that
+    straight on did not fall back to a default — it raised
+    `AttributeError: 'NoneType' object has no attribute 'encoding'` while
+    connecting, so an ordinary Chinese database could not be opened at all.
+    """
+
+    def test_the_jdbc_spelling_reaches_the_driver_as_utf8mb4(self):
+        for spelling in ("UTF-8", "utf-8", "utf8", "UTF8", "utf8mb4"):
+            self.assertEqual(engines._mysql_charset({"charset": spelling}), "utf8mb4")
+
+    def test_a_mysql_native_name_is_kept(self):
+        for name in ("latin1", "gbk", "gb18030", "big5"):
+            self.assertEqual(engines._mysql_charset({"charset": name}), name)
+
+    def test_the_java_alias_for_latin1_maps_to_the_mysql_name(self):
+        self.assertEqual(engines._mysql_charset({"charset": "ISO-8859-1"}), "latin1")
+        self.assertEqual(engines._mysql_charset({"charset": "latin-1"}), "latin1")
+
+    def test_an_absent_or_unknown_charset_uses_the_default(self):
+        # Guessing a strict mode for a name nobody recognises would fail the
+        # connection for a value the user cannot see.
+        self.assertEqual(engines._mysql_charset({}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "  "}), "utf8mb4")
+        self.assertEqual(engines._mysql_charset({"charset": "not-a-charset"}), "utf8mb4")
+
+    def test_the_connect_call_passes_the_normalised_name(self):
+        # The important part is not the mapping but that `pymysql.connect` never
+        # sees `UTF-8`: that is what raised before any socket was opened.
+        # `engines` imports pymysql inside `_connect_mysql`, so there is no
+        # `engines.pymysql` attribute to patch — the module object itself is the
+        # same one, so patching it here is what the connect path will call.
+        try:
+            import pymysql
+        except ImportError:  # pragma: no cover - driver not installed
+            self.skipTest("PyMySQL is not installed for this interpreter")
+
+        seen = {}
+
+        class FakeConnection:
+            def close(self):
+                pass
+
+        def fake_connect(**kwargs):
+            seen.update(kwargs)
+            return FakeConnection()
+
+        saved = pymysql.connect
+        pymysql.connect = fake_connect
+        try:
+            engines._connect_mysql(
+                {"readOnly": False},
+                {"host": "127.0.0.1", "port": 3306, "database": "d", "user": "u", "charset": "UTF-8"},
+                "pw",
+                5,
+            )
+        finally:
+            pymysql.connect = saved
+        self.assertEqual(seen.get("charset"), "utf8mb4")
+
+
 class RenderContract(unittest.TestCase):
     """`affectedRows` is surfaced for writes and absent for reads: keys only."""
 
@@ -658,19 +916,23 @@ class ResourceLimits(unittest.TestCase):
         self.assertIsNone(connection.handlers[1][0])
 
     def test_the_progress_handler_stops_a_slow_statement(self):
-        engines.STATEMENT_TIMEOUT_MS = 1
+        # A wide limit, not a 1 ms one: the "fresh deadline must not interrupt"
+        # assertion compares against wall-clock time, and a loaded runner can
+        # spend more than a millisecond between arming the handler and calling
+        # it. At 1 ms this test failed on windows/node 24 while the same commit
+        # passed on the other five cells — a flake in the test, not in the code.
+        engines.STATEMENT_TIMEOUT_MS = 60_000
         cursor = FakeCursor(description=[("n",)], rows=[(1,)])
         connection = FakeSqliteConnection(cursor)
         engines.execute_sql(profile("sqlite"), connection, "select 1 as n", 200)
         handler = connection.handlers[0][0]
         self.assertEqual(handler(), 0, "a fresh deadline must not interrupt")
-        # Rewind the deadline instead of sleeping for it.
-        engines.STATEMENT_TIMEOUT_MS = 1
+        # Rewind the clock past the deadline instead of sleeping for it.
         import time as _time
 
         original = _time.monotonic
         try:
-            _time.monotonic = lambda: original() + 10
+            _time.monotonic = lambda: original() + 120
             self.assertEqual(handler(), 1)
         finally:
             _time.monotonic = original
@@ -1146,6 +1408,67 @@ class BusinessKeyLookups(unittest.TestCase):
         self.assertIn("IS NOT NULL", statement)
         self.assertNotIn("DISTINCT", statement.upper(), "no DISTINCT: it would scan the whole table")
 
+    def test_oracle_date_ranges_bind_datetimes_not_iso_strings(self):
+        """Oracle converts ISO strings to TIMESTAMP by NLS_DATE_FORMAT (DD-MON-YY),
+        so binding '2026-01-02' to a TIMESTAMP comparison raises ORA-01843. The
+        rule helpers must bind real datetime objects on Oracle for same_day and
+        within_minutes, while leaving the target column bare so an index works.
+
+        Verified against a real Oracle Free container; this guards the shape.
+        """
+        import datetime
+
+        class BindCursor(FakeCursor):
+            def __init__(self):
+                super().__init__(description=[("paid_at",)], rows=[])
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.params = params
+                super().execute(sql, params)
+
+        for op, minutes in (("same_day", 0), ("within_minutes", 30)):
+            with self.subTest(op=op):
+                cursor = BindCursor()
+                result = engines.weak_candidates(
+                    profile("oracle"), FakeConnection(cursor), "T_TRANS", "PAID_AT",
+                    ["2026-01-02 10:00:00"], op, minutes, 50,
+                )
+                self.assertNotIn('"PAID_AT" =', result["sql"])
+                # column stays bare: a comparison, never TO_DATE(PAID_AT)
+                self.assertIn('"PAID_AT" >=', result["sql"])
+                self.assertNotIn("TO_DATE", result["sql"].upper())
+                self.assertTrue(cursor.params)
+                for bound in cursor.params:
+                    self.assertIsInstance(
+                        bound, datetime.datetime,
+                        f"Oracle date bind must be a datetime, got {bound!r}",
+                    )
+
+
+class TimeoutRecognition(unittest.TestCase):
+    """A real driver's timeout message is recognised across every engine.
+
+    The alias/weak lookups catch raw DBAPI exceptions (they have no common base
+    with DbError), so the marker list is the only thing telling a timeout apart
+    from a bad table. Each line below is the wording a driver actually emits.
+    """
+
+    def test_each_drivers_own_timeout_message_is_recognised(self):
+        messages = [
+            sqlite3.OperationalError("interrupted"),  # SQLite progress handler
+            Exception("canceling statement due to statement timeout"),  # PG/gauss
+            Exception("Query execution was interrupted, maximum statement execution time exceeded"),
+            Exception("ORA-01013: user requested cancel of current operation"),
+            Exception("ORA-12170: TNS:Connect timeout occurred"),
+        ]
+        for error in messages:
+            with self.subTest(message=str(error)):
+                self.assertTrue(engines._is_timeout(error), str(error))
+
+    def test_an_ordinary_error_is_not_mistaken_for_a_timeout(self):
+        self.assertFalse(engines._is_timeout(sqlite3.OperationalError("no such table: t_gone")))
+
 
 class CellPolicy(unittest.TestCase):
     """`_cell` summarises long text under `auto`, keeps it under `full`."""
@@ -1387,6 +1710,479 @@ class MissingDriverIsInfraError(unittest.TestCase):
             engines._connect_oracle(profile("oracle"), {"host": "localhost", "serviceName": "FREE"}, None)
         self.assertEqual(caught.exception.code, "infra_error")
         self.assertIn("oracledb", caught.exception.message)
+
+
+class ConnectAndStatementTimeouts(unittest.TestCase):
+    """A hung connection and a hung statement must both be bounded natively.
+
+    These check the *wiring* of the driver parameters, not the drivers themselves:
+    `connect()` must hand each socket engine the configured deadline in its own
+    unit, and `set_statement_timeout()` must lower the per-call limit through the
+    mechanism each engine actually honours.
+    """
+
+    def setUp(self):
+        # An abandoned attempt records itself in the runtime directory. Without
+        # this every test in the class would write into the real one, and the
+        # counts would be whatever the machine had accumulated.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.saved_runtime = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.addCleanup(self._restore_runtime)
+        # The cooldown is module state: a test that times a source out would
+        # otherwise make the next test see the same source as still unreachable.
+        engines.forget_connect_cooldown()
+        self.addCleanup(engines.forget_connect_cooldown)
+
+    def _restore_runtime(self):
+        if self.saved_runtime is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved_runtime
+
+    def _drained(self, datasources, timeout: float = 10.0) -> bool:
+        """Wait until no abandoned attempt is recorded for these sources.
+
+        The threads are daemons and are only *told* to finish: they release their
+        connection and clear their entry shortly after the event is set. Leaving
+        the test before that happens makes the temporary runtime directory be
+        removed under an open lock file, which Windows reports as an error.
+        """
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not any(store.connect_attempts_for(name) for name in datasources):
+                return True
+            time.sleep(0.05)
+        return False
+
+    def test_the_connect_deadline_is_whole_seconds_and_never_zero(self):
+        self.assertEqual(engines._connect_timeout_seconds(2500), 3)
+        self.assertEqual(engines._connect_timeout_seconds(1000), 1)
+        self.assertEqual(engines._connect_timeout_seconds(1), 1, "0 would mean 'forever' to a driver")
+        self.assertEqual(engines._connect_timeout_seconds("soon"), 10)
+
+    def test_each_socket_driver_receives_the_connect_deadline(self):
+        calls = []
+
+        def fake_connect_postgres(prof, config, password, seconds):
+            calls.append(("postgres", seconds))
+            return object(), lambda: None
+
+        def fake_connect_gauss(prof, config, password, seconds):
+            calls.append(("gauss", seconds))
+            return object(), lambda: None
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            calls.append(("mysql", seconds))
+            return object(), lambda: None
+
+        def fake_connect_oracle(prof, config, password, seconds):
+            calls.append(("oracle", seconds))
+            return object(), lambda: None
+
+        saved = (engines._connect_postgres, engines._connect_gauss, engines._connect_mysql, engines._connect_oracle)
+        engines._connect_postgres, engines._connect_gauss = fake_connect_postgres, fake_connect_gauss
+        engines._connect_mysql, engines._connect_oracle = fake_connect_mysql, fake_connect_oracle
+        try:
+            for kind in ("postgres", "gauss", "mysql", "oracle"):
+                engines.connect(profile(kind), None, timeout_ms=2500)
+        finally:
+            engines._connect_postgres, engines._connect_gauss, engines._connect_mysql, engines._connect_oracle = saved
+        self.assertEqual(calls, [(kind, 3) for kind in ("postgres", "gauss", "mysql", "oracle")])
+
+    def test_a_per_call_statement_limit_reaches_each_engine(self):
+        class ContextCursor(FakeCursor):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        cursor = ContextCursor()
+        connection = FakeConnection(cursor)
+        engines.set_statement_timeout(profile("postgres"), connection, 1234)
+        self.assertIn("SET statement_timeout = 1234", cursor.executed[0])
+        cursor.executed.clear()
+        engines.set_statement_timeout(profile("mysql"), connection, 900)
+        self.assertIn("max_execution_time = 900", cursor.executed[0])
+
+    def test_sqlite_arms_a_progress_handler_with_a_deadline(self):
+        connection = FakeSqliteConnection(FakeCursor())
+        engines.set_statement_timeout(profile("sqlite"), connection, 400)
+        self.assertEqual(len(connection.handlers), 1)
+        handler, steps = connection.handlers[0]
+        self.assertEqual(steps, 10_000)
+        self.assertEqual(handler(), 0, "a fresh deadline is not expired")
+
+    def test_oracle_gets_a_client_side_call_timeout(self):
+        class OracleStub:
+            call_timeout = 0
+
+        stub = OracleStub()
+        engines.set_statement_timeout(profile("oracle"), stub, 750)
+        self.assertEqual(stub.call_timeout, 750)
+
+    def test_a_driver_that_ignores_the_deadline_still_gives_up(self):
+        # Measured, not assumed: with a 2 s deadline against a server that
+        # accepts and never speaks, pymysql, oracledb and py_opengauss blocked
+        # for ~10 s each — their own `connect_timeout` bounds only the TCP
+        # handshake, not the read that follows. `_with_connect_deadline` is the
+        # fix, so this test pins the behaviour rather than the driver's.
+        import threading as _threading
+        import time as _time
+
+        release = _threading.Event()
+        # The abandoned thread would otherwise keep sleeping for the rest of the
+        # suite and be counted as unfinished by whatever test runs next, so the
+        # test lets it go the moment it has proved the caller did not wait.
+        self.addCleanup(release.set)
+
+        def never_answers():
+            release.wait(30)
+            return object(), lambda: None
+
+        started = _time.monotonic()
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(never_answers, 1)
+        elapsed = _time.monotonic() - started
+        self.assertLess(elapsed, 3.0, "the caller must not wait out the driver's own default")
+        self.assertEqual(caught.exception.code, "db_error")
+        self.assertIn("did not answer within 1s", caught.exception.message)
+        self.assertIn("连接超时", caught.exception.hint)
+
+    def test_a_connect_that_raises_inside_the_deadline_keeps_its_own_error(self):
+        def refuses():
+            raise engines.DbError("user_error", "this Oracle datasource needs a service name or a SID")
+
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(refuses, 5)
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("service name", caught.exception.message)
+
+    def test_a_failed_connection_says_how_long_it_waited_and_where_to_change_it(self):
+        # Both words matter: the user sees the Chinese hint in the panel, and the
+        # log reader sees the setting name that actually exists.
+        hint = engines._connect_timeout_hint(3)
+        self.assertIn("连接超时（3 秒）", hint)
+        self.assertIn("设置", hint)
+        self.assertIn("catalog.connectTimeoutMs", hint)
+        self.assertIn("3s", hint)
+
+    def test_a_statement_limit_touches_only_the_connection_it_was_given(self):
+        # `set_statement_timeout` changes session state, so it must never leak
+        # into a second connection (no pool here — every call opens its own).
+        # If that ever changes, the per-call value would linger on a connection
+        # some other tool reuses, which is exactly what this test rules out.
+        class ContextCursor(FakeCursor):
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        first_cursor = ContextCursor()
+        second_cursor = ContextCursor()
+        first = FakeConnection(first_cursor)
+        second = FakeConnection(second_cursor)
+        module_default = engines.STATEMENT_TIMEOUT_MS
+        engines.set_statement_timeout(profile("postgres"), first, 1234)
+        self.assertIn("SET statement_timeout = 1234", first_cursor.executed[0])
+        self.assertEqual(second_cursor.executed, [], "a second connection's session is untouched")
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, module_default, "the module default is not rewritten")
+
+        first_sqlite = FakeSqliteConnection(FakeCursor())
+        second_sqlite = FakeSqliteConnection(FakeCursor())
+        engines.set_statement_timeout(profile("sqlite"), first_sqlite, 400)
+        self.assertEqual(len(first_sqlite.handlers), 1)
+        self.assertEqual(second_sqlite.handlers, [], "the other SQLite connection has no handler")
+
+    def test_a_connection_that_arrives_after_the_deadline_is_closed(self):
+        # The witness is the server, not the caller: an attempt the caller gave up
+        # on may still complete its handshake later, and a connection nobody can
+        # use must not stay open. A real socket is opened AFTER the deadline (the
+        # fake driver sleeps first), so the only thing that can close it is the
+        # abandoned thread itself.
+        import socket as _socket
+        import threading as _threading
+        import time as _time
+
+        listener = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        listener.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(4)
+        address = listener.getsockname()
+        state = {"open": 0, "closed": 0}
+        state_lock = _threading.Lock()
+        stop = _threading.Event()
+
+        def watch(conn):
+            try:
+                conn.settimeout(10)
+                while conn.recv(64):
+                    pass
+            except OSError:
+                pass
+            finally:
+                conn.close()
+                with state_lock:
+                    state["open"] -= 1
+                    state["closed"] += 1
+
+        def serve():
+            while not stop.is_set():
+                try:
+                    conn, _ = listener.accept()
+                except OSError:
+                    return
+                with state_lock:
+                    state["open"] += 1
+                _threading.Thread(target=watch, args=(conn,), daemon=True).start()
+
+        server = _threading.Thread(target=serve, daemon=True)
+        server.start()
+
+        def late_handshake():
+            _time.sleep(2.5)
+            opened = _socket.create_connection(address, timeout=5)
+            return opened, opened.close
+
+        try:
+            started = _time.monotonic()
+            with self.assertRaises(engines.DbError):
+                engines._with_connect_deadline(late_handshake, 1)
+            self.assertLess(_time.monotonic() - started, 3.0)
+            deadline = _time.monotonic() + 8
+            while _time.monotonic() < deadline:
+                with state_lock:
+                    if state["closed"] == 1 and state["open"] == 0:
+                        break
+                _time.sleep(0.05)
+            with state_lock:
+                self.assertEqual(state["closed"], 1, "the late connection did reach the server")
+                self.assertEqual(state["open"], 0, "and was closed by the thread that obtained it")
+        finally:
+            stop.set()
+            listener.close()
+
+    def test_abandoned_attempts_are_capped_per_datasource(self):
+        # One abandoned thread is the price of a hard deadline; an unbounded pile
+        # of them is a socket leak. The cap turns the refused attempt into an
+        # immediate, explainable failure instead of another silent thread — and it
+        # is counted per datasource, so the interesting half of this test is that
+        # a second source still connects while the first one is at its limit.
+        import threading as _threading
+
+        hold = _threading.Event()
+        self.addCleanup(hold.set)
+        saved_limit = engines.ABANDONED_CONNECT_LIMIT
+        engines.ABANDONED_CONNECT_LIMIT = 2
+        # The cap is what this test is about. A timeout also opens the cooldown
+        # window, and that window would answer the second attempt before the cap
+        # was ever consulted, so it is switched off here.
+        saved_limits = store.catalog_limits
+        store.catalog_limits = lambda: {**saved_limits(), "connectCooldownMs": 0}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved_limits))
+        started: list[str] = []
+
+        def stuck(name):
+            # Counted inside the closure, not in the factory: the factory is called
+            # to build the argument of every attempt, including the one that is
+            # refused before a thread exists.
+            def open_connection():
+                started.append(name)
+                hold.wait(20)
+                return object(), lambda: None
+
+            return open_connection
+
+        try:
+            for _ in range(2):
+                with self.assertRaises(engines.DbError):
+                    engines._with_connect_deadline(stuck("cap-a"), 1, "cap-a")
+            self.assertEqual(store.connect_attempts_for("cap-a"), 2)
+
+            with self.assertRaises(engines.DbError) as caught:
+                engines._with_connect_deadline(stuck("cap-a"), 1, "cap-a")
+            self.assertIn("对 cap-a 有 2 个连接尝试仍未结束", caught.exception.message)
+            self.assertIn("上限 2", caught.exception.message)
+            self.assertIn("重启", caught.exception.hint)
+            self.assertEqual(store.connect_attempts_for("cap-a"), 2, "a refused attempt is not a thread")
+
+            # The whole point of counting per source: "cap-a" is used up, and a
+            # connection to a different source is still attempted normally.
+            with self.assertRaises(engines.DbError):
+                engines._with_connect_deadline(stuck("cap-b"), 1, "cap-b")
+            self.assertEqual(store.connect_attempts_for("cap-b"), 1, "cap-b was attempted, not refused")
+            self.assertEqual(len(started), 3, "one thread per attempt, none for the refusal")
+
+            # Let them go: each closes what it obtains and clears its own entry.
+            hold.set()
+            self.assertEqual(self._drained(("cap-a", "cap-b")), True)
+        finally:
+            hold.set()
+            engines.ABANDONED_CONNECT_LIMIT = saved_limit
+            # The temp directory is removed by a cleanup, and a thread that is
+            # still finishing would have the lock file open while that happens.
+            self._drained(("cap-a", "cap-b"))
+
+    def test_a_source_that_just_timed_out_fails_fast_instead_of_waiting_again(self):
+        # The panel's retry, a scene walk over several tables, a burst of tool
+        # calls: each would otherwise open a fresh thread and wait out the whole
+        # deadline for an answer we already know.
+        import threading as _threading
+
+        hold = _threading.Event()
+        self.addCleanup(hold.set)
+        started: list[str] = []
+
+        def never_answers():
+            started.append("first")
+            hold.wait(20)
+            return object(), lambda: None
+
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        self.assertEqual(len(started), 1)
+
+        before = time.monotonic()
+        with self.assertRaises(engines.DbError) as caught:
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        elapsed = time.monotonic() - before
+        self.assertLess(elapsed, 0.5, "the second attempt must not wait out the deadline")
+        self.assertEqual(len(started), 1, "and must not start another thread")
+        self.assertIn("秒后可重试", caught.exception.message)
+        self.assertIn("did not answer within 1s", caught.exception.message)
+        # The window is per datasource: another source is unaffected.
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-b")
+        self.assertEqual(len(started), 2, "cool-b was really attempted")
+
+        engines.forget_connect_cooldown("cool-a")
+        with self.assertRaises(engines.DbError):
+            engines._with_connect_deadline(never_answers, 1, "cool-a")
+        self.assertEqual(len(started), 3, "once the window is over it is attempted again")
+        # Three abandoned threads are still holding the event: let them go and let
+        # them finish before the runtime directory is removed under them.
+        hold.set()
+        self.assertTrue(self._drained(("cool-a", "cool-b")))
+
+    def test_the_cooldown_ends_by_itself_when_the_window_passes(self):
+        # The window is expressed in time, not in "until someone clears it": the
+        # panel's save button must not be the only way back to a real attempt.
+        saved = store.catalog_limits
+        # The spread comes first: `saved()` already carries the shipped value, so
+        # writing it last would overwrite the one millisecond this test needs.
+        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        try:
+            engines._start_cooldown("window", "the connection did not answer within 1s", "hint")
+            self.assertIsNotNone(engines._cooling_down("window"))
+            time.sleep(0.05)
+            self.assertIsNone(engines._cooling_down("window"), "the window is over, no clearing needed")
+        finally:
+            engines.forget_connect_cooldown()
+
+    def test_a_connect_after_the_window_really_happens_and_leaves_no_pause(self):
+        # The end state the user asked for: the pause is temporary. Once it lapses
+        # the source is attempted for real again, and the successful attempt leaves
+        # no window behind it.
+        saved = store.catalog_limits
+        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        saved_connect = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            engines._start_cooldown("mysql-test", "the connection did not answer within 1s", "hint")
+            self.assertIsNotNone(engines._cooling_down("mysql-test"))
+            time.sleep(0.05)
+            result = engines.connect(profile("mysql"), None, timeout_ms=1000)
+            self.assertIsNotNone(result, "the connect went through, it did not fail fast")
+            self.assertEqual(opened, ["mysql-test"], "the driver was really asked this time")
+            self.assertIsNone(engines._cooling_down("mysql-test"), "no pause is left after it answered")
+        finally:
+            engines._connect_mysql = saved_connect
+            engines.forget_connect_cooldown()
+
+    def test_an_automatic_connect_is_refused_by_the_window_before_any_driver(self):
+        # The window exists for the automatic path: a scene walk or a burst of tool
+        # calls must not each wait out the deadline for an answer already known.
+        prof = profile("mysql")
+        prof["id"] = "auto-a"
+        engines._start_cooldown("auto-a", "the connection did not answer within 1s", "hint")
+        saved = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            with self.assertRaises(engines.DbError) as caught:
+                engines.connect(prof, None, timeout_ms=1000)
+            self.assertIn("秒后可重试", caught.exception.message)
+            self.assertEqual(opened, [], "a refused attempt must not reach the driver")
+        finally:
+            engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
+
+    def test_a_manual_probe_clears_the_window_and_really_connects(self):
+        # "Test connection" is a person asking now. Answering it from a window an
+        # earlier automatic attempt left behind would report a failure that the
+        # user cannot tell apart from a real one — and pressing it again is exactly
+        # how someone retries after fixing the network.
+        prof = profile("mysql")
+        prof["id"] = "manual-a"
+        engines._start_cooldown("manual-a", "the connection did not answer within 1s", "hint")
+        self.assertIsNotNone(engines._cooling_down("manual-a"))
+        saved = (engines._probe_identity, engines._fetch, engines._connect_mysql)
+        opened: list[str] = []
+        engines._probe_identity = lambda kind, connection, profile: {"server": "fake"}
+        engines._fetch = lambda kind, connection, sql: []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            result = engines.probe(prof, None, manual=True)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(opened, ["manual-a"], "the manual test opened a connection")
+            self.assertIsNone(engines._cooling_down("manual-a"), "and the window is gone")
+        finally:
+            engines._probe_identity, engines._fetch, engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
+
+    def test_a_probe_without_the_manual_flag_still_obeys_the_window(self):
+        # The agent calls the same tool; only the panel's explicit press bypasses.
+        prof = profile("mysql")
+        prof["id"] = "manual-b"
+        engines._start_cooldown("manual-b", "the connection did not answer within 1s", "hint")
+        saved = engines._connect_mysql
+        opened: list[str] = []
+
+        def fake_connect_mysql(prof, config, password, seconds):
+            opened.append(prof["id"])
+            return object(), lambda: None
+
+        engines._connect_mysql = fake_connect_mysql
+        try:
+            with self.assertRaises(engines.DbError) as caught:
+                engines.probe(prof, None)
+            self.assertIn("秒后可重试", caught.exception.message)
+            self.assertEqual(opened, [], "nothing was opened for the agent's call")
+            self.assertIsNotNone(engines._cooling_down("manual-b"), "and the window stays put")
+        finally:
+            engines._connect_mysql = saved
+            engines.forget_connect_cooldown()
 
 
 if __name__ == "__main__":

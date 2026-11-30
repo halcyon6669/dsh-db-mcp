@@ -17,7 +17,23 @@ $DSH_HOME/db-mcp/
   logs/mcp.log       # masked log
   logs/audit.jsonl   # one line per MCP tool call, rotates at 512 KiB
   .venv/             # plugin-local venv: mcp, psycopg, py-opengauss, PyMySQL, oracledb, cryptography
+  install.json       # only with the CLI: where the package was found and how it was installed
+  dsh-db-mcp-launcher.mjs  # only with the CLI: the script a client entry starts
 ```
+
+The last two appear once `dsh-db-mcp setup` or `client-config` has run — see
+[cli.md](cli.md#where-the-launcher-looks). They hold a directory and a small script, never
+a secret, and the plugin ignores them.
+
+### Opening the docs folder
+
+The *Runtime* card has a **Docs folder** row with an **Open folder** button. It shows
+the `docs/` directory that ships inside the installed package and hands it to the
+file manager (Explorer, Finder, `xdg-open`), which is quicker than navigating to
+`node_modules/dsh-db-mcp/docs` by hand when you want the guide, the reference or the
+change log. The route behind it, `POST /reveal`, only accepts `docs` or `runtime` —
+it cannot be asked to open an arbitrary path. If the row says the folder is not
+there, the package was installed without its docs: reinstall the plugin.
 
 ### Installing the Python dependencies by hand
 

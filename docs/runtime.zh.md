@@ -16,7 +16,21 @@ $DSH_HOME/db-mcp/
   logs/mcp.log       # 脱敏日志
   logs/audit.jsonl   # 每次 MCP 工具调用一行，512 KiB 轮转
   .venv/             # 插件内 venv：mcp、psycopg、py-opengauss、PyMySQL、oracledb、cryptography
+  install.json       # 仅命令行：包的安装位置与安装方式
+  dsh-db-mcp-launcher.mjs  # 仅命令行：客户端条目启动的那个脚本
 ```
+
+最后两个在跑过 `dsh-db-mcp setup` 或 `client-config` 之后出现，见
+[cli.zh.md](cli.zh.md#启动器去哪里找包)。它们存的是一个目录和一个小脚本，从不存口令，
+插件也完全不读它们。
+
+### 打开文档目录
+
+*运行时诊断* 卡片里有一行 **文档目录**，右边的 **打开目录** 按钮把已安装包内的
+`docs/` 交给文件管理器（Explorer、Finder、`xdg-open`）：想看指南、参考手册或变更
+记录时，比自己一层层点到 `node_modules/dsh-db-mcp/docs` 快得多。它背后的路由
+`POST /reveal` 只接受 `docs` 和 `runtime` 两个名字，不能被要求打开任意路径。如果
+这一行提示目录不存在，说明安装时没带上文档，重装插件即可。
 
 ### 手工安装 Python 依赖
 

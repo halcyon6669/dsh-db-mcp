@@ -1,6 +1,7 @@
 /**
  * Structural check for the Markdown docs: balanced code fences, tables whose rows
- * agree on their column count, and relative links that point at real files.
+ * agree on their column count, relative links that point at real files, and no
+ * text that was re-decoded through the wrong code page.
  *
  *   node dev/docs.check.mjs
  */
@@ -14,6 +15,88 @@ const files = ['README.md', 'README.zh.md', 'CHANGELOG.md', ...readdirSync(join(
 const problems = []
 const checked = []
 const links = []
+
+/**
+ * Text that was re-decoded through the wrong code page.
+ *
+ * `docs/development.md` once carried five em dashes and an ellipsis that had been
+ * read as cp936 (GBK) and written back as UTF-8: the three bytes of an em dash
+ * (`E2 80 94`) became `U+9225` plus a replacement, and an ellipsis became
+ * `U+9225` plus a private-use code point. Nothing this repository writes has a
+ * reason to contain `U+9225` or any `U+E000`-`U+F8FF` private-use character, so
+ * both are treated as damage. `U+951F` is the other half of the same accident: it
+ * is what `EF BF BD` becomes when a replacement character is read as GBK, i.e.
+ * what a second pass over already-broken text produces. A bare `U+FFFD` is
+ * checked too.
+ *
+ * This is a backstop, not a proof: it catches the shapes this accident actually
+ * produced, and it does not enumerate every residue a GBK round trip can leave
+ * behind. Other Chinese-looking debris (`锛`, `銆`, `鈥` inside a longer run, the
+ * paired quotes `鈥淲`/`鈥濃`) is not listed, and neither is damage that happens to
+ * look like ordinary text. A green run means "none of the known markers", not
+ * "the file is certainly intact" — which is why the rule that matters is the one
+ * in `docs/development.md`: write these files as explicit UTF-8, with an editor,
+ * and there is nothing to detect afterwards.
+ *
+ * Code-fenced blocks are exempt: a fence may legitimately show one of these
+ * characters while documenting this very rule. The failure message says so, so a
+ * reader is not left wondering why their fenced example did not trip it.
+ *
+ * The characters are written as escapes here so that this file does not itself
+ * contain the text it rejects.
+ */
+const GARBLE = [
+  { char: '\u9225', name: 'U+9225', why: 'an em dash or ellipsis re-decoded as GBK' },
+  { char: '\u951f', name: 'U+951F', why: 'EF BF BD re-decoded as GBK — damage on top of damage' },
+  { char: '\uFFFD', name: 'U+FFFD', why: 'a replacement character — text was lost before it was written' },
+]
+const PRIVATE_USE = /[\uE000-\uF8FF]/
+
+/** Which line is damaged, if any. Fences are handled by the caller. */
+function garbleIn(line) {
+  const found = []
+  for (const { char, name, why } of GARBLE) {
+    if (line.includes(char)) found.push({ name, why })
+  }
+  const stray = line.match(PRIVATE_USE)
+  if (stray) {
+    found.push({
+      name: `U+${stray[0].codePointAt(0).toString(16).toUpperCase()}`,
+      why: 'a private-use character, the tail of a re-decoded em dash or ellipsis',
+    })
+  }
+  return found
+}
+
+/**
+ * A detector that quietly stopped matching would be worse than none: the docs
+ * would read as clean while the damage stayed. So it is checked first, against
+ * strings taken from the incident and against the text they replaced.
+ */
+function selfTest() {
+  const cases = [
+    ['the four spots with an em dash', 'pages \u9225?the file layout', 1],
+    ['the spot with an ellipsis', 'minimumReleaseAgeExclude \u9225\ue6c6 when', 2],
+    ['the private-use tail alone', 'a \ue6c6 b', 1],
+    ['damage on top of damage', 'text \u951f\u951f here', 1],
+    ['a replacement character', 'a \ufffd b', 1],
+    ['the text these replaced', 'pages — the file layout … done', 0],
+    ['ordinary Chinese and punctuation', '订单到收款 — 「引用」 123', 0],
+    ['plain ascii', 'nothing to see', 0],
+  ]
+  const wrong = []
+  for (const [label, line, expected] of cases) {
+    const found = garbleIn(line).length
+    if (found !== expected) wrong.push(`${label}: found ${found}, expected ${expected}`)
+  }
+  if (wrong.length) {
+    problems.push(`the garble detector is broken — ${wrong.join('; ')}`)
+  } else {
+    console.log(`ok   garble detector — ${cases.length} case(s) classified as expected`)
+  }
+}
+
+selfTest()
 
 /** Fenced blocks are skipped for tables and links; they only need to balance. */
 function cellCount(row) {
@@ -53,6 +136,9 @@ function inspect(file) {
       return
     }
     if (fence !== null) return
+    for (const { name, why } of garbleIn(line)) {
+      problems.push(`${where}: ${name} — ${why} (code-fenced examples are not checked; this line is outside one)`)
+    }
     if (trimmed.startsWith('|') && trimmed.endsWith('|')) {
       const cells = cellCount(trimmed) - 1
       if (table === null) {
@@ -76,9 +162,13 @@ function inspect(file) {
 for (const file of files) inspect(file)
 
 /**
- * The README tool tables must list exactly the tools an agent can call: the twenty
- * Python MCP tools plus the Host-native session_scope. Deriving both sides keeps the
- * tables from drifting when a tool is added or removed.
+ * The README tool tables must list exactly the tools an agent can call. Two counts
+ * are in play and are deliberately different:
+ *   - 21 = Python MCP tools from server/main.py (`mcp__db__*` via @mcp.tool()).
+ *   - 22 = those 21 plus the Host-native `session_scope` registered in src/tools.js.
+ * The README tables use the 22 figure (an agent can call all of them); the bundle
+ * sharing CLI adds no MCP tool, so neither count changes when bundles are shared.
+ * Deriving both sides keeps the tables from drifting when a tool is added or removed.
  */
 {
   const server = readFileSync(join(root, 'server/main.py'), 'utf8')

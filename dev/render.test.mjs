@@ -180,10 +180,14 @@ if (panel) {
   const header = collect(panel, (node) => node.type === 'h1')
   check('main panel: title rendered', header.length === 1)
   const tabs = collect(panel, (node) => node.type === 'button' && node.props.role === 'tab')
-  check('main panel: ten tabs', tabs.length === 10, String(tabs.length))
+  check('main panel: eleven tabs', tabs.length === 11, String(tabs.length))
   check(
     'main panel: first tab is active',
-    tabs.length === 10 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
+    tabs.length === 11 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
+  )
+  check(
+    'main panel: the share tab is its own step',
+    mod.__test.TABS.some((tab) => tab.id === 'share') && mod.__test.tabLabel((key) => key, 'share') === 'tab.share',
   )
   check(
     'main panel: the tools tab is its own step',
@@ -202,30 +206,18 @@ if (panel) {
   )
   check(
     'main panel: the tabs line up left to right',
-    tabs.length === 10 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
+    tabs.length === 11 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
     tabs.map((node) => texts(node).join('')).join(','),
   )
   const back = collect(panel, (node) => node.type === 'button' && node.props.className === 'dbmcp-back')
   check('main panel: back-to-chat button', back.length === 1, String(back.length))
+  /* The masthead used to carry a Star link out to the repository. It read as a
+     third status pill next to the connection and version ones, so it moved out:
+     the masthead states the panel's state and nothing else. */
   const star = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-star'))
-  check('main panel: star link next to the status pill', star.length === 1, String(star.length))
-  check(
-    'main panel: the star link points at the repository',
-    star.length === 1 && star[0].props.href === 'https://github.com/halcyon6669/dsh-db-mcp',
-    JSON.stringify(star.length === 1 ? star[0].props.href : null),
-  )
-  check(
-    'main panel: the star link opens in a new tab without handing over the referrer',
-    star.length === 1 && star[0].props.target === '_blank' && String(star[0].props.rel).includes('noopener'),
-    JSON.stringify(star.length === 1 ? star[0].props.rel : null),
-  )
-  check(
-    'main panel: the star link shows the star glyph beside the word',
-    star.length === 1 &&
-      collect(star[0], (node) => node.props.className === 'dbmcp-star-mark').length === 1 &&
-      texts(collect(star[0], (node) => node.props.className === 'dbmcp-star-mark')[0]).join('') === '★',
-    JSON.stringify(star.length === 1 ? texts(star[0]).join('') : null),
-  )
+  check('main panel: no star link in the masthead', star.length === 0, String(star.length))
+  const mastheadLinks = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-pill'))
+  check('main panel: the masthead carries no links at all', mastheadLinks.length === 0, String(mastheadLinks.length))
   const crumbs = collect(panel, (node) => node.props.className === 'dbmcp-crumbs')
   check('main panel: tabs replace the breadcrumb trail', crumbs.length === 0, String(crumbs.length))
   const toolbar = collect(panel, (node) => node.props.className === 'dbmcp-toolbar')
@@ -463,6 +455,33 @@ check(
   'trace page: the save-as button steps aside once its form is open',
   /traceSceneDraft\s*\n\s*\? null\s*\n\s*: h\(/.test(source) &&
     /'aria-label': t\('scene\.saveAs'\)/.test(source),
+)
+
+// Batch 1: the preview tries the DRAFT, not only a saved scene. These are
+// source-level because the stub's fetch never resolves an apiPost payload.
+check(
+  'scenes page: the preview sends the draft aliases and tables, no scene_id',
+  /apiPost\('\/scenes\/preview-aliases', \{[\s\S]{0,220}aliases,[\s\S]{0,120}tables:/.test(sceneLogic) &&
+    !/preview-aliases[\s\S]{0,300}scene_id: draft\.id/.test(sceneLogic),
+)
+check(
+  'scenes page: an unsaved scene still shows the preview',
+  /const previewBlock = !draft\s*\n\s*\? null/.test(sceneCard) &&
+    !/const previewBlock = !draft \|\| !draft\.id/.test(sceneCard),
+)
+check(
+  'scenes page: a key with no column is not sent to the preview',
+  /if \(Object\.keys\(aliases\)\.length === 0\) \{[\s\S]{0,120}t\('scene\.noTrialKeys'\)/.test(sceneLogic),
+)
+check(
+  'scenes page: editing keys or members clears a stale preview and the ack',
+  /hasOwnProperty\.call\(changes, 'aliases'\) \|\| Object\.prototype\.hasOwnProperty\.call\(changes, 'tables'\)/.test(sceneLogic) &&
+    /setScenePreview\(null\)[\s\S]{0,120}setSceneZeroAck\(false\)/.test(sceneLogic),
+)
+check(
+  'scenes page: a zero hit is flagged independently of the warning',
+  /item\.zeroHits === true \|\| \(!item\.hits && !item\.warning\)/.test(sceneCard) &&
+    /zeroHits \|\| item\.hits \? String\(item\.hits \|\| 0\) : '—'/.test(sceneCard),
 )
 
 
@@ -735,6 +754,87 @@ check('audit paging: the button hides once every entry is shown', /audit\.entrie
 check('audit paging: a page is fetched with a bounded limit', /const AUDIT_PAGE = 12/.test(source) && /Math\.min\(200, audit\.entries\.length \+ AUDIT_PAGE\)/.test(source))
 check('audit paging: the button reports a busy state', /auditBusy \? t\('audit\.loadingMore'\) : t\('audit\.loadMore'\)/.test(source))
 
+// The log keeps growing while the panel is open, so the card carries a refresh
+// that re-reads it in place — without a full reload, and without throwing away
+// how many older entries the reader has already revealed with "load more".
+check('audit refresh: the card has a refresh action wired to a handler', /title: t\('audit\.title'\)/.test(source) && /onClick: refreshAudit/.test(source))
+check('audit refresh: it re-reads the current page, not a fresh small one', /const refreshAudit = React\.useCallback/.test(source) && /Math\.max\(AUDIT_PAGE, audit\.entries\.length\)/.test(source))
+check('audit refresh: the button reports the busy state', /disabled: auditBusy,\s*onClick: refreshAudit/.test(source))
+
+// The share tab exports the whole graph + scenes as one JSON bundle and imports
+// it back through a preview/confirm two-step; an import can be undone by id.
+check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))
+check('share: export downloads the bundle through the host CLI route', /apiGet\(`\/bundle\/export\?datasource=\$\{encodeURIComponent\(shareTarget\)\}`\)/.test(source) && /createObjectURL/.test(source))
+check('share: import is a two-step preview then confirm', /apiPost\('\/bundle\/preview', \{/.test(source) && /respectStatus: shareRespectStatus/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePreview && sharePreview\.revision/.test(source))
+check('share: the preview names conflicts and stale keys before applying', /sharePreview\.conflicts/.test(source) && /sharePreview\.stale/.test(source) && /sharePreview\.importId/.test(source))
+check('share: an import can be undone by its importId', /apiPost\('\/bundle\/undo', \{ datasource: shareTarget, importId: shareLastImport \}\)/.test(source))
+check('share: status mode toggles between original status and all pending', /share\.statusOriginal/.test(source) && /share\.statusPendingAll/.test(source) && /setShareRespectStatus\(event\.target\.value !== 'pending'\)/.test(source))
+check('share: a preview with no catalog or downgrades says why', /sharePreview\.catalogHint/.test(source) && /t\('share\.noCatalog'\)/.test(source) && /sharePreview\.downgraded/.test(source) && /share\.reason\./.test(source))
+check('share: a stale preview is reported and cleared', /stale_preview/.test(source) && /setShareNotice\(t\('share\.stalePreview'\)\)/.test(source))
+// The directory is a cache, not a fact: a person refreshes it explicitly (the
+// only action that opens a connection), and a preview says how old it is.
+check('share: refreshing the directory is a person-triggered CLI call', /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget/.test(source) && /share\.refreshCatalog/.test(source))
+check('share: the preview says how old the cached directory is', /sharePreview\.catalogSavedAt/.test(source) && /t\('share\.catalogAge'\)/.test(source) && /share\.staleCatalog/.test(source))
+check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(source) && /t\('share\.reason\.stale_cache'\)/.test(source))
+// A refresh reads the tables the bundle mentions, not "the first 500", and three
+// outcomes are reported apart: read, absent, and not read (timed out or failed).
+// "Not read" must never read as "absent" or a join looks wrong when it is unknown.
+check('share: the refresh echoes what it read, missed and never got to', /setShareRefresh\(\{/.test(source) && /share\.refreshChecked/.test(source) && /share\.refreshNotChecked/.test(source) && /share\.refreshMissing/.test(source))
+check('share: an unread table is called unread, never missing', /t\('share\.refreshNotChecked'\)/.test(source) && /notChecked/.test(source) && /t\('share\.reason\.not_checked'\)/.test(source))
+// The server sends a per-table reason for every unread table. A list of bare
+// names made "the budget ran out" and "the connection broke" look the same, so
+// the panel has to carry the reasons through and print one next to each name.
+check(
+  'share: an unread table says why it was not read',
+  /reasons: data\.notCheckedReasons \|\| \{\}/.test(source) &&
+    /const refreshReason = \(name\) => \{/.test(source) &&
+    /shareRefresh\.notChecked\.map\(\(name\) =>/.test(source) &&
+    /`\$\{name\}\$\{refreshReason\(name\)\}`/.test(source) &&
+    /t\('share\.reason\.budget'\)/.test(source) &&
+    /t\('share\.reason\.connection'\)/.test(source) &&
+    /t\('share\.reason\.statement'\)/.test(source),
+)
+check(
+  'share: the timeout says how many were read and stops implying a full run',
+  /timedOut: Boolean\(data\.timedOut\)/.test(source) && /t\('share\.refreshTimedOut'\)/.test(source),
+)
+check('share: the schema being read can be named and is shown', /shareSchema/.test(source) && /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget,\s*schema: schemaValue\(\)/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
+check('share: two schemas that disagree are ambiguous, not a guess', /ambiguous_schema:/.test(source) && /t\('share\.reason\.ambiguous_schema'\)/.test(source))
+check(
+  'share: a column held by another schema names it instead of switching',
+  /column_in_other_schema: t\('share\.reason\.column_in_other_schema'\)/.test(source) &&
+    /item\.detail \? ` \(\$\{item\.detail\}\)`/.test(source),
+)
+check('share: the preview names the schema it was checked against', /sharePreview\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
+// A hung refresh must not look like a finished one, and every notChecked reason
+// the server can emit must have a label — the watchdog adds budget, connection
+// and statement on top of the catalog reasons.
+check(
+  'share: a timed-out refresh says how far it got',
+  /timedOut: Boolean\(data\.timedOut\)/.test(source) &&
+    /data\.timedOut\s*\n?\s*\? fmt\(t\('share\.refreshTimedOut'\)/.test(source),
+)
+check(
+  'share: budget, connection and statement reasons have labels',
+  /budget: t\('share\.reason\.budget'\)/.test(source) &&
+    /connection: t\('share\.reason\.connection'\)/.test(source) &&
+    /statement: t\('share\.reason\.statement'\)/.test(source),
+)
+check('runtime: a catalog write failure is shown, not swallowed', /t\('diag\.catalogFailures'\)/.test(source) && /catalogHealth/.test(source) && /t\('diag\.catalogLastFailure'\)/.test(source))
+/* "Read the docs" is a better answer when it lands on a folder: the row names
+   the docs directory the package ships and the button opens it. */
+check(
+  'runtime: the docs folder is named and can be opened',
+  /t\('diag\.docsDir'\)/.test(source) &&
+    /data\.runtime\.docsDir/.test(source) &&
+    /revealFolder\('docs'\)/.test(source) &&
+    /apiPost\('\/reveal', \{ which \}\)/.test(source),
+)
+check(
+  'runtime: a docs folder that is missing says so instead of pretending',
+  /data\.runtime\.docsPresent === false/.test(source) && /t\('diag\.docsMissing'\)/.test(source),
+)
+
 // Every outside client can be wired up either way: one button writes a stdio
 // command entry, the other writes the shared HTTP endpoint. The chosen form is
 // sent explicitly so the Host does not have to guess from the client's shape.
@@ -776,6 +876,30 @@ check(
   'import filter matches name/host/user',
   connectionMatches({ name: 'mysql', target: '127.0.0.1:3306 / demo', user: 'demo' }, 'demo') === true &&
     connectionMatches({ name: 'mysql' }, 'postgres') === false,
+)
+
+/* An unmappable row carries nothing but its reason, and that reason is exactly
+   what a bug report needs — "incomplete host/database in the DBeaver entry
+   (host=…, database=…, url=…)" is too long to retype. So the row offers a copy
+   action next to the text, and only such a row does: an importable one shows a
+   target instead, and a duplicate is already in the registry. */
+const importBody = source.slice(source.indexOf('function ImportView'), source.indexOf('function SchemaView'))
+check(
+  'import: an unmappable row offers its reason to copy',
+  /const unmappable = !item\.importable && !duplicate && Boolean\(item\.reason\)/.test(importBody) &&
+    /unmappable[\s\S]{0,900}copyReason\(item\.id, item\.reason\)/.test(importBody),
+)
+check(
+  'import: the copy button reports its own success',
+  /copiedReason === item\.id \? t\('import\.copied'\) : t\('import\.copyReason'\)/.test(importBody),
+)
+check(
+  'import: a copy that fails says so instead of staying silent',
+  /const copyReason = async[\s\S]{0,500}setState\(\(prev\) => \(\{ \.\.\.prev, error: /.test(importBody),
+)
+check(
+  'import: the reason text itself is still printed',
+  /unmappable\s*\n\s*\? h\('span', \{ className: 'dbmcp-item-reason-text' \}, item\.reason\)/.test(importBody),
 )
 
 const { Breadcrumbs } = mod.__test
@@ -1108,6 +1232,62 @@ check(
   renderResult({ ok: true, datasource: 'shop', scenes: [], total: 0 }).includes('trace the whole graph'),
 )
 
+// Item 15: the agent-facing renderer must surface stages, weak matches, out-of-
+// scene hits and the ids of refused scans — but never the traced key value or a
+// whole sample row.
+const staged = renderResult({
+  ok: true,
+  value: 'SO-SECRET-9931',
+  direction: 'both',
+  elapsedMs: 20,
+  entry: { table: 'sales_order', column: 'order_no', picked: true, candidates: [] },
+  summary: { tablesHit: 2, steps: 1, depthReached: 1, needsConfirm: 2 },
+  steps: [{ index: 1, depth: 0, table: 'sales_order', condition: { column: 'order_no', operator: 'in', binds: ['SO-SECRET-9931'] }, rows: 1, status: 'hit', edge: null, sample: { columns: ['order_no'], rows: [['SO-SECRET-9931']] } }],
+  stages: {
+    mode: 'scene',
+    scene: 'order to cash',
+    rows: [
+      { stage: 'Order', table: 'sales_order', locate: 'edge', found: 1, status: 'ok', display: { order_no: 'SO-SECRET-9931' } },
+      { stage: 'Payment', table: 'payment', locate: 'alias', found: 2, status: 'paid', pendingConfirm: true, amount: '42.50' },
+    ],
+    other: [],
+    weak: [{ stage: 'Refund', table: 'refund', locate: 'weak', found: 1, weak: true, matchRule: 'Order.created_at same day refund.at', inTruncated: true }],
+  },
+  outside: [{ table: 'audit_event', rows: 20, reason: 'outside the scene' }],
+  confirmTargets: [
+    { table: 'payment', column: 'order_no', edge: 'alias:abc123', rowEstimate: 5000000, reason: 'no index' },
+    { table: 'refund', column: 'at', edge: 'weak:def456', rowEstimate: 9000000, reason: 'no index' },
+  ],
+  warnings: [],
+  stoppedAt: [],
+})
+check('renderer: stage rows are named in business order', staged.includes('Order') && staged.includes('Payment') && staged.indexOf('Order') < staged.indexOf('Payment'), staged)
+check('renderer: a stage says how it was located', staged.includes('alias') && staged.includes('edge'), staged)
+check('renderer: a weak stage shows its match rule', staged.includes('same day') && staged.includes('weak'), staged)
+check('renderer: a pending stage is marked, not a zero', staged.includes('pending') && !/Payment[\s\S]{0,80}0 row/.test(staged), staged)
+check('renderer: refused scans list their query ids', staged.includes('alias:abc123') && staged.includes('weak:def456'), staged)
+check('renderer: out-of-scene hits are named', staged.includes('audit_event') && staged.includes('outside'), staged)
+check('renderer: a few sample cells are shown', staged.includes('42.50'), staged)
+check('renderer: the traced key never leaks into text', !staged.includes('SO-SECRET-9931'), staged)
+
+const sceneRich = renderResult({
+  ok: true,
+  datasource: 'shop',
+  total: 1,
+  scenes: [{
+    name: 'order to cash', note: 'demo', tables: ['sales_order', 'payment'], tableCount: 2,
+    edges: [],
+    isolated: [],
+    stages: [{ name: 'Order', table: 'sales_order', locate: 'alias' }],
+    aliases: { serial: [{ table: 'sales_order', column: 'order_no' }] },
+    inputAlias: 'serial',
+    weakMatch: [{ fromStage: 'Order', fromColumn: 'created_at', toColumn: 'payment.paid_at', op: 'same_day' }],
+    costly: [{ table: 'payment', column: 'paid_at', rowEstimate: 9000000, reason: 'no index' }],
+  }],
+})
+check('renderer: a scene lists its stages, keys and weak links', sceneRich.includes('Order') && sceneRich.includes('serial') && sceneRich.includes('same_day'), sceneRich)
+check('renderer: a scene names its costly joins', sceneRich.includes('payment.paid_at') && sceneRich.includes('no index'), sceneRich)
+
 // The audit card may hold entries from earlier days, so a bare clock is not enough.
 const clock = localClock('2026-11-09T11:29:38.782Z')
 check('audit clock carries the date', /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(clock), clock)
@@ -1258,6 +1438,102 @@ if (stripTree) {
   check('strip: no repeated version pill', versionPill.length === 0, `got ${versionPill.length}`)
 }
 
+/* A configuration error used to be invisible until somebody pressed Test. The
+   banner says it on the first paint, in the viewer's language, and a name in it
+   opens that source — the same click the row would have taken. */
+const { ProblemsCard, problemText } = mod.__test
+check('problems: an error code has a translated line', problemText(t, { level: 'error', code: 'database.missing' }) === 'problem.databaseMissing')
+check('problems: an unknown code falls back to the message', problemText(t, { code: 'future.thing', message: 'raw text' }) === 'raw text')
+check('problems: no report means no banner', ProblemsCard({ t, report: null, onSelect: noop }) === null)
+check(
+  'problems: warnings alone do not open a banner',
+  ProblemsCard({
+    t,
+    report: { total: 1, errors: 0, warnings: 1, sources: 1, rows: [{ id: 'pg', name: 'pg', level: 'warn', code: 'probe.failed' }] },
+    onSelect: noop,
+  }) === null,
+)
+
+let opened = null
+const problemsTree = render('problems banner', () =>
+  ProblemsCard({
+    t,
+    report: {
+      total: 2,
+      errors: 2,
+      warnings: 0,
+      sources: 2,
+      rows: [
+        { id: 'pg', name: 'PostgreSQL demo', level: 'error', code: 'database.missing', message: 'No database is set.' },
+        { id: 'ora', name: '', level: 'error', code: 'oracle.target', message: 'Oracle needs a service name or a SID.' },
+      ],
+    },
+    onSelect: (id) => {
+      opened = id
+    },
+  }),
+)
+if (problemsTree) {
+  const list = collect(problemsTree, (node) => node.props.className === 'dbmcp-problems-list')
+  check('problems: one row per error', list.length === 1 && (list[0].children[0] || []).length === 2, `rows=${list.length}`)
+  const buttons = collect(problemsTree, (node) => node.type === 'button' && node.props.className === 'dbmcp-problem-where')
+  check('problems: a name opens its source', buttons.length === 2, `got ${buttons.length}`)
+  buttons[0].props.onClick({ stopPropagation: noop })
+  check('problems: the click carries the id', opened === 'pg', String(opened))
+  check(
+    'problems: a nameless source falls back to its id',
+    String((buttons[1].children || [])[0]) === 'ora',
+    String((buttons[1].children || [])[0]),
+  )
+  const lines = texts(problemsTree)
+  check('problems: the count is in the title', lines.includes('problems.title'), lines.join('|'))
+  check('problems: the rows read out in the viewer language', lines.includes('problem.databaseMissing'), lines.join('|'))
+}
+
+/* The banner used to sit inside the list tab, so a reader who opened the panel
+   on any other step — or was sent to an edit form by the banner itself — lost
+   sight of what was wrong with the registry. It now belongs to the page chrome,
+   below the tabs and above whatever step is showing, and it has no dismiss
+   button: the only thing that clears a line is fixing the source it names. */
+{
+  const banner = /h\(ProblemsCard, \{ t, report: problems, onSelect: openSource \}\)/
+  check('problems: the banner is rendered by the page, not one tab', banner.test(source), 'ProblemsCard is not in the chrome')
+  check(
+    'problems: the banner is not hidden behind the list tab',
+    !new RegExp(`tab === 'list' \\? [^\\n]*ProblemsCard`).test(source),
+    'the list tab still wraps the banner',
+  )
+  const card = source.slice(source.indexOf('function ProblemsCard'), source.indexOf('/** Quiet strip above the list'))
+  check(
+    'problems: the banner cannot be dismissed',
+    !/setNotice|onClose|className: 'dbmcp-btn is-small'/.test(card),
+    'ProblemsCard grew a close button',
+  )
+}
+
+/* A stalled connection is not an error — the caller was told the connection did
+   not answer and moved on — but one is noise and a number that keeps growing is
+   the signature of a datasource that drops connections. So the count gets a row
+   of its own on the diagnostics page, and it flags itself only when something is
+   still running. */
+check(
+  'diagnostics: the stalled-connect count has a row of its own',
+  source.includes("label: t('diag.connects')"),
+  'no diag.connects row',
+)
+check(
+  'diagnostics: a running attempt is flagged, a settled one is not',
+  source.includes("className: connectHealth && connectHealth.unfinished ? 'dbmcp-hint is-warn' : 'dbmcp-hint'"),
+  'the warn class is not conditional on unfinished',
+)
+check(
+  'diagnostics: the row names both numbers',
+  source.includes('n: connectHealth.unfinished') && source.includes('total: connectHealth.abandoned'),
+  'the running and cumulative counts are not both passed',
+)
+check('diagnostics: an idle panel says none rather than zero', source.includes("t('diag.connectsNone')"))
+
+
 /* The global write switch has moved twice: out of the diagnostics card, then
    off the status strip and into the list card's title row — the row that holds
    the sources it governs. It renders only when the panel hands it a handler. */
@@ -1347,6 +1623,28 @@ check(
   'graph page: a filter button shows its count',
   /\$\{filter\.label\} \$\{filter\.count\}/.test(graphCard),
 )
+/* Forty joins are read by looking for one. The search box narrows the rows and
+   leaves the counts alone, because the counts are the graph's own totals. */
+check(
+  'graph page: the toolbar carries a search box',
+  /t\('graph\.searchEdges'\)/.test(graphCard) &&
+    /dbmcp-graph-search/.test(graphCard) &&
+    /remember\('graphQuery', setGraphQuery\)/.test(graphCard),
+)
+check(
+  'graph page: the search reads the join and the evidence around it',
+  /edge\.from && `\$\{edge\.from\.table\}\.\$\{edge\.from\.column\}`/.test(graphCard) &&
+    /edge\.condition/.test(graphCard) &&
+    /edge\.places/.test(graphCard),
+)
+check(
+  'graph page: a search that matches nothing says so',
+  /t\('graph\.emptySearch'\)/.test(graphCard),
+)
+check(
+  'graph page: two edges to a row, one when the panel is narrow',
+  /grid-template-columns: repeat\(auto-fill, minmax\(340px, 1fr\)\)/.test(source),
+)
 check('graph page: a pending edge offers confirm and reject', /status === 'pending'/.test(graphCard) && /sendFeedback\(edge, 'ok'\)/.test(graphCard) && /setGraphReason\(edge\.id\)/.test(graphCard))
 check('graph page: rejecting asks for the reason', /graph\.rejectHint/.test(source) && /pick\('wrong_column'\)/.test(graphCard) && /pick\('needs_condition'\)/.test(graphCard) && /pick\('not_unique'\)/.test(graphCard))
 check('graph page: a condition can be attached from the row', /setGraphCondition\(edge\.id\)/.test(graphCard) && /saveCondition\(edge, graphConditionDraft\)/.test(graphCard))
@@ -1368,6 +1666,28 @@ check(
 )
 check('graph page: a new join is added from a form', /renderEdgeForm\(\)/.test(graphCard) && /graph\.addHint/.test(source))
 check('graph page: the foreign keys can be imported', /discoverEdges\(\)/.test(graphCard) && /graph\.discover/.test(graphCard))
+/* A Spring Boot project is the third source of joins, next to the catalog and
+   the audit log. The tool existed with no way to reach it, so the panel grows one
+   door: a path, a picker when the host has one, and the counts the tool returns. */
+check(
+  'graph page: a Spring Boot project can be scanned from the panel',
+  /const scanEdges = async \(\) =>/.test(source) &&
+    /'\/relations\/scan'/.test(source) &&
+    /String\(graphRoot \|\| ''\)\.trim\(\)/.test(source) &&
+    /renderScanForm\(\)/.test(graphCard) &&
+    /graph\.scan/.test(source),
+)
+check(
+  'graph page: the source path can be picked instead of typed',
+  /__DSH_DIRECTORY_PICKER__/.test(source) && /graph\.pickRoot/.test(source) && /pickRoot/.test(graphCard),
+)
+check(
+  'graph page: a scan reports what it read and what it could not decide',
+  /graph\.scanDone/.test(source) &&
+    /result && result\.ambiguous/.test(graphCard) &&
+    /graph\.scanAmbiguous/.test(source) &&
+    /graph\.scanUnread/.test(source),
+)
 check('graph page: the datasource is picked, not typed', /className: 'dbmcp-input dbmcp-select'/.test(graphCard))
 check(
   'graph page: a datasource is required before anything is read',
@@ -1375,6 +1695,18 @@ check(
 )
 check('graph page: an empty graph explains what to do next', /graph\.empty/.test(graphCard) && /graph\.emptyFiltered/.test(graphCard))
 check('graph page: the row border carries the status colour', /\.dbmcp-edge\.is-pending \{/.test(source) && /\.dbmcp-edge\.is-trusted \{/.test(source))
+
+/* A join read out of a source tree is only actionable if the reader can open the
+   file it was written in. The row therefore carries every place the scan found it,
+   not just the first: the same join is often written once in a mapper and once in
+   an annotation. */
+check(
+  'graph page: a scanned edge names the file it was read from',
+  /edgePlaces/.test(graphCard) &&
+    /graph\.readFrom/.test(graphCard) &&
+    /edge\.places/.test(graphCard) &&
+    /\.dbmcp-edge-places/.test(source),
+)
 
 /* The second line answers "what does this join cost me" before the reader has to
    ask: whether the target column is indexed, how big the table is and how long a
@@ -1504,6 +1836,17 @@ check(
   'trace page: the stopped step offers the one way to allow it',
   /trace\.continueAnyway/.test(traceCard) && /runTrace\(node\.edge && node\.edge\.id \? \[node\.edge\.id\] : undefined\)/.test(traceCard),
 )
+/* A step that never ran is not "0 rows": needs_confirm means the walk refused a
+   full scan, error means the step failed. Both must say so in the graph box and
+   in the detail panel instead of the misleading "0 rows". */
+check(
+  'trace page: a step that did not run is not labelled as zero rows',
+  /traceRowLabel/.test(traceCard) &&
+    /status === 'needs_confirm' \? t\('trace\.pendingRows'\)/.test(traceCard) &&
+    /status === 'error' \? t\('trace\.failedRows'\)/.test(traceCard) &&
+    /trace\.pendingRows/.test(source) &&
+    /trace\.failedRows/.test(source),
+)
 check(
   'trace page: only that button sends confirm_slow',
   /confirm_slow: approved\.length \? approved : confirmSlow === true \? true : undefined/.test(traceLogic) &&
@@ -1601,7 +1944,7 @@ check(
   /const renderStages = \(stages\) =>/.test(traceCard) &&
     /const renderStageRow = \(row, index\) =>/.test(traceCard) &&
     /rows\.map\(renderStageRow\)/.test(traceCard) &&
-    /className: `dbmcp-stage-row\$\{row\.missed \? ' is-missed' : ''\}\$\{nested \? ' is-nested' : ''\}\$\{weak \? ' is-weak' : ''\}\$\{row\.incomplete \? ' is-incomplete' : ''\}`/.test(
+    /className: `dbmcp-stage-row\$\{row\.missed \? ' is-missed' : ''\}\$\{nested \? ' is-nested' : ''\}\$\{weak \? ' is-weak' : ''\}\$\{row\.incomplete \? ' is-incomplete' : ''\}\$\{pending \? ' is-pending' : ''\}`/.test(
       traceCard,
     ) &&
     /stage\.sceneName/.test(source) &&
@@ -1615,11 +1958,53 @@ check(
     /stage\.weakTitle/.test(source),
 )
 check(
+  'trace page: a refused query reads 待确认, never 0 rows or not-found',
+  /const pending = Boolean\(row\.pendingConfirm\)/.test(traceCard) &&
+    /row\.missed \|\| row\.incomplete \|\| pending \? ''/.test(traceCard) &&
+    /pending \? h\('span', \{ className: 'dbmcp-stage-status' \}, t\('stage\.pendingConfirm'\)\)/.test(traceCard) &&
+    /row\.missed \|\| row\.incomplete \|\| pending \|\| weak/.test(traceCard) &&
+    /'stage\.pendingConfirm'/.test(source) &&
+    /'stage\.pendingHint'/.test(source),
+)
+check(
+  'trace page: the approval bar shows with no walk steps (alias-only scene)',
+  /trace && steps\.length === 0 && confirmTargets\.length > 0/.test(traceCard) &&
+    /confirmBlock/.test(traceCard),
+)
+check(
   'trace page: feedback sits only where a decision is needed, else behind "..."',
   /const stageNeedsFeedback = \(row\) =>/.test(traceCard) &&
     /flags\.pending \|\| flags\.abnormalFanout \|\| flags\.empty/.test(traceCard) &&
     /stageNeedsFeedback\(row\)\s*\n?\s*\?/.test(traceCard) &&
     /h\('summary', \{ className: 'dbmcp-stage-morebtn' \}, '⋯'\)/.test(traceCard),
+)
+check(
+  'trace page: an opened stage reads SQL, binds, timing and negative verdicts',
+  /\(row\.detail \|\| \{\}\)\.sql/.test(traceCard) &&
+    /\(row\.detail \|\| \{\}\)\.values/.test(traceCard) &&
+    /\(row\.detail \|\| \{\}\)\.ms/.test(traceCard) &&
+    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'too_many', 'not_unique'\)/.test(traceCard) &&
+    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'missing'\)/.test(traceCard) &&
+    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'irrelevant'\)/.test(traceCard),
+)
+const removeMemberFn = source.slice(
+  source.indexOf('const removeSceneTable = (table) =>'),
+  source.indexOf('const openInGraph ='),
+)
+check(
+  'scene: removing a member clears stages and keys that name it',
+  /const removeSceneTable = \(table\) =>/.test(source) &&
+    /const stages = \(current\.stages \|\| \[\]\)\.filter/.test(removeMemberFn) &&
+    /const aliases = \{\}/.test(removeMemberFn) &&
+    /keptEntries/.test(removeMemberFn) &&
+    /const weakMatch = \(current\.weakMatch \|\| \[\]\)\.filter/.test(removeMemberFn) &&
+    /scene\.memberRemoved/.test(source),
+)
+check(
+  'scene: removing a business key leaves weak links alone',
+  /const removeAlias = \(key\) =>/.test(source) &&
+    !/weakMatch:[\s\S]{0,120}filter\(\(item\) => foldName\(item\.fromStage\)/.test(source) &&
+    /delete aliases\[key\]/.test(source),
 )
 check(
   'trace page: the mode toggles between a scene read and a free walk',

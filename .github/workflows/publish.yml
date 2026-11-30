@@ -10,7 +10,20 @@
 #   Workflow:   publish.yml        (basename only, not the full path)
 #   Environment: (leave blank)
 #
+# The Environment field is part of the identity npm compares, and the trusted
+# publisher recorded for this package leaves it blank — every release so far
+# published that way. Declaring a GitHub environment here would put
+# `environment=` into the OIDC token and make the exchange fail with a 404, so
+# the job deliberately carries no `environment:` key. Adding one means changing
+# the npm record first.
+#
 # Release flow: bump the version, commit, push a `v<version>` tag.
+#
+# A manual run (`workflow_dispatch`) is a rehearsal only: it goes through the
+# suites and `npm pack --dry-run`, then stops. The two steps that touch the
+# registry carry `if: github.event_name == 'push' && github.ref_type == 'tag'`.
+# Choosing an old tag in the manual UI checks out that tag's own copy of this
+# file, so a guard added today cannot protect a run started from an older tag.
 
 name: publish
 
@@ -31,10 +44,53 @@ concurrency:
 jobs:
   npm:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    env:
+      # The suites that need an interpreter look for it in the runtime venv, so
+      # the release job builds that venv the same way a user does (see the
+      # "Build the runtime venv" step). Strict mode turns a missing interpreter
+      # into a failure instead of a skip: a release must not go out on the
+      # strength of suites that declined to run.
+      DB_MCP_RUNTIME: ${{ github.workspace }}/.ci-runtime
+      DB_MCP_TEST_STRICT: '1'
+      PYTHONIOENCODING: utf-8
+      PYTHONUTF8: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # The ancestry check below walks history, so the shallow default (one
+          # commit) is not enough: `merge-base --is-ancestor` would answer "no"
+          # for every tag simply because it cannot see main's commits.
+          fetch-depth: 0
+
+      - name: The tagged commit is on main
+        # A tag can point anywhere: a side branch, a squash that was never
+        # merged, a commit someone force-pushed away. Publishing from one of
+        # those puts a tarball on the registry that no commit on `main` can
+        # reproduce or fix — the version is spent and the only repair is a new
+        # release. So the tag has to name a commit that is already in main's
+        # history, checked before any suite runs.
+        #
+        # `workflow_dispatch` has no tag, so it is exempt: that trigger exists
+        # to re-run a release that already passed this gate.
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "not a tag (${GITHUB_REF_TYPE}), nothing to compare against main"
+            exit 0
+          fi
+          git fetch --no-tags --quiet origin main
+          if git merge-base --is-ancestor "${GITHUB_SHA}" origin/main; then
+            echo "${GITHUB_REF_NAME} -> ${GITHUB_SHA} is on main"
+          else
+            echo "::error::${GITHUB_REF_NAME} points at ${GITHUB_SHA}, which is not in main's history."
+            echo "A release is cut from main: merge the branch first, then tag the merge commit."
+            base="$(git merge-base HEAD origin/main 2>/dev/null || true)"
+            echo "main is at $(git rev-parse --short origin/main); the nearest commit the two share is ${base:-none}."
+            exit 1
+          fi
 
       - name: Set up Node
         uses: actions/setup-node@v4
@@ -51,11 +107,22 @@ jobs:
           python-version: '3.12'
 
       - name: Install the Python server dependencies
+        # Two interpreters take part: `dev/shims.test.mjs` starts the server with
+        # whatever `python` is on PATH (this step satisfies it), while the
+        # interpreter-dependent suites use the runtime venv built below.
         run: python -m pip install --disable-pip-version-check -r server/requirements.txt
 
       - name: Check the tag matches package.json
+        # No step-level `if`: a manual run must reach the rehearsal, not die
+        # here. The trigger is decided inside the script, where a real tag is
+        # compared as strictly as ever and any non-tag run prints why it is
+        # skipped and carries on.
         run: |
           set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "not a tag (${GITHUB_REF_TYPE}), skipping the tag/version comparison"
+            exit 0
+          fi
           version="$(node -p "require('./package.json').version")"
           expected="${GITHUB_REF_NAME#v}"
           if [ "$version" != "$expected" ]; then
@@ -75,19 +142,82 @@ jobs:
           test -s /tmp/notes.md
           echo "release notes for ${version}: $(wc -l < /tmp/notes.md) line(s)"
 
+      - name: Build the runtime venv the way a user would
+        # The interpreter-dependent suites look for their Python here, and the
+        # installer itself is worth exercising on the machine that cuts the
+        # release: if `setup` is broken, a fresh install is broken too.
+        run: node bin/dsh-db-mcp.js setup --runtime ${{ env.DB_MCP_RUNTIME }}
+
       - name: Run the portable test suites
         run: npm run test:ci
+
+      - name: Run the suites that need an interpreter
+        # `DB_MCP_TEST_STRICT=1` (job env) makes a missing venv a failure, so
+        # this step cannot pass by skipping everything.
+        run: |
+          npm run test:engines
+          npm run test:mcp
+          npm run test:audit-entries
+          npm run test:cli
+
+      - name: Install the packed tarball globally
+        # The same three checks CI runs, repeated here on purpose: this job is
+        # the last one before the registry, and `bin`, the `files` allowlist and
+        # the launcher are only real once npm has assembled the tarball. A
+        # missing entry has to fail here rather than after publish, where the
+        # only fix is a new version.
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm pack
+          npm install -g ./dsh-db-mcp-*.tgz
+          dsh-db-mcp --help > /dev/null
+          echo "installed: $(npm root -g)/dsh-db-mcp"
+
+      - name: The installed command runs the installed package
+        shell: bash
+        run: |
+          set -euo pipefail
+          fresh="${RUNNER_TEMP}/release-runtime"
+          rm -rf "$fresh"
+          dsh-db-mcp setup --runtime "$fresh"
+          dsh-db-mcp list --runtime "$fresh"
+          dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"
+          cat "${RUNNER_TEMP}/entry.txt"
+          grep -q 'dsh-db-mcp-launcher.mjs' "${RUNNER_TEMP}/entry.txt"
+
+      - name: Uninstall leaves nothing behind
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="$(npm root -g)"
+          npm uninstall -g dsh-db-mcp
+          if [ -d "$root/dsh-db-mcp" ]; then
+            echo "the package directory survived the uninstall: $root/dsh-db-mcp"
+            exit 1
+          fi
+          if command -v dsh-db-mcp > /dev/null 2>&1; then
+            echo "dsh-db-mcp is still on PATH after uninstalling: $(command -v dsh-db-mcp)"
+            exit 1
+          fi
+          echo "removed"
 
       - name: Show what will be published
         run: npm pack --dry-run
 
       - name: Publish
+        # A manual run is a rehearsal: it may build and inspect the tarball but
+        # must never touch the registry. Only a `v*` tag pushed to this workflow
+        # is a release — `github.ref_type` is the reliable way to tell, because
+        # a manual run of an old tag still has `event_name == workflow_dispatch`.
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         # The provenance flag attaches an attestation tying the tarball to this
         # workflow run and commit; `npm view dsh-db-mcp@<version> --json` then
         # exposes it under dist.attestations.
         run: npm publish --provenance --access public
 
       - name: Verify the release landed
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         # npm answers `+ dsh-db-mcp@<version>` as soon as it accepts the upload,
         # but the read CDN can lag by a few minutes ("Your package is being
         # processed and may take a few minutes to become available"), so this

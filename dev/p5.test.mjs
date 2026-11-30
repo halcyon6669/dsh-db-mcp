@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
 import { createHost } from '../src/host.js'
+import { auditOk } from '../src/tools.js'
 
 let passed = 0
 let failed = 0
@@ -62,9 +63,49 @@ const post = async (path, body) => {
   return { status: response.status, body: await response.json().catch(() => null) }
 }
 
+/** A free port, taken and released before it is handed to the endpoint.
+ *
+ *  The endpoint used to be started on whatever `settings.httpPort` said (8765 by
+ *  default). A Python child left behind by an earlier run kept that port, so
+ *  `POST /http/start` answered 500 and the failure looked like a code bug
+ *  instead of a leftover process. Asking the OS for an ephemeral port keeps two
+ *  runs from colliding, and the `finally` below stops the child either way.
+ */
+async function freePort() {
+  const probe = createServer()
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const { port } = probe.address()
+  await new Promise((resolve) => probe.close(resolve))
+  return port
+}
+
 try {
   const health = await get('/health')
   check('health exposes settings', Boolean(health.body && health.body.settings), JSON.stringify(health.body.settings))
+  check(
+    'health reports stalled connects as zero before any happen',
+    health.body?.connects?.abandoned === 0 && health.body?.connects?.unfinished === 0,
+    JSON.stringify(health.body?.connects),
+  )
+
+  // The count is read from the file the MCP server writes, so this is the whole
+  // path the diagnostics card depends on: no server process involved.
+  await writeFile(
+    join(dir, 'connect-health.json'),
+    JSON.stringify({ abandoned: 3, pending: { c_one: { at: '2026-01-01T00:00:00.000Z', seconds: 10 } } }),
+    'utf8',
+  )
+  const stalled = await get('/health')
+  check(
+    'health reports the stalled connects and the ones still running',
+    stalled.body?.connects?.abandoned === 3 && stalled.body?.connects?.unfinished === 1,
+    JSON.stringify(stalled.body?.connects),
+  )
+  check(
+    'a stalled connect file is not an error',
+    stalled.body?.connects?.error === null,
+    JSON.stringify(stalled.body?.connects),
+  )
 
   const defaults = await get('/settings')
   check('settings default to read-only', defaults.body.settings.allowWrite === false)
@@ -98,6 +139,24 @@ try {
   check('limit is honoured', limited.body.entries.length === 1)
   check('total stays accurate when the page is smaller', limited.body.total === 2)
 
+  // A tool reports a refusal as ordinary data (`{"ok": false, "error": {...}}`)
+  // rather than by raising, and the MCP envelope's own `isError` stays false.
+  // Both writers — this Host and the Python child — have to read the payload, or
+  // the same refused write lands in the log as a success depending on who spawned
+  // the server. These checks pin the Host half of that rule.
+  check(
+    'a refusal carried as data is not recorded as a success',
+    auditOk({ parsed: { ok: false, error: { code: 'user_error', message: 'refused' } } }, null) === false,
+  )
+  check('a plain success is recorded as one', auditOk({ parsed: { ok: true, rows: 2 } }, null) === true)
+  check('a raised failure stays a failure', auditOk(null, new Error('boom')) === false)
+  check('an MCP error envelope stays a failure', auditOk({ isError: true, parsed: null }, null) === false)
+  check(
+    'payloads without an ok flag are left alone',
+    auditOk({ parsed: { rows: 0 } }, null) === true && auditOk({ parsed: null }, null) === true,
+  )
+  check('no outcome at all is a success', auditOk(undefined, null) === true)
+
   const env = await get('/python/env')
   check(
     'python env flags a missing venv',
@@ -109,6 +168,57 @@ try {
 
   const bad = await post('/settings', { allowWrite: 'yes' })
   check('non-boolean allowWrite is coerced off', bad.body.settings.allowWrite === false)
+
+  /* Saving one field used to rewrite the file from a fixed field list, which
+     deleted anything this release does not know about — a knob a newer version
+     wrote, or something somebody added by hand. The tree only knows the ten
+     fields it builds, so the file is the only place the rest can live. */
+  await writeFile(
+    join(dir, 'settings.json'),
+    `${JSON.stringify(
+      {
+        allowWrite: false,
+        auditLog: true,
+        catalog: { perTableMs: 4500, totalMs: 12000, connectTimeoutMs: 45000, watchdogMarginMs: 12345, futureCatalogKnob: 'keep' },
+        limits: { sampleRows: 15, maxRows: 120, futureLimitKnob: true },
+        futureKnob: { nested: [1, 2, 3] },
+        anotherUnknown: 'keep me',
+      },
+      null,
+      2,
+    )}\n`,
+    'utf8',
+  )
+  const savedOverHandWritten = await post('/settings', { allowWrite: true })
+  check('a field can be saved over a hand-written file', savedOverHandWritten.body?.settings?.allowWrite === true, JSON.stringify(savedOverHandWritten.body))
+  const merged = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check(
+    'saving a field keeps the keys it does not own',
+    merged.futureKnob?.nested?.join(',') === '1,2,3' && merged.anotherUnknown === 'keep me',
+    JSON.stringify(merged),
+  )
+  check(
+    'saving a field keeps unknown keys inside the nested objects',
+    merged.catalog?.futureCatalogKnob === 'keep' && merged.limits?.futureLimitKnob === true,
+    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+  )
+  check(
+    'non-default limits survive a save',
+    merged.catalog?.connectTimeoutMs === 45000 &&
+      merged.catalog?.watchdogMarginMs === 12345 &&
+      merged.catalog?.perTableMs === 4500 &&
+      merged.catalog?.totalMs === 12000 &&
+      merged.limits?.sampleRows === 15 &&
+      merged.limits?.maxRows === 120,
+    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+  )
+  // A corrupt file has nothing worth keeping, and must not be resurrected as a
+  // half-object: the known defaults are written and the switch stays off.
+  await writeFile(join(dir, 'settings.json'), '{ not json', 'utf8')
+  const recovered = await post('/settings', { allowWrite: false })
+  check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
+  const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,catalog,cost,disabledTools,httpEnabled,httpPort,limits,textPolicy,updatedAt', Object.keys(rewritten).join(','))
 
   const before = await get('/scopes')
   check('no conversation limits by default', Array.isArray(before.body.sessions) && before.body.sessions.length === 0)
@@ -262,7 +372,8 @@ try {
   // The endpoint only auto-starts inside a live plugin, so a bare host reports
   // its configured port and a null URL until something starts it.
   const http = await get('/http/status')
-  const started = await post('/http/start', {})
+  const endpointPort = await freePort()
+  const started = await post('/http/start', { port: endpointPort })
   const httpAfter = started.body?.ok === true ? started.body : await get('/http/status')
   check(
     'the HTTP endpoint reports its state',
@@ -275,35 +386,43 @@ try {
     String(startedUrl || '').endsWith('/dsh-db-mcp'),
     String(startedUrl),
   )
+  check(
+    'the endpoint runs on the port the caller asked for',
+    (started.body?.http || httpAfter.body?.http || httpAfter.body || {}).port === endpointPort,
+    `${endpointPort} -> ${(started.body?.http || httpAfter.body?.http || httpAfter.body || {}).port}`,
+  )
 
-  /* The Python child reads the global write switch at start-up, so flipping it
-     has to replace that process. Restarting only the stdio one used to leave
-     every outside client on the old answer — the endpoint kept allowing writes
-     after the switch was turned off. */
+  /* A settings switch no longer replaces the Python child. The child re-reads
+     `settings.json` on every call, which is the only way a panel change can
+     reach a process the Host does not own — the stdio child an outside client
+     spawned. So the process stays, and the new answer is live for the next
+     statement. */
   const firstPid = (started.body?.http || httpAfter.body?.http || {}).pid
   if (firstPid) {
     await post('/settings', { allowWrite: true })
-    let secondPid = null
-    for (let attempt = 0; attempt < 40; attempt += 1) {
-      const state = await get('/http/status')
-      secondPid = state.body?.pid ?? state.body?.http?.pid ?? null
-      if (secondPid && secondPid !== firstPid) break
-      await new Promise((resolve) => setTimeout(resolve, 250))
-    }
+    // Long enough that the old behaviour (restart on write) would have shown.
+    await new Promise((resolve) => setTimeout(resolve, 1500))
+    const seen = await get('/http/status')
+    const secondPid = seen.body?.pid ?? seen.body?.http?.pid ?? null
     check(
-      'flipping the write switch replaces the HTTP child',
-      Boolean(secondPid) && secondPid !== firstPid,
+      'flipping the write switch leaves the HTTP child alone',
+      secondPid === firstPid,
       `${firstPid} -> ${secondPid}`,
     )
-    const samePort = await get('/http/status')
+    const live = await get('/settings')
     check(
-      'the restarted endpoint keeps its port',
-      samePort.body?.port === (started.body?.http || httpAfter.body?.http || {}).port,
-      `${(started.body?.http || httpAfter.body?.http || {}).port} -> ${samePort.body?.port}`,
+      'the write switch is readable straight after the flip',
+      live.body?.settings?.allowWrite === true,
+      JSON.stringify(live.body?.settings?.allowWrite),
+    )
+    check(
+      'the endpoint keeps its port',
+      seen.body?.port === (started.body?.http || httpAfter.body?.http || {}).port,
+      `${(started.body?.http || httpAfter.body?.http || {}).port} -> ${seen.body?.port}`,
     )
     await post('/settings', { allowWrite: false })
   } else {
-    check('flipping the write switch replaces the HTTP child', true, 'skipped: no endpoint on this machine')
+    check('flipping the write switch leaves the HTTP child alone', true, 'skipped: no endpoint on this machine')
   }
   await post('/http/stop', {})
 
@@ -337,6 +456,15 @@ try {
       Array.isArray(cursorCfg.mcpServers?.['dsh-db-mcp']?.args) &&
       Boolean(cursorCfg.mcpServers?.['dsh-db-mcp']?.env?.DB_MCP_RUNTIME),
     JSON.stringify(cursorCfg.mcpServers?.['dsh-db-mcp']),
+  )
+  /* The process this entry starts is not the Host's, and its calls never come
+     back through the Host — so it has to write its own audit lines. The Host's
+     own stdio child is deliberately started without the variable instead, which
+     is what keeps one call from being recorded twice. */
+  check(
+    'the stdio entry asks the outside process to write its own audit lines',
+    cursorCfg.mcpServers?.['dsh-db-mcp']?.env?.DB_MCP_AUDIT === '1',
+    JSON.stringify(cursorCfg.mcpServers?.['dsh-db-mcp']?.env),
   )
   const codexStdio = await post('/clients/configure', { client: 'codex', transport: 'stdio' })
   const codexText = await readFile(clientFiles.codex, 'utf8')
@@ -400,7 +528,7 @@ try {
     JSON.stringify(httpDown.body),
   )
   await post('/settings', { httpEnabled: true })
-  await post('/http/start', {})
+  await post('/http/start', { port: endpointPort })
   const cursorHttp = await post('/clients/configure', { client: 'cursor', transport: 'http' })
   check(
     'a JSON client can be switched to the HTTP endpoint',
@@ -503,6 +631,67 @@ try {
     'a partial cost patch keeps the other three',
     partialCost.body?.cost?.slowMs === 50 && partialCost.body?.cost?.timingWindow === 5,
     JSON.stringify(partialCost.body?.cost),
+  )
+
+  const catalogDefaults = await get('/tools')
+  // The numbers live in server/catalog-limits.json; the test reads them from there
+  // rather than repeating them, so changing the file cannot make this check lie.
+  const limitsFile = JSON.parse(
+    await readFile(new URL('../server/catalog-limits.json', import.meta.url), 'utf8'),
+  )
+  const wants = limitsFile.defaults
+  check(
+    'the tool list carries the two catalog refresh limits',
+    catalogDefaults.body?.catalog?.perTableMs === wants.perTableMs &&
+      catalogDefaults.body?.catalog?.totalMs === wants.totalMs,
+    JSON.stringify(catalogDefaults.body?.catalog),
+  )
+  check(
+    'the tool list carries the bounds the panel must not exceed',
+    Array.isArray(catalogDefaults.body?.catalogRules) &&
+      catalogDefaults.body.catalogRules.length === Object.keys(wants).length &&
+      catalogDefaults.body.catalogRules.every((rule) => {
+        const pair = limitsFile.bounds[rule.key]
+        return (
+          Array.isArray(pair) &&
+          rule.min === pair[0] &&
+          rule.max === pair[1] &&
+          rule.fallback === wants[rule.key]
+        )
+      }),
+    JSON.stringify(catalogDefaults.body?.catalogRules),
+  )
+
+  await post('/settings', { catalog: { perTableMs: 3000, totalMs: 45000 } })
+  const savedCatalog = await get('/tools')
+  check(
+    'the catalog refresh limits are saved',
+    savedCatalog.body?.catalog?.perTableMs === 3000 && savedCatalog.body?.catalog?.totalMs === 45000,
+    JSON.stringify(savedCatalog.body?.catalog),
+  )
+  const catalogOnDisk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check(
+    'the catalog limits land in the same settings file',
+    catalogOnDisk?.catalog?.perTableMs === 3000 && catalogOnDisk?.catalog?.totalMs === 45000,
+    JSON.stringify(catalogOnDisk?.catalog),
+  )
+
+  await post('/settings', { catalog: { perTableMs: 1, totalMs: 'later' } })
+  const clampedCatalog = await get('/tools')
+  check(
+    'out of range catalog limits fall back to the defaults',
+    clampedCatalog.body?.catalog?.perTableMs === wants.perTableMs &&
+      clampedCatalog.body?.catalog?.totalMs === wants.totalMs,
+    JSON.stringify(clampedCatalog.body?.catalog),
+  )
+
+  await post('/settings', { catalog: { perTableMs: 2500 } })
+  const partialCatalog = await get('/tools')
+  check(
+    'a partial catalog patch keeps the other limit',
+    partialCatalog.body?.catalog?.perTableMs === 2500 &&
+      partialCatalog.body?.catalog?.totalMs === wants.totalMs,
+    JSON.stringify(partialCatalog.body?.catalog),
   )
 
   const limitTools = (limits.body?.tools || []).filter((tool) => tool.limit)
@@ -616,6 +805,11 @@ try {
     JSON.stringify(sceneEmptyNote.body).slice(0, 160),
   )
 } finally {
+  // End the endpoint before the handler goes away. `host.dispose()` kills the
+  // child too, but stopping first keeps the intent visible and covers the failing
+  // path as well: a check that throws still reaches this block, so no `python
+  // main.py --http` survives the run and holds a port for the next one.
+  await post('/http/stop', {}).catch(() => {})
   await new Promise((resolve) => server.close(resolve))
   await host.dispose?.().catch(() => {})
   await rm(dir, { recursive: true, force: true })

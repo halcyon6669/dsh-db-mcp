@@ -13,10 +13,12 @@ import decimal
 import os
 import sqlite3
 import ssl
+import threading
 import time
 from pathlib import Path
 from urllib.parse import quote
 
+import store
 import writes
 
 # Statements that only read. `set` and `pragma` used to sit here, which let a
@@ -90,8 +92,35 @@ PG_LIKE = ("postgres", "gauss")
 
 
 def allow_write() -> bool:
-    """Global write switch, exported by the host when it spawns this server."""
-    return os.environ.get("DB_MCP_ALLOW_WRITE", "0") == "1"
+    """Global write switch, read from `settings.json` on every call.
+
+    Precedence, highest first:
+
+    * `DB_MCP_ALLOW_WRITE=0` is a hard read-only override. It wins even when the
+      file says otherwise, so an operator can always force writes off.
+    * Otherwise the file is the authority. A corrupt or unreadable file is
+      treated as no permission (never as a crash, and never as a grant).
+    * Only when the file is missing or has no `allowWrite` field does
+      `DB_MCP_ALLOW_WRITE=1` take effect, as a fallback for setups that have no
+      settings file yet.
+
+    Reading the file on every call means flipping the switch in the panel
+    reaches a process that is already running — including one an outside client
+    started, which no restart of ours could ever reach. Turning it off is felt
+    on the very next call.
+    """
+    raw = os.environ.get("DB_MCP_ALLOW_WRITE")
+    if raw == "0":
+        return False
+    settings = store.load_settings()
+    state = store.settings_state()
+    if state == "corrupt":
+        return False
+    if "allowWrite" in settings:
+        return settings.get("allowWrite") is True
+    if raw == "1":
+        return True
+    return False
 
 
 # How long one statement may run. A query that runs for minutes holds a server
@@ -128,6 +157,24 @@ def text_policy(value: str | None) -> str:
 
 
 TEXT_POLICY = text_policy(os.environ.get("DB_MCP_TEXT_POLICY", "auto"))
+
+
+def apply_settings(settings: dict | None = None) -> None:
+    """Refresh the switches that live in `settings.json`.
+
+    Called at the top of every tool call, so a choice made in the panel is in
+    force for the next statement without restarting anything — including in a
+    process an outside client started, which no restart of ours could reach.
+    The environment still wins when it says something: an operator (or a test)
+    who exports `DB_MCP_TEXT_POLICY` means it, and the file is only the fallback.
+    """
+    global TEXT_POLICY
+    if os.environ.get("DB_MCP_TEXT_POLICY") is not None:
+        return
+    document = settings if settings is not None else store.load_settings()
+    TEXT_POLICY = text_policy(document.get("textPolicy"))
+
+
 # A cell longer than this many characters is summarised under `auto`.
 TEXT_SUMMARY_AT = 200
 # Fragment kept from each side of a long cell under `auto`.
@@ -458,21 +505,322 @@ def _limit_clause(kind: str, limit: int) -> str:
 # connections
 
 
-def connect(profile: dict, password: str | None):
-    """Open one connection for `profile`. Returns (connection, close-callable)."""
+def _connect_timeout_seconds(timeout_ms: int | None) -> int:
+    """Driver connect timeouts are whole seconds; never pass 0 (that means 'forever').
+
+    The value comes from the single source in `catalog-limits.json` (overridable
+    in settings.json). Callers that do not care pass None, which uses the default.
+    """
+    if timeout_ms is None:
+        try:
+            timeout_ms = store.catalog_limits().get("connectTimeoutMs")
+        except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
+            timeout_ms = None
+    try:
+        value = int(timeout_ms)
+    except (TypeError, ValueError):
+        value = 10_000
+    return max(1, (value + 999) // 1000)
+
+
+def _connect_timeout_hint(seconds: int) -> str:
+    """The hint carried by every connection failure, naming the adjustable limit.
+
+    A socket that accepts but never answers used to look like a hung plugin with
+    no way out. The failure now says how long the driver waited and where to
+    change it, in the panel's language (Chinese) and English for log readers.
+    """
+    return (
+        f"连接超时（{seconds} 秒），可在设置里调整 / "
+        f"connection timed out after {seconds}s; raise catalog.connectTimeoutMs in settings"
+    )
+
+
+# A blocked socket read cannot be interrupted from Python, so an attempt the
+# caller stopped waiting for has to be abandoned — the thread stays alive until
+# its driver finally gives up. That is tolerable once; it is not tolerable as an
+# unbounded habit, because each one holds a socket and a driver's buffers until
+# the network stack or the server decides otherwise. So abandoned attempts are
+# counted, capped, and made to clean up after themselves: a connection that
+# arrives after the caller left is closed by the thread that obtained it.
+#
+# The cap is per datasource, not per process. A single unreachable host can burn
+# through any process-wide budget on its own, and the failure it causes would then
+# be "another source cannot connect either" — the opposite of what a cap should do.
+ABANDONED_CONNECT_LIMIT = 8
+
+_abandoned_lock = threading.Lock()
+_abandoned_threads: dict[int, tuple[threading.Thread, str | None]] = {}
+_abandoned_total = 0
+
+
+def abandoned_connect_snapshot() -> dict:
+    """How many abandoned attempts are still running, and how many there ever were.
+
+    `unfinished` is live state of this process; `total` counts every abandonment
+    since it started. The diagnostics page reads the persisted form of the same
+    two numbers (`store.connect_health`), because the panel is a different process.
+    """
+    with _abandoned_lock:
+        return {"unfinished": _prune_abandoned_locked(), "total": _abandoned_total}
+
+
+def _prune_abandoned_locked() -> int:
+    """Forget the abandoned threads that have meanwhile finished; return the count."""
+    for ident, (thread, _) in list(_abandoned_threads.items()):
+        if not thread.is_alive():
+            _abandoned_threads.pop(ident, None)
+    return len(_abandoned_threads)
+
+
+def _unfinished_for(datasource: str | None) -> int:
+    """How many abandoned attempts this datasource already has outstanding.
+
+    The persisted trail is the authority, so a `bundle_cli.py` child and the MCP
+    server count against the same per-source budget. The in-process registry is the
+    fallback for the case where the runtime directory is unreadable — a cap must
+    never be the reason a connect fails with a filesystem error.
+    """
+    try:
+        return store.connect_attempts_for(datasource)
+    except Exception:  # noqa: BLE001 - see the docstring: fall back, never fail here
+        with _abandoned_lock:
+            _prune_abandoned_locked()
+            return sum(1 for _, name in _abandoned_threads.values() if name == datasource)
+
+
+# A source that just timed out is very likely to time out again: the panel's own
+# retry button, a scene walk over several tables, or a burst of tool calls would
+# each open a fresh thread and wait out the full deadline for the same answer.
+# For a short window the failure is returned immediately instead, with the time
+# left, and no thread is started. The window is per datasource and in-process: it
+# is a hint about a host that just failed to answer, not shared state.
+_connect_cooldown: dict[str, tuple[float, str, str]] = {}
+_cooldown_lock = threading.Lock()
+
+
+def _cooldown_seconds() -> float:
+    """How long a timed-out datasource is remembered as unreachable, in seconds."""
+    try:
+        milliseconds = store.catalog_limits().get("connectCooldownMs")
+    except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
+        milliseconds = None
+    try:
+        value = int(milliseconds)
+    except (TypeError, ValueError):
+        value = 15_000
+    return max(0, value) / 1000.0
+
+
+def _cooling_down(datasource: str | None) -> "DbError | None":
+    """The immediate failure to return while a datasource is in its cooldown."""
+    if not datasource:
+        return None
+    with _cooldown_lock:
+        entry = _connect_cooldown.get(datasource)
+        if entry is None:
+            return None
+        until, message, hint = entry
+        remaining = until - time.monotonic()
+        if remaining <= 0:
+            # The window is over: the next attempt is a real one again.
+            _connect_cooldown.pop(datasource, None)
+            return None
+    seconds = max(1, int(remaining) + (0 if remaining == int(remaining) else 1))
+    return DbError(
+        "db_error",
+        f"{message} · {seconds} 秒后可重试 / retry in about {seconds}s",
+        hint,
+    )
+
+
+def _start_cooldown(datasource: str | None, message: str, hint: str) -> None:
+    """Remember a datasource that just failed to answer, for the cooldown window."""
+    if not datasource:
+        return
+    seconds = _cooldown_seconds()
+    if seconds <= 0:
+        return
+    with _cooldown_lock:
+        _connect_cooldown[datasource] = (time.monotonic() + seconds, message, hint)
+
+
+def forget_connect_cooldown(datasource: str | None = None) -> None:
+    """Drop the cooldown for one datasource, or for all of them.
+
+    Called when a connect succeeds and by the tests; the panel's restart button does
+    not need it because a restart is a new process with an empty window.
+    """
+    with _cooldown_lock:
+        if datasource is None:
+            _connect_cooldown.clear()
+        else:
+            _connect_cooldown.pop(datasource, None)
+
+
+def _abandoned_limit_hint() -> str:
+    return (
+        "等这些尝试自己超时，或在面板里重启 MCP 服务 / "
+        "wait for them to time out, or restart the MCP server in the panel"
+    )
+
+
+def _close_quietly(value) -> bool:
+    """Close a connection that arrived after its caller had already given up.
+
+    A driver returns `(connection, close)`; some helpers return a bare connection.
+    Either way the object is the only handle on a live socket, and nobody else
+    knows it exists, so this is the last place it can be released.
+    """
+    close = None
+    if isinstance(value, tuple) and len(value) == 2 and callable(value[1]):
+        close = value[1]
+    elif callable(getattr(value, "close", None)):
+        close = value.close
+    if close is None:
+        return False
+    try:
+        close()
+    except Exception:  # noqa: BLE001 - the attempt is already lost; nobody is left to tell
+        return False
+    return True
+
+
+def _finish_attempt(box: dict) -> None:
+    """Run at the end of the connect thread, kept or abandoned.
+
+    The lock is what makes "did the caller give up on me?" answerable: the caller
+    registers an abandonment under the same lock this reads `done`/`abandoned`
+    under, so either it sees the result in `box`, or this thread sees that it was
+    abandoned and closes what it got.
+    """
+    with _abandoned_lock:
+        box["done"] = True
+        registered = _abandoned_threads.pop(threading.get_ident(), None) is not None
+        token = box.pop("token", None)
+    if token:
+        # The persisted trail is what the panel reads; clear the entry now that
+        # nothing is holding that socket any more.
+        store.note_connect_finished(token)
+    if registered:
+        value = box.get("value")
+        if value is not None:
+            _close_quietly(value)
+
+
+def _with_connect_deadline(open_connection, seconds: int, datasource: str | None = None):
+    """Run one driver connect under a hard deadline, whatever the driver honours.
+
+    A driver's own `connect_timeout` only bounds the TCP handshake. A server that
+    accepts the socket and then never speaks leaves the driver blocked in its
+    *read* — psycopg reports "connection timeout expired", but pymysql, oracledb
+    and py_opengauss simply wait out their own internal default. A manual probe
+    against a black-hole server measured 10 seconds for those three with a 2
+    second deadline asked for.
+
+    So the deadline is enforced here instead of trusted: the connect runs on a
+    daemon thread and, if it has not returned in time, the caller raises. The
+    thread is abandoned, but not silently: it is counted (per datasource, with a
+    cap, and reported), and when its driver finally answers, it closes the
+    connection itself — a socket nobody can use must not stay open on the server.
+
+    A datasource that just timed out is failed immediately for the cooldown window
+    instead of waiting out the deadline again, and that path starts no thread.
+    """
+    global _abandoned_total
+
+    cooling = _cooling_down(datasource)
+    if cooling is not None:
+        raise cooling
+
+    limit = ABANDONED_CONNECT_LIMIT
+    unfinished = _unfinished_for(datasource)
+    if unfinished >= limit:
+        # Refusing here is the point of the cap: opening a ninth thread would not
+        # answer any faster, it would only add another socket nobody is reading.
+        # It is per datasource, so one unreachable host cannot stop another one.
+        where = f"对 {datasource} " if datasource else ""
+        raise DbError(
+            "db_error",
+            f"{where}有 {unfinished} 个连接尝试仍未结束（上限 {limit}）/ "
+            f"{unfinished} connection attempts are still unfinished (limit {limit})",
+            _abandoned_limit_hint(),
+        )
+
+    box: dict = {"abandoned": False, "done": False}
+
+    def run():
+        try:
+            box["value"] = open_connection()
+        except BaseException as error:  # noqa: BLE001 - re-raised in the caller when it is still waiting
+            box["error"] = error
+        finally:
+            _finish_attempt(box)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(timeout=max(1, seconds) + 0.5)
+    with _abandoned_lock:
+        finished = box.get("done") is True
+        if not finished:
+            # Register the abandonment and its persisted id together: the thread
+            # may finish the moment this lock is released, and it must find the
+            # token it is supposed to clear.
+            box["abandoned"] = True
+            _abandoned_threads[thread.ident] = (thread, datasource)
+            _abandoned_total += 1
+            box["token"] = store.note_connect_abandoned(seconds, datasource)
+    if not finished:
+        message = f"the connection did not answer within {seconds}s"
+        hint = _connect_timeout_hint(seconds)
+        _start_cooldown(datasource, message, hint)
+        raise DbError("db_error", message, hint)
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
+
+
+def connect(profile: dict, password: str | None, timeout_ms: int | None = None):
+    """Open one connection for `profile`. Returns (connection, close-callable).
+
+    `timeout_ms` is a connect deadline, not a statement deadline — it bounds a
+    socket that accepts but never answers. Every socket driver gets it in its
+    native unit (whole seconds) and also runs under `_with_connect_deadline`:
+    only PostgreSQL's driver turns its own `connect_timeout` into a bound on the
+    handshake *read*, and the wrapper is what makes the deadline true for the
+    others too — as well as the one place where the per-source cap and the
+    cooldown after a timeout can be applied. SQLite opens a file, so it has
+    neither a connect timeout nor a place in that bookkeeping.
+    """
     kind = profile.get("kind")
     config = profile.get("config") or {}
+    seconds = _connect_timeout_seconds(timeout_ms)
+    # The cap and the cooldown are per datasource, so every driver below is told
+    # which one it is trying to reach.
+    datasource = store._source_key(profile)
     if kind == "sqlite":
-        return _connect_sqlite(profile, config)
-    if kind == "postgres":
-        return _connect_postgres(profile, config, password)
-    if kind == "gauss":
-        return _connect_gauss(profile, config, password)
-    if kind == "mysql":
-        return _connect_mysql(profile, config, password)
-    if kind == "oracle":
-        return _connect_oracle(profile, config, password)
-    raise DbError("user_error", f"unsupported datasource kind: {kind}")
+        result = _connect_sqlite(profile, config)
+    elif kind == "postgres":
+        result = _with_connect_deadline(
+            lambda: _connect_postgres(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "gauss":
+        result = _with_connect_deadline(
+            lambda: _connect_gauss(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "mysql":
+        result = _with_connect_deadline(
+            lambda: _connect_mysql(profile, config, password, seconds), seconds, datasource
+        )
+    elif kind == "oracle":
+        result = _with_connect_deadline(
+            lambda: _connect_oracle(profile, config, password, seconds), seconds, datasource
+        )
+    else:
+        raise DbError("user_error", f"unsupported datasource kind: {kind}")
+    # It answered, so any window that was open on it is over.
+    forget_connect_cooldown(datasource)
+    return result
 
 
 def _connect_sqlite(profile: dict, config: dict):
@@ -547,6 +895,39 @@ def _disarm_sqlite_timeout(connection) -> None:
         pass
 
 
+def set_statement_timeout(profile: dict, connection, timeout_ms: int | None) -> None:
+    """Bound the *next* statement with a per-call deadline, natively per engine.
+
+    The module-global `STATEMENT_TIMEOUT_MS` is set at connect time, but a refresh
+    only has a slice of the whole-run budget for any one table. This lowers the
+    driver's own limit for that call, so a hang is actually interrupted rather
+    than merely noticed afterwards. Failures are swallowed on purpose: an older
+    server that refuses a setting still keeps the connect-time limit set by
+    `STATEMENT_TIMEOUT_MS`, and the caller still stops waiting after this slice.
+    """
+    if timeout_ms is None or timeout_ms <= 0:
+        return
+    kind = profile.get("kind")
+    limit = int(timeout_ms)
+    try:
+        if kind == "sqlite":
+            # A progress handler with a per-call deadline.
+            if hasattr(connection, "set_progress_handler"):
+                deadline = time.monotonic() + limit / 1000.0
+                connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)
+        elif kind in ("postgres", "gauss"):
+            with connection.cursor() as cursor:
+                cursor.execute(f"SET statement_timeout = {limit}")
+        elif kind == "mysql":
+            with connection.cursor() as cursor:
+                cursor.execute(f"SET SESSION max_execution_time = {limit}")
+        elif kind == "oracle":
+            if hasattr(connection, "call_timeout"):
+                connection.call_timeout = limit
+    except Exception:  # noqa: BLE001 - the connect-time limit stays in force
+        pass
+
+
 PG_SSL_MODES = ("disable", "allow", "prefer", "require", "verify-ca", "verify-full")
 MYSQL_SSL_MODES = (
     "disable",
@@ -578,6 +959,53 @@ def _pg_sslmode(config: dict) -> str | None:
     if value in ("verify_identity", "verify_identity_full"):
         return "verify-full"
     return None
+
+
+def _mysql_charset(config: dict) -> str:
+    """The `charset` argument PyMySQL accepts, for whatever the source carries.
+
+    PyMySQL resolves its charset through `pymysql.charset.charset_by_name`, which
+    knows MySQL's own protocol names (`utf8mb4`, `latin1`) and nothing else. A
+    JDBC URL spells the same intent `UTF-8` or `utf8`, and handing that straight
+    to the driver does not fall back to a default — it raises `AttributeError:
+    'NoneType' object has no attribute 'encoding'` while connecting, so a source
+    carrying an ordinary `characterEncoding=UTF-8` failed to connect at all.
+
+    The Java names are mapped to the MySQL equivalents here; an unknown name is
+    left for the driver's default rather than guessed at.
+    """
+    value = str(config.get("charset") or "").strip()
+    if not value:
+        return "utf8mb4"
+    folded = value.lower().replace("_", "-")
+    aliases = {
+        "utf-8": "utf8mb4",
+        "utf8": "utf8mb4",
+        "utf8mb4": "utf8mb4",
+        "utf8mb3": "utf8mb3",
+        "utf-16": "utf16",
+        "utf16": "utf16",
+        "iso-8859-1": "latin1",
+        "latin-1": "latin1",
+        "latin1": "latin1",
+        "windows-1252": "cp1252",
+        "cp1252": "cp1252",
+        "us-ascii": "ascii",
+        "ascii": "ascii",
+        "gbk": "gbk",
+        "gb18030": "gb18030",
+        "big5": "big5",
+    }
+    if folded in aliases:
+        return aliases[folded]
+    try:
+        # PyMySQL is imported inside the connect path, so it is not a module-level
+        # name here either.
+        import pymysql.charset
+
+        return pymysql.charset.charset_by_name(value).name
+    except Exception:  # noqa: BLE001 - an unknown name is not worth failing on
+        return "utf8mb4"
 
 
 def _mysql_tls(config: dict) -> dict:
@@ -631,7 +1059,7 @@ def _pg_options(profile: dict) -> str | None:
     return " ".join(parts) or None
 
 
-def _connect_postgres(profile: dict, config: dict, password: str | None):
+def _connect_postgres(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import psycopg
     except ImportError as error:  # pragma: no cover - environment problem
@@ -645,13 +1073,13 @@ def _connect_postgres(profile: dict, config: dict, password: str | None):
             dbname=config.get("database") or None,
             user=config.get("user") or None,
             password=password,
-            connect_timeout=10,
+            connect_timeout=connect_seconds,
             options=options,
             application_name=config.get("applicationName") or "dsh-db-mcp",
             **({"sslmode": sslmode} if sslmode else {}),
         )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"PostgreSQL connection failed: {error}")
+        raise DbError("db_error", f"PostgreSQL connection failed: {error}", _connect_timeout_hint(connect_seconds))
     return connection, connection.close
 
 
@@ -831,7 +1259,7 @@ class _GaussConnection:
             pass
 
 
-def _connect_gauss(profile: dict, config: dict, password: str | None):
+def _connect_gauss(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     """openGauss/GaussDB, where libpq cannot do the SHA256 SASL handshake.
 
     The pure-Python driver is tried first because it is the only one that speaks
@@ -843,7 +1271,10 @@ def _connect_gauss(profile: dict, config: dict, password: str | None):
     try:
         import py_opengauss
 
-        connection = py_opengauss.open(_gauss_iri(config, password))
+        # py_opengauss passes `connect_timeout` through to libpq's socket
+        # factory; without it a host that accepts but never answers hangs the
+        # whole refresh (the psycopg fallback already had this bound).
+        connection = py_opengauss.open(_gauss_iri(config, password), connect_timeout=connect_seconds)
         wrapped = _GaussConnection(connection)
         if STATEMENT_TIMEOUT_MS > 0:
             try:
@@ -861,36 +1292,49 @@ def _connect_gauss(profile: dict, config: dict, password: str | None):
     except Exception as error:  # noqa: BLE001 - driver specific exception types
         errors.append(f"py_opengauss: {error}")
     try:
-        return _connect_postgres(profile, config, password)
+        return _connect_postgres(profile, config, password, connect_seconds)
     except DbError as error:
         errors.append(f"psycopg: {error}")
     raise DbError(
         "db_error",
         "GaussDB connection failed: " + " | ".join(errors),
-        "openGauss SHA256 authentication needs the pure-Python driver "
-        "(py_opengauss); install the plugin dependencies again",
+        _connect_timeout_hint(connect_seconds)
+        + " / openGauss SHA256 authentication needs py_opengauss; reinstall the plugin dependencies if missing",
     )
 
 
-def _connect_mysql(profile: dict, config: dict, password: str | None):
+def _connect_mysql(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import pymysql
     except ImportError as error:  # pragma: no cover - environment problem
         raise DbError("infra_error", f"PyMySQL is not installed: {error}", "run the plugin's Python setup again")
-    try:
-        connection = pymysql.connect(
-            host=config.get("host") or "localhost",
-            port=int(config.get("port") or 3306),
-            database=config.get("database") or None,
-            user=config.get("user") or None,
-            password=password or "",
-            connect_timeout=10,
-            charset=config.get("charset") or "utf8mb4",
-            autocommit=False,
-            **_mysql_tls(config),
-        )
-    except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"MySQL connection failed: {error}")
+
+    # A TDSQL/openGauss-style DSN lists several nodes; a client connects to the
+    # first one that answers. Falling back node by node gives the same behaviour,
+    # and the error names every node that was tried.
+    nodes = _host_list(config)
+    if not nodes:
+        nodes = [("localhost", 3306)]
+    attempts: list[str] = []
+    connection = None
+    for host, port in nodes:
+        try:
+            connection = pymysql.connect(
+                host=host,
+                port=int(port),
+                database=config.get("database") or None,
+                user=config.get("user") or None,
+                password=password or "",
+                connect_timeout=connect_seconds,
+                charset=_mysql_charset(config),
+                autocommit=False,
+                **_mysql_tls(config),
+            )
+            break
+        except Exception as error:  # noqa: BLE001 - driver specific exception types
+            attempts.append(f"{host}:{port} {error}")
+    if connection is None:
+        raise DbError("db_error", f"MySQL connection failed: {'; '.join(attempts)}", _connect_timeout_hint(connect_seconds))
     if STATEMENT_TIMEOUT_MS > 0:
         # `max_execution_time` is the only server-side limit MySQL offers, and it
         # applies to SELECT statements alone — an UPDATE that runs for an hour is
@@ -909,7 +1353,7 @@ def _connect_mysql(profile: dict, config: dict, password: str | None):
     return connection, connection.close
 
 
-def _connect_oracle(profile: dict, config: dict, password: str | None):
+def _connect_oracle(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     try:
         import oracledb
     except ImportError as error:  # pragma: no cover - environment problem
@@ -923,9 +1367,16 @@ def _connect_oracle(profile: dict, config: dict, password: str | None):
     else:
         raise DbError("user_error", "this Oracle datasource needs a service name or a SID")
     try:
-        connection = oracledb.connect(user=config.get("user") or None, password=password, dsn=dsn)
+        # `tcp_connect_timeout` bounds the TCP handshake; `call_timeout` below is
+        # a different thing (the round trip for one statement).
+        connection = oracledb.connect(
+            user=config.get("user") or None,
+            password=password,
+            dsn=dsn,
+            tcp_connect_timeout=connect_seconds,
+        )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"Oracle connection failed: {error}")
+        raise DbError("db_error", f"Oracle connection failed: {error}", _connect_timeout_hint(connect_seconds))
     if STATEMENT_TIMEOUT_MS > 0:
         # oracledb takes the limit per call (`Connection.call_timeout`, in
         # milliseconds), and it covers the round trip rather than the server's
@@ -1013,10 +1464,21 @@ def _probe_message(kind: str, identity: dict) -> str:
     return " · ".join(parts)
 
 
-def probe(profile: dict, password: str | None) -> dict:
-    """Log in for real, run one trivial query, and report server, user and schema."""
+def probe(profile: dict, password: str | None, manual: bool = False) -> dict:
+    """Log in for real, run one trivial query, and report server, user and schema.
+
+    `manual` marks the panel's own "test connection" press, and it changes exactly
+    one thing: the retry window is cleared before this attempt runs. An agent's
+    tool call keeps obeying the window (that is what it is for — a scene walk must
+    not wait out the same deadline many times), but a person pressing the button is
+    asking for a fresh answer now, and the only way to tell a real failure from a
+    remembered one is to try. If this attempt also times out, `connect` re-arms the
+    window like any other.
+    """
     started = time.perf_counter()
     kind = profile.get("kind")
+    if manual:
+        forget_connect_cooldown(store._source_key(profile))
     connection, close = connect(profile, password)
     try:
         identity = _probe_identity(kind, connection, profile)
@@ -1451,7 +1913,13 @@ def _oracle_catalog_name(cursor, owner: str | None, table: str) -> str:
     return str(row[0]) if row else wanted
 
 
-def describe_table(profile: dict, connection, table: str, schema: str | None) -> dict:
+def describe_table(profile: dict, connection, table: str, schema: str | None,
+                   timeout_ms: int | None = None) -> dict:
+    # A refresh passes the slice of its budget this one table may use. Apply it
+    # through the engine's native mechanism before the first statement; callers
+    # that do not pass one keep the connection's existing statement limit.
+    if timeout_ms is not None:
+        set_statement_timeout(profile, connection, timeout_ms)
     kind = profile.get("kind")
     config = profile.get("config") or {}
     effective = schema or config.get("schema") or None
@@ -2143,6 +2611,113 @@ def scan_bounded(
         "rows": rows[: max(1, int(limit))],
         "truncated": bool(more) or len(rows) > limit,
         "sql": sql,
+    }
+
+
+def weak_candidates(
+    profile: dict,
+    connection,
+    table: str,
+    column: str,
+    values,
+    op: str,
+    minutes: int,
+    limit: int,
+    schema: str | None = None,
+) -> dict:
+    """Bounded rows matching a loose rule, with the rule pushed into SQL.
+
+    A WHERE-less scan plus a Python filter missed a target that sat past the
+    row cap. The condition now goes into the statement with every value bound,
+    so a match at row 80 is reached and no value appears in the SQL text. The
+    same statement timeout and LIMIT+1 truncation reporting apply.
+    """
+    import datetime
+
+    kind = profile.get("kind")
+    wanted = [value for value in values if value is not None]
+    if not wanted:
+        return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
+    if kind == "oracle":
+        tokens = [f":{index + 1}" for index in range(len(wanted))]
+    elif kind == "sqlite":
+        tokens = ["?"] * len(wanted)
+    else:
+        tokens = ["%s"] * len(wanted)
+
+    binds: list = []
+    pieces: list[str] = []
+    col = _quote(kind, column)
+    if op == "eq":
+        pieces.append(f"{col} in ({', '.join(tokens)})")
+        binds = [str(value) for value in wanted]
+    elif op == "same_day":
+        for value in wanted:
+            day = str(value)[:10]
+            try:
+                end = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat()
+            except ValueError:
+                continue
+            pieces.append(f"({col} >= ? and {col} < ?)")
+            binds.extend([day, end])
+    elif op == "within_minutes":
+        window = max(0, int(minutes))
+        for value in wanted:
+            try:
+                moment = datetime.datetime.fromisoformat(str(value)[:19])
+            except ValueError:
+                continue
+            low = (moment - datetime.timedelta(minutes=window)).isoformat(sep=" ")
+            high = (moment + datetime.timedelta(minutes=window)).isoformat(sep=" ")
+            pieces.append(f"({col} >= ? and {col} <= ?)")
+            binds.extend([low, high])
+    if not pieces or not binds:
+        return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
+    if kind == "oracle" and op in ("same_day", "within_minutes"):
+        # Oracle does implicit string -> TIMESTAMP conversion using NLS_DATE_FORMAT
+        # (usually DD-MON-YY), so an ISO string bind raises ORA-01843. Bind real
+        # datetime objects instead; the rules below only build ISO strings here,
+        # so conversion is safe. The target column stays bare (no function wrap),
+        # which keeps an index on it usable.
+        converted = []
+        for bind in binds:
+            text = str(bind)
+            try:
+                converted.append(datetime.datetime.fromisoformat(text) if len(text) > 10
+                                 else datetime.datetime.strptime(text, "%Y-%m-%d"))
+            except ValueError:
+                converted.append(bind)
+        binds = converted
+    # Pieces use ? internally. SQLite keeps it; PG/MySQL use %s; Oracle needs
+    # positional :N tokens so each bind is numbered in statement order.
+    where = " or ".join(pieces)
+    if kind == "oracle":
+        seat = iter(f":{index + 1}" for index in range(len(binds)))
+        where = "".join(next(seat) if ch == "?" else ch for ch in where)
+    elif kind != "sqlite":
+        where = where.replace("?", "%s")
+    cap = max(1, int(limit)) + 1
+    owner = schema
+    if owner is None and kind in PG_LIKE:
+        owner = table_schema(profile, connection, table)
+    target = qualified(profile, table, exact=True, schema=owner)
+    sql = f"select * from {target} where {where}{_limit_clause(kind, cap)}"
+    if kind == "sqlite":
+        _arm_sqlite_timeout(connection)
+    cursor = connection.cursor()
+    try:
+        cursor.execute(sql, list(binds))
+        columns, rows, more = _rows(cursor, cap)
+    finally:
+        cursor.close()
+        if kind == "sqlite":
+            _disarm_sqlite_timeout(connection)
+    return {
+        "columns": columns,
+        "rows": rows[: max(1, int(limit))],
+        "truncated": bool(more) or len(rows) > limit,
+        "sql": sql,
+        "binds": list(binds),
     }
 
 

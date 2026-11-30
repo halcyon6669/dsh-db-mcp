@@ -70,6 +70,25 @@ class ErrorShape(unittest.TestCase):
 class RowClamp(unittest.TestCase):
     """`_clamp_rows` bounds what a caller may ask for."""
 
+    def setUp(self):
+        import os
+        import tempfile
+
+        # The default is re-read from `settings.json` on every call, so an empty
+        # runtime directory keeps these cases independent of the machine's panel.
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
     def test_a_missing_value_takes_the_default(self):
         self.assertEqual(main._clamp_rows(None), main.DEFAULT_MAX_ROWS)
         self.assertEqual(main._clamp_rows(0), main.DEFAULT_MAX_ROWS)
@@ -79,6 +98,18 @@ class RowClamp(unittest.TestCase):
 
     def test_a_normal_value_passes_through(self):
         self.assertEqual(main._clamp_rows(5), 5)
+
+    def test_the_panel_limit_is_the_default_for_an_unnamed_call(self):
+        import json
+        from pathlib import Path
+
+        (Path(self.tmp.name) / "settings.json").write_text(
+            json.dumps({"limits": {"sampleRows": 5, "maxRows": 40}}), encoding="utf-8"
+        )
+        self.assertEqual(main._clamp_rows(None), 40)
+        # An explicit number is still the caller's own choice, up to the hard cap.
+        self.assertEqual(main._clamp_rows(7), 7)
+        self.assertEqual(main._clamp_rows(10**9), main.HARD_MAX_ROWS)
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
@@ -449,7 +480,7 @@ class AliasPreview(unittest.TestCase):
         first = keys[0]
         self.assertEqual(
             set(first),
-            {"alias", "table", "column", "type", "hits", "samples", "ms", "warning", "truncated"},
+            {"alias", "table", "column", "type", "hits", "samples", "ms", "warning", "truncated", "zeroHits"},
         )
         self.assertEqual(first["alias"], "serial")
         self.assertEqual(first["table"], "t_order")
@@ -492,6 +523,69 @@ class AliasPreview(unittest.TestCase):
         payload = main.preview_aliases(scene["id"], "SO-1", limit=500)
         self.assertTrue(payload["ok"], payload)
         self.assertLessEqual(len(payload["keys"][0]["samples"]), 10)
+
+    # --- batch 1: the panel previews the DRAFT, not only a saved scene ---------
+
+    def test_a_draft_is_previewed_without_being_saved(self):
+        """No scene exists at all: the draft's aliases and tables are enough."""
+        payload = main.preview_aliases(
+            None,
+            "SO-1",
+            aliases={"serial": [{"table": "t_order", "column": "order_no"}]},
+            tables=["t_order", "t_trans"],
+        )
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(len(payload["keys"]), 1)
+        self.assertEqual(payload["keys"][0]["hits"], 1)
+        self.assertEqual(payload["keys"][0]["samples"], ["SO-1", "SO-2"])
+
+    def test_an_empty_draft_alias_object_is_still_a_draft(self):
+        """An explicitly empty aliases object means 'preview the draft', not
+        'fall back to the saved scene' — even when a saved scene has keys."""
+        scene = self._scene({"serial": [{"table": "t_order", "column": "order_no"}]})
+        payload = main.preview_aliases(scene["id"], "SO-1", aliases={}, tables=["t_order", "t_trans"])
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["keys"], [])
+
+    def test_a_malformed_draft_alias_is_a_user_error(self):
+        payload = main.preview_aliases(None, "SO-1", aliases={"serial": "not-a-list"}, tables=["t_order"])
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "user_error")
+
+    def test_a_draft_preview_writes_no_scene_file(self):
+        scenes_dir = Path(self.tmp.name) / "scenes"
+        before = {p.name: p.read_bytes() for p in scenes_dir.glob("*.json")} if scenes_dir.exists() else {}
+        payload = main.preview_aliases(
+            None, "SO-1", aliases={"serial": [{"table": "t_order", "column": "order_no"}]}, tables=["t_order"]
+        )
+        self.assertTrue(payload["ok"], payload)
+        after = {p.name: p.read_bytes() for p in scenes_dir.glob("*.json")} if scenes_dir.exists() else {}
+        self.assertEqual(before, after, "a preview must never write a scene file")
+
+    def test_a_zero_hit_column_has_an_independent_flag(self):
+        """The ack checkbox needs a field that survives the 0-hit warning."""
+        scene = self._scene({"serial": [{"table": "t_order", "column": "order_no"}]})
+        payload = main.preview_aliases(scene["id"], "no-such-order")
+        entry = payload["keys"][0]
+        self.assertTrue(entry["zeroHits"], "this column was queried and matched nothing")
+        self.assertIn("0 hits", entry["warning"])
+
+    def test_a_zero_hit_flag_survives_a_family_warning(self):
+        scene = self._scene(
+            {
+                "serial": [
+                    {"table": "t_order", "column": "order_no"},  # text, "1" finds 0
+                    {"table": "t_trans", "column": "order_no"},  # number, "1" finds 2
+                ]
+            }
+        )
+        payload = main.preview_aliases(scene["id"], "1")
+        self.assertTrue(payload["ok"], payload)
+        text_entry = next(item for item in payload["keys"] if item["table"] == "t_order")
+        self.assertTrue(text_entry["zeroHits"], "queried and 0 hits, even with a family warning")
+        self.assertIn("type families disagree", text_entry["warning"])
+        number_entry = next(item for item in payload["keys"] if item["table"] == "t_trans")
+        self.assertFalse(number_entry["zeroHits"])
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
@@ -729,6 +823,38 @@ class ScanningTheSourceTree(unittest.TestCase):
         payload = self._scan()
         self.assertEqual(payload["edges"][0]["note"], "read from src/main/resources/mapper/TransMapper.xml:1")
 
+    def test_the_edge_keeps_every_place_the_join_is_written(self):
+        self._write(
+            "src/main/resources/mapper/TransMapper.xml",
+            '<mapper namespace="x"><select id="a">select * from t_trans t join t_order o on o.id = t.order_id</select></mapper>',
+        )
+        self._write(
+            "src/main/java/demo/TransMapper.java",
+            'package demo;\ninterface TransMapper {\n'
+            '  @Select("select * from t_trans t join t_order o on o.id = t.order_id")\n'
+            "  Object rows();\n}\n",
+        )
+        edge = self._scan()["edges"][0]
+        self.assertEqual(
+            sorted(edge["places"]),
+            ["src/main/java/demo/TransMapper.java:3", "src/main/resources/mapper/TransMapper.xml:1"],
+        )
+
+    def test_a_rescan_keeps_the_places_it_already_knew(self):
+        self._write(
+            "src/main/resources/mapper/TransMapper.xml",
+            '<mapper namespace="x"><select id="a">select * from t_trans t join t_order o on o.id = t.order_id</select></mapper>',
+        )
+        self._scan()
+        self._write(
+            "src/main/java/demo/TransMapper.java",
+            'package demo;\ninterface TransMapper {\n'
+            '  @Select("select * from t_trans t join t_order o on o.id = t.order_id")\n'
+            "  Object rows();\n}\n",
+        )
+        edge = self._scan()["edges"][0]
+        self.assertEqual(len(edge["places"]), 2, edge["places"])
+
     def test_an_undecidable_pair_is_reported(self):
         # Both sides are primary keys, so nothing says which one owns the other.
         self._write(
@@ -878,6 +1004,432 @@ class FeedbackReadsTheCatalog(unittest.TestCase):
         self.assertTrue(payload["ok"], payload)
         self.assertIsNone(payload["indexed"])
         self.assertEqual(payload["edge"]["status"], "confirmed")
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class CatalogCacheWiring(unittest.TestCase):
+    """The cached directory is a by-product of the metadata tools, never a hand-written fixture.
+
+    A real sqlite database is read through the same ``describe_table`` /
+    ``discover_relations`` calls the panel makes. Those calls must leave a cache
+    behind; a bundle preview then compares against that cache WITHOUT opening the
+    database, so a sender's confirmation is accepted only for tables actually seen.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import sqlite3
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        path = Path(self.tmp.name) / "shop.db"
+        seed = sqlite3.connect(str(path))
+        try:
+            seed.executescript(
+                "create table t_order (id integer primary key, code text);"
+                "create table t_trans (id integer primary key, order_id integer, "
+                "foreign key(order_id) references t_order(id));"
+            )
+            seed.commit()
+        finally:
+            seed.close()
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "shop",
+                    "name": "shop",
+                    "kind": "sqlite",
+                    "config": {"file": str(path)},
+                    "readOnly": True,
+                    "isDefault": True,
+                }
+            ],
+        }
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_describe_table_and_discover_relations_leave_a_timestamped_cache(self):
+        import json
+        import store
+
+        described = main.describe_table("t_order")
+        self.assertTrue(described["ok"], described)
+        discovered = main.discover_relations()
+        self.assertTrue(discovered["ok"], discovered)
+        profile, _ = store.resolve("shop")
+        cached = store.load_catalog(profile)
+        self.assertIsNotNone(cached, "reading metadata must populate the cache")
+        self.assertTrue(cached.get("savedAt"), "a freshly written cache carries its read time")
+        # Both tools contribute tables and their types; no row data is stored.
+        names = {str(name).casefold() for name in (cached.get("tables") or {})}
+        self.assertIn("t_order", names)
+        self.assertIn("t_trans", names)
+        blob = json.dumps(cached, ensure_ascii=False)
+        self.assertNotIn("SO-1", blob, "the cache holds no business row values")
+
+    def test_a_preview_after_real_metadata_reads_lands_status_by_the_cache(self):
+        import bundle
+        import store
+
+        main.describe_table("t_order")
+        main.describe_table("t_trans")
+        main.discover_relations()
+        profile, _ = store.resolve("shop")
+        cached = store.load_catalog(profile)
+
+        # A sender marks a join trusted. The cache has both endpoints with
+        # integer types, so the confirmation is accepted but downgraded to
+        # `confirmed` — never inheriting `trusted`. Use a column pair that is
+        # NOT the declared foreign key, so the import actually adds the edge
+        # rather than skipping an already-known local one.
+        wire = {
+            "from": {"table": "t_trans", "column": "id"},
+            "to": {"table": "t_order", "column": "id"},
+            "condition": None,
+            "note": None,
+            "places": [],
+            "status": "trusted",
+        }
+        payload = {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
+        result = bundle.import_bundle(profile, payload, catalog=cached)
+        # The discovered FK is already at index 0; find the edge this import added.
+        target_id = main.relations.edge_id(wire["from"], wire["to"])
+        added = [e for e in result["relationsDoc"]["edges"] if e.get("id") == target_id]
+        self.assertEqual(len(added), 1, "the import adds exactly this edge")
+        self.assertEqual(added[0]["status"], "confirmed")
+        self.assertFalse(result.get("catalogStale"))
+
+    def test_a_join_to_an_unseen_table_stays_pending_after_real_metadata_reads(self):
+        import bundle
+        import store
+
+        main.describe_table("t_order")
+        profile, _ = store.resolve("shop")
+        cached = store.load_catalog(profile)
+        wire = {
+            "from": {"table": "t_order", "column": "code"},
+            "to": {"table": "t_ghost", "column": "id"},
+            "condition": None,
+            "note": None,
+            "places": [],
+            "status": "trusted",
+        }
+        payload = {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
+        result = bundle.import_bundle(profile, payload, catalog=cached)
+        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
+        self.assertTrue(any(item.get("reason") == "missing_table" for item in result.get("downgraded", [])))
+
+
+class CatalogFailureTrail(unittest.TestCase):
+    """A cache write that fails must leave a trace instead of vanishing.
+
+    The old body of ``_remember_catalog`` ended in ``except Exception: pass``, so
+    a read-only runtime directory made the cache silently stay empty and every
+    later preview said "not checked" with no way to learn why. The trail records
+    the moment, the reason and a running count, clears the *latest* failure on the
+    next success, and never carries a connection string or a password.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.dir = Path(self.tmp.name)
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "shop",
+                    "name": "shop",
+                    "kind": "sqlite",
+                    "config": {"file": str(self.dir / "shop.db")},
+                    "readOnly": True,
+                    "isDefault": True,
+                }
+            ],
+        }
+        (self.dir / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_a_failed_cache_write_is_counted_and_timed(self):
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError("the runtime directory is read-only")
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        trail = store.catalog_health()
+        self.assertGreaterEqual(trail["failures"], 1, "the failure is counted")
+        self.assertTrue(trail.get("lastFailureAt"), "the failure is timed")
+        self.assertIn("read-only", trail.get("lastFailure") or "")
+
+    def test_the_reason_carries_no_connection_string_or_password(self):
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError(
+                "cannot write /home/someone/.dsh/db-mcp/catalog/shop.json "
+                "while connecting as postgres://admin:hunter2@db.internal:5432/prod"
+            )
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        trail = store.catalog_health()
+        blob = str(trail.get("lastFailure") or "")
+        self.assertNotIn("hunter2", blob, "a password must never be recorded")
+        self.assertNotIn("postgres://", blob, "a connection string must never be recorded")
+        self.assertIn("cannot write", blob, "the reason itself is still useful")
+
+    def _record(self, message):
+        """Run one failed cache write with `message` and return the trail + file text."""
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError(message)
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        path = store.catalog_health_path()
+        return store.catalog_health(), path.read_text(encoding="utf-8")
+
+    def test_an_oracle_address_and_service_never_land_on_disk(self):
+        # The classic Oracle connect error quotes the whole descriptor, which is
+        # where the host, the port and the service name live.
+        message = (
+            "ORA-12514: TNS:listener does not currently know of service requested in "
+            "connect descriptor (DESCRIPTION=(ADDRESS=(PROTOCOL=TCP)(HOST=db.internal)"
+            "(PORT=1521))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1)))"
+        )
+        trail, stored = self._record(message)
+        for raw in ("db.internal", "1521", "ORCLPDB1"):
+            self.assertNotIn(raw, trail.get("lastFailure") or "", f"{raw} must not be recorded")
+            self.assertNotIn(raw, stored, f"{raw} must not reach the file")
+        self.assertIn("ORA-12514", trail.get("lastFailure") or "", "the code still says what broke")
+
+    def test_the_user_name_a_driver_quotes_is_not_written_down(self):
+        message = 'ORA-01017: invalid username/password; logon denied: user=farmadmin dsn=ORCLPDB1'
+        trail, stored = self._record(message)
+        self.assertNotIn("farmadmin", trail.get("lastFailure") or "", "the user is not recorded")
+        self.assertNotIn("farmadmin", stored, "the user does not reach the file")
+        self.assertIn("ORA-01017", trail.get("lastFailure") or "", "the code survives")
+
+    def test_a_bare_dsn_is_not_written_down(self):
+        # No scheme, so the URL-with-credentials pattern never sees it.
+        message = "cannot connect: db.internal:1521/ORCLPDB1 (SERVICE_NAME=ORCLPDB1)"
+        trail, stored = self._record(message)
+        for raw in ("db.internal", "ORCLPDB1"):
+            self.assertNotIn(raw, trail.get("lastFailure") or "", f"{raw} must not be recorded")
+            self.assertNotIn(raw, stored, f"{raw} must not reach the file")
+        self.assertIn("cannot connect", trail.get("lastFailure") or "", "the reason stays useful")
+
+    def test_an_address_written_as_an_ip_is_not_written_down(self):
+        # Lab servers are named by address more often than by hostname, and an
+        # address has no leading letter for the host:port rule to catch.
+        message = "cannot reach 10.20.30.40:1521/ORCLPDB1 from this machine"
+        trail, stored = self._record(message)
+        for raw in ("10.20.30.40", "ORCLPDB1"):
+            self.assertNotIn(raw, trail.get("lastFailure") or "", f"{raw} must not be recorded")
+            self.assertNotIn(raw, stored, f"{raw} must not reach the file")
+
+    def test_a_clock_time_in_the_message_survives(self):
+        # Scrubbing must not eat ordinary text: `12:30` is not an address.
+        trail, _stored = self._record("write failed at 12:30 while rotating the log")
+        self.assertIn("12:30", trail.get("lastFailure") or "", "a timestamp is not a secret")
+
+    def test_a_later_success_keeps_the_count_and_clears_the_latest_failure(self):
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError("nope")
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        self.assertGreaterEqual(store.catalog_health()["failures"], 2)
+        main._remember_catalog(profile, tables=["t_order"])
+        trail = store.catalog_health()
+        self.assertGreaterEqual(trail["failures"], 2, "history survives")
+        self.assertIsNone(trail.get("lastFailure"), "the latest failure is cleared by a success")
+        self.assertIsNone(trail.get("lastFailureAt"))
+
+    def test_the_trail_is_written_into_the_runtime_directory(self):
+        import json
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError("disk full")
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        path = store.catalog_health_path()
+        self.assertTrue(path.exists(), "the trail outlives this process")
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        self.assertGreaterEqual(doc.get("failures", 0), 1)
+
+    def test_the_diagnostics_payload_reports_the_trail(self):
+        import store
+
+        profile, _ = store.resolve("shop")
+        saved = store.save_catalog
+
+        def broken(_profile, _catalog, **_kwargs):
+            raise OSError("disk full")
+
+        store.save_catalog = broken
+        try:
+            main._remember_catalog(profile, tables=["t_order"])
+        finally:
+            store.save_catalog = saved
+        payload = store.catalog_health()
+        self.assertEqual(payload["failures"], 1)
+        self.assertFalse(payload["ok"], "a pending failure is not ok")
+        main._remember_catalog(profile, tables=["t_order"])
+        self.assertTrue(store.catalog_health()["ok"])
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class ConnectFailureReachesEveryTool(unittest.TestCase):
+    """A connection that never answers must read the same on every tool.
+
+    The hint is built once, in `engines`, and travels through `_open` and
+    `_error`. This suite exists because the refresh path is the one that gets
+    exercised by hand: if a later edit taught `_open` to swallow the hint, only
+    a tool call would notice.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import sqlite3
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        path = Path(self.tmp.name) / "shop.db"
+        sqlite3.connect(str(path)).close()
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "shop",
+                    "name": "shop",
+                    "kind": "sqlite",
+                    "config": {"file": str(path)},
+                    "readOnly": True,
+                    "isDefault": True,
+                }
+            ],
+        }
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def _never_answering_connect(self):
+        """A `connect` that goes through the real deadline code, then gives up."""
+
+        def never_answers():
+            import time
+
+            time.sleep(30)
+
+        def connect(_profile, _password, timeout_ms=None):
+            raise main.engines._with_connect_deadline(never_answers, 1)
+
+        return connect
+
+    def test_execute_sql_reports_the_connect_deadline_and_the_setting(self):
+        for tool, call in (
+            ("execute_sql", lambda: main.execute_sql("select 1", "shop")),
+            ("explain_query", lambda: main.explain_query("select 1", "shop")),
+        ):
+            saved = main.engines.connect
+            main.engines.connect = self._never_answering_connect()
+            try:
+                payload = call()
+            finally:
+                main.engines.connect = saved
+            with self.subTest(tool=tool):
+                self.assertFalse(payload["ok"], payload)
+                self.assertEqual(payload["error"]["code"], "db_error")
+                self.assertIn("did not answer within 1s", payload["error"]["message"])
+                self.assertIn("连接超时（1 秒）", payload["error"]["hint"])
+                self.assertIn("catalog.connectTimeoutMs", payload["error"]["hint"])
+
+    def test_the_stalled_attempt_is_counted_for_the_diagnostics_page(self):
+        import store
+
+        saved = main.engines.connect
+        main.engines.connect = self._never_answering_connect()
+        try:
+            main.execute_sql("select 1", "shop")
+        finally:
+            main.engines.connect = saved
+        health = store.connect_health()
+        self.assertGreaterEqual(health["abandoned"], 1)
+        self.assertGreaterEqual(health["unfinished"], 1, "the thread is still stuck in sleep")
 
 
 if __name__ == "__main__":

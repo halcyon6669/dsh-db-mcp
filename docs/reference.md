@@ -28,6 +28,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /audit?limit=N` | tail of the tool-call audit log (default 20, max 200) |
 | `GET /python/env` · `GET /python/status` | interpreter, venv path, installed driver versions |
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
+| `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
 | `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409` |
 | `POST /datasources/delete` | remove a source and its stored secret |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
@@ -63,8 +64,8 @@ the port can speak JSON-RPC to it and call every tool the Python server publishe
 `execute_sql` included. Treat loopback as the boundary.
 
 What still applies is everything the Python server enforces on arrival: the read-only
-flag, `allowDdl`, the row caps (`DB_MCP_MAX_ROWS`, `DB_MCP_MAX_ROWS_HARD`) and
-`DB_MCP_ALLOW_WRITE`, which the Host passes at spawn time from the global write switch.
+flag, `allowDdl`, the row caps (`DB_MCP_MAX_ROWS`, `DB_MCP_MAX_ROWS_HARD`) and the
+global write switch, which that process re-reads out of `settings.json` on every call.
 What does **not** apply is the disabled-tool list: `disabledTools` is filtered in the
 Host when it registers `mcp__db__*` with DSH, so it narrows the agent's tool list only
 and an outside client still sees every tool. Stopping the endpoint (`POST /http/stop`)
@@ -96,12 +97,49 @@ Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, cappe
 
 Every statement also has a deadline: `DB_MCP_STATEMENT_TIMEOUT_MS` (default 30000,
 `0` disables it). It is set per engine — `statement_timeout` on PostgreSQL and
-openGauss, `max_execution_time` on MySQL (which the server applies to `SELECT` only,
-and which does not interrupt a statement that is merely waiting — `select sleep(60)`
-runs to completion and returns a row; the same query against a real table is stopped),
-`call_timeout` on Oracle, and a SQLite progress handler. A statement that hits it
-comes back as `{ ok: false, error: { code: "timeout", … } }`, and the hint says how
-to raise or disable the limit. Reads additionally run on a server-side cursor
+openGauss, `max_execution_time` on MySQL, `call_timeout` on Oracle, and a SQLite
+progress handler. A statement that hits it comes back as
+`{ ok: false, error: { code: "timeout", … } }`, and the hint says how to raise or
+disable the limit.
+
+The four mechanisms are **not** equally strong, and the difference is worth knowing
+before you rely on the number:
+
+| Engine | Mechanism | What it actually bounds |
+| ------ | --------- | ----------------------- |
+| PostgreSQL / openGauss | `statement_timeout` | server-side execution, interrupted reliably |
+| MySQL | `max_execution_time` | an optimizer limit on `SELECT` only — a statement that is merely *waiting* runs to completion (`select sleep(60)` returns a row; the same shape against a real table is stopped) |
+| Oracle | `call_timeout` | the client's round trip; hitting it also drops the connection |
+| SQLite | progress handler | the local VM loop |
+
+So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and it
+does not cover waiting or non-`SELECT` statements. The refresh watchdog described
+in `docs/development.md` is the layer that bounds the whole run regardless.
+
+Connecting has a deadline of its own (`connectTimeoutMs`, 10 s by default, whole
+seconds at the driver). It cannot be delegated to the driver on every engine, so the
+connect runs on a thread the plugin stops waiting for. An attempt that outlives that
+wait is counted rather than forgotten: each one closes the connection if its driver
+eventually returns, and the counts appear on the diagnostics page as running /
+cumulative.
+
+The cap and the retry pause are both **per datasource**:
+
+- At most 8 attempts to one datasource may be unfinished at once. A further attempt to
+  *that* source fails immediately with `对 <source> 有 N 个连接尝试仍未结束` and a hint to
+  wait or restart the MCP server. Every other source is unaffected — a source that
+  drops connections must not use up the budget of one that works.
+- A timeout opens a **retry pause** on that source (`connectCooldownMs`, 15 s by
+  default; 0 turns it off). Inside the window a new attempt returns the same failure
+  at once — `the connection did not answer within 10s · N 秒后可重试` — and starts no
+  thread. The window lapses by itself, and a successful connect clears it.
+- The pause only gates **automatic** attempts: an agent tool call that has to reach the
+  database. A person pressing Test in the panel is asking a question now, so
+  `test_connection` with `manual: true` clears the window for that source first and
+  really connects; if that attempt times out too, the window is armed again. The panel
+  always sends the flag, an agent never needs to.
+
+Reads additionally run on a server-side cursor
 (psycopg named cursor, PyMySQL `SSCursor`) so a wide result set is not pulled into
 memory before `max_rows` trims it; writes keep the ordinary cursor.
 
@@ -127,7 +165,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
 | `explain_query` | `sql`, `datasource?` | `{ sql, plan }` (engine-specific text) |
 | `get_ddl` | `table`, `datasource?`, `schema?` | `{ ddl, source: 'sqlite_master' \| 'columns' }` |
-| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
+| `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
 `session_scope` is not an MCP tool: the Host registers it next to the twenty bridged
@@ -151,8 +189,10 @@ Failures come back as `{ ok: false, error: { code, message, hint? } }` with
 ## Files
 
 All under `$DSH_HOME/db-mcp` (override with the `runtimeDir` option), mode `0600`,
-written atomically via a temporary file plus rename. `secret.key` is created once
-and never rewritten by the Host.
+written atomically via a temporary file plus rename. On POSIX the files and the
+temporary files are set to `0600`; on Windows they rely on the user directory's
+default access control, which is why the runtime directory should stay under the
+user's own profile. `secret.key` is created once and never rewritten by the Host.
 
 `datasources.json`
 
@@ -209,9 +249,15 @@ anything that can read both files as your user can still decrypt them. Delete
 for them again instead of reporting a bogus authentication failure.
 
 `settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
+Those are the fields this release writes, not the only ones the file may hold: saving one of
+them preserves any other key it finds — a knob a newer version added, or something typed in by
+hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
+nothing to preserve, so it is rewritten from these defaults.
 `limits` holds `{ "sampleRows": 20, "maxRows": 200 }`: the row counts handed to `sample_rows`
 and `execute_sql` when the model does not name one. Out-of-range values fall back to those
-defaults.
+defaults. The Host injects them into the agent's calls, and the Python server re-reads the same
+two numbers out of this file as its own default, so an outside client that names no limit gets
+the panel's number too.
 `cost` holds `{ "slowMs": 200, "timingWindow": 5, "trustSamples": 3, "bigTableRows": 1000000 }`:
 the four thresholds that decide what a traced step may cost. They are set on the relation
 graph page and read by the Python server on every decision, so a change applies to the next
@@ -223,8 +269,8 @@ rendered into the model context. `auto` keeps the first and last 50 characters a
 size tag either way. The marker is English like every other string the Python server emits:
 it has no locale service to ask, and a reader that is a model does not need one. The policy
 is applied when the result is rendered, so the rows themselves are never truncated. An
-unknown value falls back to `auto`; the Python server reads it from `DB_MCP_TEXT_POLICY` at
-spawn time, so changing it restarts the child.
+unknown value falls back to `auto`; the Python server re-reads it out of this file on every
+call, so changing it applies to the next statement without a restart.
 `disabledTools` lists tool names without the `mcp__db__` prefix (for example `["get_ddl"]`):
 those are left out of the agent's registry, while the Python server keeps serving them over
 stdio and HTTP.
@@ -243,6 +289,35 @@ Windows refuses the requested one, and the panel shows the port actually in use)
 
 A conversation missing from that map, or listed with an empty `ids`, may use every
 data source.
+
+Two files belong to the command line and are ignored by the plugin:
+
+`install.json` records where `dsh-db-mcp` found the package when `setup` or
+`client-config` last ran, and which of the three install shapes it was:
+
+```json
+{
+  "packageRoot": "C:\\Users\\you\\AppData\\Roaming\\npm\\node_modules\\dsh-db-mcp",
+  "mode": "global",
+  "version": "1.0.0",
+  "platform": "win32",
+  "architecture": "x64",
+  "node": "v22.19.0",
+  "updatedAt": "…"
+}
+```
+
+`packageRoot` is a directory by design: no version number and no `npx` hash, so an
+in-place upgrade keeps it valid. `mode` is `global`, `project` or `source`, and it
+decides whether that path is the answer — a global install is resolved against the
+*running* node instead, because `nvm use` moves it (see
+[cli.md](cli.md#where-the-launcher-looks)). `mcp` never rewrites this file. The rest is
+provenance for the person reading it.
+
+`dsh-db-mcp-launcher.mjs` is the script a client entry starts. It is generated from
+`launcherScript()` in `src/host.js`, resolves the package on every start (see
+[cli.md](cli.md#where-the-launcher-looks)) and hands over to `src/cli.js mcp`. It can be
+regenerated at any time by running `client-config` again, and it holds no secret.
 
 `relations/<sourceId>.json` holds the relation graph of one datasource — the only
 place that answers "what joins what". An inline source gets `inline-<hash>.json`.
@@ -344,6 +419,19 @@ connect". It starts at one column, then follows graph edges one hop at a time:
   exists only for the panel's own route. An approved scan still obeys the statement
   timeout and the row cap, and a step that times out is marked `timedOut` with a note
   rather than quietly reported as empty.
+   Business-key and weak-match lookups join this gate. Their `edge` id is a **query
+   id** — `alias:<sha1(table,column)[:12]>` or
+   `weak:<sha1(fromTable,fromColumn,toTable,toColumn,op,minutes)[:12]>` over
+   case-folded names — not a relation edge. Identical queries share an id and appear
+   once in `confirmTargets`. These ids must **never** be passed to
+   `feedback_relation`, which only accepts real relation edge ids. Each column is
+   judged on its own cost: a partly blocked alias stage keeps the rows already found
+   and reads `pendingConfirm: true` (never `0` rows, `missed` or `incomplete`), and
+   only queries that would actually run (a bound value exists and source values are
+   present) ask for approval. `summary.needsConfirm` counts refused walk steps plus
+   pending alias/weak stage rows, so a scene with no walk steps still reports the
+   block. The no-entry early return carries the same approval list and returns its
+   own `confirmTargets`.
 - **Every step is timed.** Each step reports `ms`, and a finished trace writes the
   durations of the steps it actually ran onto their edges, where `lastMs` / `avgMs`
   keep the last `cost.timingWindow` (five by default).
@@ -403,8 +491,8 @@ A stage whose business term is not a column name can be located two other ways.
 `save_scene(..., aliases={...})` declares the keys: a name mapped to the columns
 that carry it, `{"流水号": [{"table": "t_order", "column": "order_no"}]}`. A key may
 name several tables — that is the point, since the same business number is stored
-under different column names in different tables. Up to 20 keys and 50 columns per
-key; every named column must be a scene member. `input_alias` names the one key the
+under different column names in different tables. Up to 20 keys and 50 columns **in
+total** across all keys; every named column must be a scene member. `input_alias` names the one key the
 typed value is typed into, and it is required whenever any stage locates by alias
 (`save_scene` refuses the save with `user_error` instead of guessing). Omitting
 `input_alias` leaves an existing one alone; sending it empty (`""`) clears it, which
@@ -421,25 +509,34 @@ stage `incomplete` (with an `alias_timeout` warning) rather than zero rows.
 `save_scene(..., weak_match=[...])` declares the loose matches:
 `{ fromStage, fromColumn, toColumn, op }` with `op` one of `eq`, `same_day`,
 `within_minutes` (a positive minute count, default 60), up to 20 entries. `toColumn`
-is written `table.column`. A weak match reads at most `IN_VALUE_CAP` (50) distinct
-source values and does a bounded scan of the destination, filtering in Python; when
-the source holds more than that the row says `inTruncated: true` and shows the cap.
+is written `table.column`. A weak match binds at most `IN_VALUE_CAP` (50) source
+values into the destination query: `eq` becomes an `IN (…)` list, `same_day` a bound
+half-open day range and `within_minutes` a bound timestamp range — conditions on the
+bare target column, with no function wrapped around it so an index can still serve
+the query. The statement is row-capped and timed out like any other lookup; when the
+source holds more than the cap the row says `inTruncated: true` and shows the cap.
 Weak rows appear under `stages.weak` and *never* as a walk step: they do not seed
 the BFS, do not enter `summary.tablesHit` or `summary.steps`, and are never written
 into the relation graph. Each carries `matchRule` — the text a reader sees, such as
 `Order.created_at → t_ship.created_at + same day`.
 
-`preview_aliases(scene_id, value)` trial-runs the declared keys before saving. It
-returns one row per alias column — `{ alias, table, column, type, hits, samples, ms,
-truncated, warning }` — where `hits` is a bounded equality count for `value` and
-`samples` a few real values of the column (no `DISTINCT` and no `COUNT(*)`, so an
-unindexed key is not a table scan). Warnings cover a column that has left the
-catalog (`stale`), a family that disagrees with its siblings, a value the column
-cannot hold, and 0 hits. None of these blocks the save; the panel simply asks for an
-explicit acknowledgement when a previewed key found nothing. Catalog names are
-whitelisted against a live `describe_table`, so a scene file cannot name a column
-that reaches SQL. Samples and hit counts stay in the tool's return value and are
-never written to the audit log.
+`preview_aliases(value, scene_id?, aliases?, tables?)` trial-runs business keys
+against the live catalog before saving. Pass a **saved** scene's `scene_id`, or send
+the unsaved draft's `aliases` and `tables` directly (an empty alias object still
+counts as a draft) — the panel previews what it is about to save, not what was saved
+last time. Draft aliases are validated with the same rules as `save_scene`, and the
+live catalog is always the whitelist, so a preview never writes a scene and a scene
+file can never reach SQL. It returns one row per alias column — `{ alias, table, column, type, hits, samples, ms,
+truncated, warning, zeroHits }` — where `hits` is a bounded, bound-parameter equality
+count for `value` and `samples` a few real values of the column (no `DISTINCT`; the
+driver's own limit keeps it bounded, so an unindexed key is not a whole-table scan).
+`zeroHits` is an independent flag for "this column was queried and matched nothing",
+set even when a type-family warning is also present, so the panel's acknowledgement
+checkbox cannot be hidden by a warning. Warnings cover a column that has left the
+catalog (`stale`), a family that disagrees with its siblings, and a value the column's
+family cannot hold. None of these blocks the save; the panel simply asks for an
+explicit acknowledgement when a previewed key found nothing. Samples and hit counts
+stay in the tool's return value and are never written to the audit log.
 
 A table reachable both by a confirmed edge and by a declared alias is read once: the
 declared locate wins, and the walk's own step for that table is not printed a second
@@ -452,10 +549,16 @@ status, statusValue, amount, time, display, detail, feedback }`. A stage the wal
 did not reach is a grey placeholder (`missed: true`, `found: 0`, `step: null`) so
 the broken link is visible; an alias or weak stage adds `matchRule`, and a timeout
 adds `incomplete: true` (`missed` stays false, because a timeout is not the same as
-"no row"). A hit carries its sample values through `display`, `status`, `amount`
-and `time`, and keeps the SQL, binds, timing and edge in `detail` for the panel to
-unfold. Tables outside the declared stages are listed under `other` instead of being
-dropped. A free walk, or a scene with no stages, has no `stages` field. The panel's
+"no row"). A stage whose lookup was refused for cost reads `pendingConfirm: true`:
+it keeps the rows already found, and is never shown as `0` rows, `missed` or
+`incomplete`. `summary.needsConfirm` counts those pending rows too, so a scene with
+no walk steps still surfaces the block in the panel's approval bar. Stage amounts,
+times and status come from the **full** result row, not the capped sample (a value
+past the sixth column is still read), while the sample shown to the reader stays small;
+the whole row never reaches the panel. A hit carries its sample values through
+`display`, `status`, `amount` and `time`, and keeps the SQL, binds, timing and edge in
+`detail` for the panel to unfold. Tables outside the declared stages are listed under
+`other` instead of being dropped. A free walk, or a scene with no stages, has no `stages` field. The panel's
 Trace tab switches between this **按场景运行** reading and the ordinary free graph,
 and never shows an internal verdict token where a person expects a word.
 
@@ -544,11 +647,28 @@ a schema is first explored — so `scan_code_relations` reads the repository
 instead. `root` is the project directory; three places are read and nothing else:
 
 - MyBatis mapper XML — the bodies of `select` / `insert` / `update` / `delete` /
-  `sql`, with `<if>` / `<foreach>` / `<where>` children flattened the way MyBatis
-  builds them;
-- MyBatis annotations — `@Select`, `@Insert`, `@Update`, `@Delete`;
+  `sql`, with `<include refid="...">` expanded from the same file and
+  `<if>` / `<foreach>` / `<where>` children flattened the way MyBatis builds them.
+  A `<choose>` is the one exception: its branches are alternatives of the same
+  join, so only the first `<when>` (else the `<otherwise>`) is read — taking all
+  of them would count one join once per branch;
+- MyBatis annotations — `@Select`, `@Insert`, `@Update`, `@Delete`, including a
+  string concatenated over several lines and the `{...}` array form;
 - MyBatis-Plus fragments — `.apply(...)`, `.last(...)`, `.inSql(...)`,
   `.exists(...)`, `.notExists(...)`, `.having(...)`.
+
+`<resultMap>` is read too, but only where it states a link across two statements:
+an `<association>` or `<collection>` that carries both `column=` and `select=`
+means the parent's `column` matches the child statement's parameter, so the pair
+is reported as the join the convention stands for. A nested association that
+inlines its own `<id>`/`<result>` says nothing about another table and is ignored.
+The `select=` target may live in another mapper file; the whole tree is read once
+to resolve those names before any statement is turned into a join.
+
+Every shape SQL can write an equality in is read, not just the `join` keyword:
+an inner/left/right join, a comma-separated `from` list with its `where`, an
+Oracle `(+)` outer join (the marker is stripped, it is not a column), and the
+correlated `in (select ...)` / `exists (select ...)` subquery.
 
 Every other string literal in a `.java` file is skipped on purpose. A log message
 or a regex read as SQL would invent tables, and a scanner that guesses is worse
@@ -556,6 +676,18 @@ than one that finds nothing — the same reason the parser refuses an unqualifie
 column when a statement names more than one table. `build`, `target`, `out`,
 `.git`, `node_modules` and friends are skipped so generated copies do not count
 twice, and each statement carries `file:line` so the report points at the source.
+
+Table names are compared case-insensitively, because an Oracle project writes
+`T_ORDER` where the catalog says `t_order` and they are the same table. A schema
+someone spelled out (`from app.t_order`) is kept as a `schema` hint on the
+statement and shown to the reader, but it never becomes part of an edge's
+identity: the same join written with and without a prefix is one edge.
+
+The `file:line` places travel with the edge, not just with the report. `list_edges`
+returns `places` — up to ten, merged across rescans, because the same join is
+often written once in a mapper and once in an annotation — and the Relations page
+prints them under the join path so a reader can open the file. A catalog key or a
+hand proposal carries an empty list: those did not come from a file.
 
 Direction works exactly as it does for the log miner: the statement says the two
 columns are equal, the catalog says which side is the parent, and a pair where
@@ -577,8 +709,15 @@ The panel has two pages that talk to the graph, and neither of them accepts SQL:
   counters; filter chips for all / pending / confirmed / stale; the actions each
   status allows (confirm, reject with a reason, add a condition, re-open, delete);
   and the confirmation record of an edge that is already confirmed or trusted.
-  Two buttons fill the graph: **Import foreign keys** reads the catalog, and
-  **Mine the log** reads the statements already audited.
+  Three buttons fill the graph: **Import foreign keys** reads the catalog,
+  **Mine the log** reads the statements already audited, and **Scan a project**
+  reads a Spring Boot repository — type the folder or pick it with the host's
+  native dialog, then read back how many statements were read, how many joins
+  found, how many edges recorded, and — separately — the pairs the catalog could
+  not orient and the files the scanner could not read. A scan that quietly
+  dropped half a project would look identical to one that found nothing, so both
+  lists are always shown. An edge that came from a scan carries the `file:line`
+  places it was read from, printed under the join path.
 - **Trace** takes a value and an optional entry table/column, walks it, and draws the
   walk as a graph — one column per depth, one box per table, one line per join — with
   the picked step read underneath it: the values it was bound to, its rows (open
@@ -588,6 +727,175 @@ The panel has two pages that talk to the graph, and neither of them accepts SQL:
   feeds the edge that carried it — so the page is also the place where a walk
   teaches the graph. Edges that were not followed because they are still pending
   are listed separately, with a pointer back to the Relations page.
+- **Share** exports the relation graph and every scene of one data source into a
+  single JSON bundle, and imports a bundle from another machine. A bundle carries
+  no passwords, connection details or result rows — only the joins (endpoints,
+  condition, note and the `file:line` places) and the scenes (tables, stages,
+  business keys, weak links). Import is two-step: **Preview changes** computes the
+  plan without writing anything and shows the whole-bundle fingerprint, any joins
+  whose condition conflicts with the local one, and keys that point at tables the
+  catalogue no longer has; only **Import for real** writes, and it does so
+  atomically across both files. Every imported edge arrives `pending` with
+  `source: "imported"` and its own `importId`, so it still needs three local
+  confirmations before it can be trusted, and **Undo this import** removes exactly
+  the edges and scenes that import added.
+
+### Sharing a graph between machines
+
+The panel's Share page is backed by five host routes — `GET /bundle/export`,
+`POST /bundle/preview`, `POST /bundle/import`, `POST /bundle/undo` and
+`POST /bundle/refresh-catalog` — served with the same origin check as every other
+panel write and no new MCP tool. The
+Host calls a thin stdin/stdout Python CLI (`server/bundle_cli.py`) that reuses the
+same pure functions in `server/bundle.py`, so the agent's tool catalog stays at
+its current size. All of the bundle logic lives in `server/bundle.py`:
+
+- `export_bundle(relations, scenes, datasource)` is pure: it copies only the
+  allow-listed fields — including each edge's `status` — but drops every counter,
+  history and source, and adds a whole-bundle fingerprint — the SHA-1, first 12
+  hex characters, of every `table.column` endpoint sorted and case-folded. That
+  fingerprint is a hint about whether two bundles describe the same schema; it is
+  never an identity. The exported `status` travels only as a **hint** for the
+  reader; it is never copied into the local graph as trust.
+- `import_bundle(...)` is also pure and returns the *plan* — `imported`,
+  `updated`, `skipped`, `conflicts`, `unknown`, stale keys, the `downgraded` list,
+  the fingerprint and whether it matches the local graph — plus the two documents
+  it *would* write. It ignores any per-edge fingerprint in the file and recomputes
+  each edge id from the normalized endpoints, reusing the local `edge_id` rule, so
+  a forged id cannot smuggle an edge in. Imported scenes get a fresh id. Strings,
+  edge counts, scene counts and package bytes are bounded by constants; an
+  unknown `schemaVersion` is rejected and unknown fields are dropped rather
+  than stored.
+
+  **Trust is never inherited; a confirmation is only a reference.** Status is
+  decided by the local catalog first, then the sender's hint: an endpoint missing
+  from the cached table/column catalog, an incompatible column type, or no catalog
+  to check at all forces the edge to `pending` (a missing table or column is also
+  marked `stale`) regardless of what the sender claimed. Only when the catalog
+  agrees does a sender `confirmed`/`trusted` become local `confirmed` — never
+  `trusted` — with `confirmCount` reset to zero; a sender `pending` stays
+  `pending`. Each edge lowered to pending carries a `downgradeReason`
+  (`missing_table`, `missing_column`, `type_incompatible`, `not_checked`,
+  `ambiguous_schema`, or
+  `pending_all` when the reader chose the "make everything pending" toggle, or
+  `stale_cache` when the cached directory is old), and is listed in `downgraded`.
+  The preview reads **only** the locally cached catalog (`store.load_catalog`);
+  it opens no connection and queries no data. With no cache it reports
+  `catalogHint` and imports everything pending. The toggle `respectStatus=False`
+  forces every edge pending.
+
+  **Known-unknown is not missing.** A table the cache never managed to read is
+  not a table that does not exist, so when a refresh left an endpoint unread the
+  edge is lowered with `not_checked` rather than `missing_table`; only a table
+  the refresh looked for and could not find under any case variant is
+  `missing_table`. The plan reports every unreachable table in
+  `catalogNotChecked`, apart from `downgraded`.
+
+  **The column exists, just not here.** When the configured schema has the
+  endpoint's table but not the column, the edge is still lowered to `pending`, and
+  the reason is `column_in_other_schema` with a `detail` naming the cached schema
+  that does hold it. The answer keeps coming from the configured schema — the
+  import does not switch schemas on its own, because a column with the right name
+  in another schema is a hint for a person, not a join. If no cached schema holds
+  the column the reason is plain `missing_column`.
+
+  **One table, several schemas.** The cache file is keyed by data source *and*
+  schema (`<source>.json` for the schema-free key, `<source>__<schema>.json`
+  otherwise), so one source can be cached per schema. The preview looks in the
+  configured schema first and then in every other schema cached for that source:
+  a table found in a fallback schema still resolves, and the plan names the
+  schema that answered in `catalogSchema`. If two cached schemas disagree about
+  the type of the same column the edge is lowered with `ambiguous_schema` instead
+  of guessing — a disagreement means no cached type can be trusted for that
+  column. A cache only ever claims the columns it read itself; two schemas are
+  never merged into one table view.
+
+  The cache is filled as a side effect of the catalog tools (`list_tables`,
+  `describe_table`, `discover_relations`), each stamping only the tables *it*
+  read, and by the Share page's **Refresh directory** button, which is the one
+  action that opens a connection — and even that reads table/column metadata
+  only, never row data. A refresh reads exactly the tables the pasted bundle
+  mentions (every edge endpoint plus every scene member), trying the case
+  variants an engine may insist on (Oracle upper case, GaussDB lower case), with
+  no table ceiling; it reports `checked`, `missing` and `notChecked` separately,
+  where `notChecked` means timed out, past the run's deadline, or otherwise
+  failed. Tables are read in order of how much the bundle trusts them: endpoints
+  of `confirmed`/`trusted` edges first, then scene members, then endpoints of
+  `pending` edges, each table once however many edges name it — so when the
+  deadline runs out it is the least trusted tables that go unread, never a mixed
+  selection from every rank. The Share page shows all three counts and the schema
+  that was read.
+  A refresh is bounded twice: one table may take 5 seconds and the whole run 60
+  seconds by default, both editable on the Share page (they live in
+  `settings.json` under `catalog`, bounded to 500–60000 ms per table and
+  1000–600000 ms per run). Those five numbers and their defaults are stated once,
+  in `server/catalog-limits.json` — the per-table limit, the run budget, the connect
+  deadline, the stop margin after the budget, and the retry pause; `server/store.py`
+  obeys them, `src/host.js`
+  clamps to them, and the panel renders the bounds the host hands it
+  (`catalogRules`) instead of carrying a copy — so a change to the file reaches all
+  three layers, and a test fails if any of them starts stating its own. A table
+  that answers but takes longer than its own
+  limit is still left out of the cache and reported as `notChecked`: it answered,
+  but nothing that slow belongs in a cache a person refreshes on a whim. The
+  reply carries `timing` — `count`, `p50`, `p95`, `max` and `mean` in whole
+  milliseconds, over the tables actually read — so the first refresh against a
+  real database reports what that database costs instead of guessing.
+  Each table entry carries its own `readAt`; a partial read (a filtered
+  `list_tables`, one `describe_table`) updates only the tables it touched, so it
+  cannot make an old table look fresh. A table's staleness is judged by its own
+  stamp, falling back to the file-level `savedAt` for a cache written before
+  per-table stamps existed. A cache older than seven days (or one with no
+  timestamp) is treated as stale: the preview still works and can still be
+  applied, but it reports `catalogStale`, says how old the cache is, and lowers
+  every status-lifted edge with reason `stale_cache`. The cache is local metadata
+  only: it is never exported in a bundle and never contains row values.
+
+  A cache write that fails never fails the metadata read that triggered it, so
+  the failure is recorded rather than swallowed: `catalog-health.json` in the
+  runtime directory holds a cumulative failure count plus the time and a scrubbed
+  reason of the latest one (connection strings and `password=` values are
+  redacted, and the text is cut short). `health()` returns it as `catalog` and
+  the Runtime diagnostics page shows it; a later successful write clears the
+  latest failure but keeps the count.
+
+  Scrubbing covers the shapes a driver actually quotes, not just URLs: an
+  `user:password@` URL, `password=` / `token=` / `secret=` values, the Oracle
+  descriptor form `(HOST=…)(PORT=…)(SERVICE_NAME=…)` and the `user=` / `dsn=`
+  pairs, a bare `host:port[/service]`, and the same address written as an IPv4
+  literal. A clock time such as `12:30` is deliberately left alone, so the message
+  still reads like the error it came from.
+
+  This is best-effort, not a guarantee. It is a set of patterns matched against
+  text nobody controls, so a driver that invents a new way to spell an address
+  gets past it — and two shapes are knowingly not handled: an IP address with no
+  port (`10.20.30.40` on its own) and a free-form host name with no port. Treat
+  `catalog-health.json` as a file that may contain a host name, the same way the
+  audit log is treated as sensitive.
+
+  `connect-health.json` sits next to it and holds nothing but counters and the ids of
+  attempts still running — how many connect attempts have been abandoned since the
+  server started, and for each unfinished one its id, start time, deadline, the pid
+  that recorded it and the datasource it was trying to reach. The datasource is an id
+  from your own registry, not a host name, and there is no user and no password in
+  the file, so unlike the catalog trail it is safe to show. `health()` returns it as
+  `connects`, and the diagnostics page reads it as *Stalled connects*.
+
+  Two processes write it — the MCP server and a `bundle_cli.py` child — so every
+  mutation takes a lock file beside it and replaces the document atomically; a reader
+  therefore never sees a half-written one, and two writers never lose each other's
+  update. An entry is dropped when the process that recorded it is gone, or when it is
+  older than five minutes. Both signals are needed: without the first, an attempt that
+  outlived an MCP restart would never clear itself and the page would warn forever;
+  without the second, a pid the system has since reused would keep a dead entry alive.
+- `apply_import(...)` takes the import lock, re-reads the current documents, and
+  writes both through a temp file plus an atomic replace; every temp and final
+  file is created with mode `0600` (on POSIX). If the second write fails, the
+  first file is restored, so a failed import leaves both originals untouched and
+  no temp files behind. `undo_import(...)` filters by `importId`, removing only
+  that import's edges and scenes. A preview carries a `revision`; if the graph
+  changes between preview and import, the import detects the stale revision,
+  refuses to write, and asks the reader to preview again.
 
 ### The panel remembers where it was
 
@@ -622,20 +930,33 @@ walk is one click away.
 {"at":"2026-11-08T06:20:28.000Z","tool":"mcp__db__execute_sql","datasource":"pg-demo","ok":true,"ms":41,"rows":3,"sql":"select id, name from customers order by id","client":"dsh-agent"}
 ```
 
-The writer is the Python process that ran the call, which is what lets a call that
-came straight into the HTTP endpoint appear here. `DB_MCP_AUDIT=1` in the child's
-environment marks it as the one owning the file; the Host sets it for the HTTP child
-only and records the stdio child's calls itself, so a call never produces two lines.
-`auditLog: false` in `settings.json` stops the Python writer too — it re-reads the
+The writer is the Python process that ran the call. `DB_MCP_AUDIT=1` in the child's
+environment marks it as the one owning the file: the Host sets it for its HTTP child, and
+the stdio entry the panel prints carries it too, so a client that spawns that entry itself
+writes its own lines rather than leaving none. The Host's own stdio child is started
+without the variable and has its calls recorded by the Host, so a call never produces two
+lines. `auditLog: false` in `settings.json` stops the Python writer too — it re-reads the
 file on every call, so no restart is needed.
+
+`ok` is `false` when the call raised *and* when it returned `{"ok": false, "error": {...}}`
+as data — a refused write comes back the second way, with the MCP envelope's own `isError`
+still `false`, so a reader that only looked at the envelope would file a refusal as a
+success. Both writers lift `code` and `error` out of that payload, so a line says why a
+statement did not run and not merely that it did.
+
+Only the shape of a statement is logged: string literals inside it are replaced by
+`?` before the line is written, but the code does not parse SQL — an unusual
+literal spelling may still appear. **Treat the audit file as a sensitive file:**
+literals from a statement may end up in it. Result rows, bound values and passwords
+are never written.
 
 `client` says who made the call. The Host stamps `dsh-agent` for the stdio child it
 drives on the agent's behalf, and `panel` for the calls the panel's own probe route
-makes. A call that arrives over HTTP is stamped by the Python child from the
-`clientInfo` the MCP client sent when it connected — `"Cursor 0.44.0"`,
-`"probe-client 9.9.9"` — so a shared endpoint can be told apart from the agent. A
-client that sends no name is recorded as `unnamed client`; a line written outside any
-request (a direct call from a script) simply has no `client` key.
+makes. A call that arrives over HTTP or through a client-spawned stdio process is stamped
+by that Python child from the `clientInfo` the MCP client sent when it connected —
+`"Cursor 0.44.0"`, `"probe-client 9.9.9"` — so a shared endpoint can be told apart from
+the agent. A client that sends no name is recorded as `unnamed client`; a line written
+outside any request (a direct call from a script) simply has no `client` key.
 
 ### Data source fields
 
@@ -753,13 +1074,17 @@ The bundle row in the profile accepts these options (all optional):
 | `mcpServerName` | `db` | prefix after `mcp__` when publishing tools |
 | `debug` | `false` | log Host activity to the DSH console |
 
-The Python side reads `DB_MCP_RUNTIME`, `DB_MCP_ALLOW_WRITE`, `DB_MCP_TEXT_POLICY`,
-`DB_MCP_AUDIT`, `DB_MCP_MAX_ROWS`, `DB_MCP_MAX_ROWS_HARD` and
-`DB_MCP_STATEMENT_TIMEOUT_MS`; the Host sets the first four when spawning — and sets
-`DB_MCP_AUDIT=1` for the HTTP child only, because that child is the sole writer for
-calls that arrive over HTTP. `DB_MCP_STATEMENT_TIMEOUT_MS` is read by the
-Python child itself, so setting it in the environment before DSH starts is enough —
-it does not have to be a bundle option.
+The Python side reads `DB_MCP_RUNTIME`, `DB_MCP_AUDIT`, `DB_MCP_MAX_ROWS`,
+`DB_MCP_MAX_ROWS_HARD` and `DB_MCP_STATEMENT_TIMEOUT_MS`. For the write switch,
+`settings.json` is the authority and the Python child re-reads it on every call, so
+the panel's switch needs no restart: `DB_MCP_ALLOW_WRITE=0` forces read-only, and
+`DB_MCP_ALLOW_WRITE=1` is only a fallback when the file is missing or has no `allowWrite`
+field; a corrupt file is treated as no permission. `DB_MCP_TEXT_POLICY` still overrides
+the file. The Host sets `DB_MCP_RUNTIME` for both children, `DB_MCP_AUDIT=1` for
+the HTTP child and for the stdio entry the panel prints (the only owners of a log for
+calls that never come back through the Host), and leaves it unset for its own stdio
+child. `DB_MCP_STATEMENT_TIMEOUT_MS` is read by the Python child itself, so setting it
+in the environment before DSH starts is enough — it does not have to be a bundle option.
 
 ## Runtime requirements
 

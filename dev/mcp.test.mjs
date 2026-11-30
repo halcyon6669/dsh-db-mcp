@@ -1,22 +1,21 @@
 /**
  * Integration test for the Python MCP server, driven through the same client the
- * plugin uses. Requires the runtime venv created by `POST /api/mcp/start` or the
- * manual setup described in README (`.venv` under the runtime directory).
+ * plugin uses. Requires a Python with the server's dependencies: the runtime
+ * venv created by `POST /api/mcp/start`, or whatever the runner provides.
  *
  *   node dev/mcp.test.mjs
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { homedir } from 'node:os'
 
 import { McpClient } from '../src/mcp.js'
 import { renderResult } from '../src/tools.js'
+import { requireTestPython, runtimeDirectory } from './python.mjs'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
-const runtimeDir = process.env.DB_MCP_RUNTIME || join(process.env.DSH_HOME || join(homedir(), '.dsh'), 'db-mcp')
-const venvPython = join(runtimeDir, '.venv', 'Scripts', 'python.exe')
-const python = existsSync(venvPython) ? venvPython : 'python'
+const runtimeDir = runtimeDirectory()
+const python = requireTestPython('mcp')
 const entry = join(packageDir, 'server', 'main.py')
 
 let pass = 0
@@ -112,6 +111,39 @@ try {
     /aliases:\s*[\s\S]{0,240}typeof payload\.aliases === "object"[\s\S]{0,80}!Array\.isArray\(payload\.aliases\)/.test(
       hostSource,
     ) && /input_alias: typeof payload\.input_alias === "string"/.test(hostSource),
+  )
+
+  // Sharing is a Host-only feature: no MCP tool is added, so the Host reaches
+  // the pure bundle functions through a thin stdin/stdout CLI. Check the routes
+  // and the CLI wiring at source level (no extra MCP tool may appear).
+  check(
+    'no bundle MCP tool was added',
+    !names.some((name) => /bundle/i.test(name)),
+    names.join(', '),
+  )
+  check(
+    'the bundle routes are wired through the Python CLI',
+    [
+      '/bundle/export',
+      '/bundle/preview',
+      '/bundle/import',
+      '/bundle/undo',
+      'bundle_cli.py',
+      'sameOrigin(request)',
+    ].every((token) => hostSource.includes(token)) &&
+      /"op":\s*"export"|op:\s*"export"/.test(hostSource),
+  )
+  check(
+    'a preview happens before an import writes anything',
+    // The spec allows either a dryRun flag on /bundle/import OR a separate
+    // /bundle/preview route; the panel uses the preview route.
+    (/dryRun/.test(hostSource) && /\/bundle\/import/.test(hostSource)) ||
+      (/\/bundle\/preview/.test(hostSource) && /op:\s*isPreview\s*\?\s*["']preview["']/.test(hostSource)),
+  )
+  check(
+    'the bundle routes forward the status toggle and the preview revision',
+    /respectStatus: payload\.respectStatus !== false/.test(hostSource) &&
+      /expectedRevision: payload\.expectedRevision/.test(hostSource),
   )
 
   const sources = await client.callTool('list_datasources', {})

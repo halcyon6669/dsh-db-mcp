@@ -22,3 +22,7 @@ desktop.ini
 # local scratch
 *.tmp
 *.bak
+
+# agent worktrees: the harness checks branches out under here, they are not
+# part of the plugin and must never be packed
+.agents/

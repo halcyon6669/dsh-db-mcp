@@ -21,8 +21,223 @@ report of each version in more detail.
 
 ## [Unreleased]
 
-### Added
+### Fixed
+- **A manual `publish.yml` run can no longer publish to npm.** The workflow is also
+  `workflow_dispatch`-able, and that run shares every step with the tag push — including
+  `npm publish` and the release check — so pressing "Run workflow" cut a real release. The
+  two registry-touching steps now carry `if: github.event_name == 'push' && github.ref_type ==
+  'tag'`; a manual run rehearses through `npm pack --dry-run` and stops. The ancestry check
+  deliberately keeps no `if` and still runs on every trigger. The tag/version check also has
+  no step-level condition: inside its script it compares only when `GITHUB_REF_TYPE` is `tag`
+  and otherwise prints the skip reason, so a manual run no longer dies there before reaching
+  the rehearsal. `dev/infra.test.mjs` executes that script for a matching tag, a mismatching
+  tag and a non-tag run, and fails if the guards or any of the three outcomes change.
+  A manual run of an *older* tag still checks out that tag's old workflow, which predates
+  these guards.
+- **The CLI did nothing at all when started through a symlinked or junctioned path.** The
+  guard that decides "was this file run, or imported by a test?" compared the path it was
+  given with the path ESM reports for itself. Those differ whenever an install goes through
+  a link — a global `node_modules` on Windows is routinely a junction into the nvm tree, and
+  a POSIX global prefix is often a symlink — so the program concluded it had been imported
+  and returned without running anything: exit 0, no output, on every command including
+  `mcp`. Both sides are now resolved through the filesystem before they are compared, and a
+  case-sensitive comparison is skipped on Windows. Found by a test that runs the generated
+  launcher against a real package instead of reading its source.
+- **A refused call is no longer logged as a success when the Host writes the line.** The
+  two writers disagreed: the Python one already read the payload a tool returns
+  (`{"ok": false, "error": {"code", "message"}}`) and recorded the failure, while the
+  Host's writer only looked at the MCP envelope — whose `isError` stays `false` for a
+  refusal — so `execute_sql` blocked by the write switch, by `readOnly` or by `allowDdl`
+  appeared in `logs/audit.jsonl` as `"ok": true`. The Host now applies the same rule and
+  copies `code` and `error` from the payload, so the same call reads the same way whichever
+  process spawned the server. `dev/audit-entries.test.mjs` drives both writers over a real
+  refusal.
+- **`server/catalog-limits.json` now ships in the package.** It is the single place
+  `server/store.py`, `src/host.js` and the panel read the refresh limits from, but
+  `files` listed only `server/*.py` and `server/requirements.txt`, so `npm pack` left
+  it out and an installed copy fell back to the constants compiled into those two
+  files. They agree today, which is why nothing failed — the next edit to the JSON
+  would have shipped a package that quietly ignored it. `dev/infra.test.mjs` now
+  asserts that every file the code loads at runtime is matched by `files`.
+- **Saving one setting no longer deletes the rest of `settings.json`.** The writer rebuilt
+  the document from the ten fields this release understands, so a key a newer version had
+  added — or one somebody put there by hand — disappeared the next time *anything* was
+  saved, from the panel or the CLI, with no warning. The file is now read back and only the
+  known fields are laid over it, inside `limits`, `cost` and `catalog` as well. A missing or
+  corrupt file still contributes nothing: those are rewritten from defaults, and the write
+  switch still lands off.
 
+### Changed
+- **Audit: an old or hand-written stdio entry without `DB_MCP_AUDIT=1` does not log.**
+  The Python child only writes audit lines when that variable is set. Entries written by
+  older releases, or a hand-written `python server/main.py` entry, lack it and therefore
+  leave no trace; re-run *Write stdio* (or the CLI's `client-config`) to replace them. The
+  CLI's `mcp` subcommand sets the variable in the child itself, independently of the
+  client's configuration. No audit default was flipped: DSH's own stdio child is still
+  recorded by the Host, and HTTP/outside stdio children are recorded by Python.
+- **The global write switch now takes its authority from `settings.json`.** Previously
+  `DB_MCP_ALLOW_WRITE=1` in a process's environment overrode a file that said
+  `allowWrite: false`. Now `DB_MCP_ALLOW_WRITE=0` is a hard read-only override, any other
+  value leaves the file in charge, and `=1` only grants a write when the file is missing
+  or has no `allowWrite` field. A corrupt or unreadable file is treated as no permission.
+  The file is still re-read on every call, so turning the switch off is refused on the
+  very next statement without restarting anything — including an outside MCP client's
+  own stdio process. If you relied on the environment winning over the file, put the
+  choice in `settings.json` instead.
+
+### Added
+- **Every push and pull request now runs on Windows, macOS and Linux.** `ci.yml` builds the
+  runtime venv with `dsh-db-mcp setup`, then runs the whole suite on six cells (three
+  platforms, Node 22 and 24) — the command line, the launcher, the Python server, the docs
+  and the packaging — and finally installs the packed tarball globally, runs the installed
+  command and uninstalls it. Before this workflow existed a broken push was discovered at
+  release time, on one operating system, and the parts most likely to differ per platform
+  are exactly the ones the command line owns: `.venv/bin/python` against
+  `Scripts\python.exe`, the executable bit git only records on POSIX, and what `npm root -g`
+  answers. `publish.yml` now builds that venv before it publishes and runs the
+  interpreter-dependent suites, where it previously ran only the portable half. CI sets
+  `DB_MCP_TEST_STRICT=1`, so a job whose venv failed to build fails instead of passing on
+  the suites that skipped. (`dev/python.mjs` is the one place that now answers "which
+  Python".) `test:ci` also runs `selftest.mjs` now — the Host half, which mounts the plugin
+  on a stub context and drives every route — so CI covers it on all six cells; the steps
+  that only repeated files from `test:ci` were removed, and each of the four suites keeps
+  one step.
+- **The checks in front of a release repeat CI's.** `publish.yml` builds the runtime venv the
+  way a user does, runs the interpreter-dependent suites as well as the portable half, and
+  then repeats CI's packaging steps (`npm pack`, install the tarball globally, run the
+  installed command and its `setup`/`client-config`, uninstall it) — a missing `files` entry
+  is caught before a version exists that cannot be unpublished. The job still defines no
+  `environment:`, because the trusted publisher recorded on npmjs.org leaves that field blank
+  and an environment in the token would make the exchange fail. Before any of that it also
+  refuses a tag whose commit is not in `main`'s history (`git merge-base --is-ancestor`), so a
+  tag pushed from a side branch cannot spend a version on a tarball `main` cannot reproduce.
+- **A command line, for machines that have no DSH.** `npm install -g dsh-db-mcp` now
+  installs a `dsh-db-mcp` executable that drives the same `~/.dsh/db-mcp` directory
+  the panel does — same files, same encryption, same 0600 permissions, nothing to
+  migrate — so Cursor, Claude Code and Codex CLI can be wired up on a machine where
+  the plugin will never run. `setup` finds Python 3.10+, builds the venv and installs
+  the drivers; `add`/`list`/`edit`/`remove` manage sources (a duplicate connection is
+  refused with the id that already holds it); `import dbeaver` reuses the importer and
+  its dedup; `test <id>` logs in for real; `allow-write`, `read-only` and `allow-ddl`
+  move the three gates; `audit` reads the tail of `logs/audit.jsonl`; `mcp` runs the
+  server on stdio with stdout carrying protocol frames only; `client-config <client>`
+  writes the same entry the **Connect** tab writes. Passwords come from a hidden
+  prompt or standard input and never from an argument — that covers a connection
+  string pasted with a password in it, which is unwrapped and sealed like any other.
+  Every command reads `--runtime`, then `$DSH_HOME/db-mcp`, then `~/.dsh/db-mcp`.
+  (`src/cli.js`, `bin/dsh-db-mcp.js`, `host.cli` in `src/host.js`, `docs/cli.md`.)
+- **The CLI's client entry survives an upgrade, an uninstall and a Node switch.**
+  `client-config` writes a `node` launcher in the runtime directory rather than a
+  path into the installed package or a Python binary, because those freeze at the
+  version that wrote them. How it resolves the package depends on how it was installed,
+  which `install.json` records: a `source` checkout or a `project` dependency keeps the
+  recorded directory, while a `global` install is resolved against **the Node that is
+  running right now** — `npm root -g` first (a custom `npm_config_prefix` counts), then
+  the `node_modules` beside `node.exe`. A path recorded last month names the Node that
+  was current last month, so for a global install it is deliberately ignored rather than
+  tried first. When the current Node has no package the launcher stops, naming that Node
+  version and executable, listing what it looked in, and giving the two commands that fix
+  it — it never falls back to a copy belonging to another version. `DB_MCP_PACKAGE_DIR`
+  still wins outright, and an `npx` cache path is refused at both ends, since
+  `~/.npm/_npx/<hash>` is keyed by a hash and gets collected. `setup` and `client-config`
+  rewrite the pointer; `mcp` never does. Uninstalling therefore fails loudly instead of
+  running a stale copy, and the entry is not silently rewritten. The panel keeps writing
+  its original python entry — the launcher is opt-in. (`launcherScript()` in
+  `src/host.js`; the tests run the generated launcher against stand-in Node trees rather
+  than reading its text.)
+- **Turning a write permission on needs a terminal and a typed word.** `allow-write
+  on`, `read-only <id> off` and `allow-ddl <id> on` prompt for a confirmation (the
+  word `allow-write`, or the source id) and refuse in a non-terminal with exit code
+  `2`; there is deliberately no `--yes`, because a flag that skips the prompt would
+  make the prompt meaningless. The safe direction never asks, and a bare `allow-write`
+  reports the state. This raises the bar for the ordinary accident; it is not a
+  boundary against another program running as the same user, which can edit
+  `settings.json` itself — the page says so plainly. (`confirmDangerous` in
+  `src/cli.js`, `docs/cli.md`.)
+- **The Relations page can be searched, and shows two edges to a row.** A text box
+  next to the status filters narrows the graph by table, column, `where` condition,
+  edge id, note or one of the `file:line` places a scan recorded. It composes with
+  the filter instead of replacing it—the counters still describe the whole graph—and
+  a search that matches nothing says so (`graph.emptySearch`) rather than borrowing
+  the filter's empty state. Edges are laid out in a responsive grid: two to a row on
+  a wide panel, one when it is narrow, so fifty joins stay readable in one screenful.
+  The query is remembered with the rest of the panel state.
+- **The Runtime card opens the docs folder.** A *Docs folder* row names the `docs/`
+  directory that ships inside the installed package, and an **Open folder** button
+  hands it to the file manager (Explorer, Finder, `xdg-open`) through `POST /reveal`,
+  so the guide, the reference and the change log are one click away instead of a
+  manual walk through `node_modules/dsh-db-mcp`. The route accepts only `docs` or
+  `runtime` — it cannot be asked to open an arbitrary path — and the row says the
+  folder is missing instead of showing a button that cannot work.
+- **The page says what is wrong with a stored configuration before anything is
+  clicked.** `GET /health` now carries a `problems` summary — every source, every
+  problem, with a stable `code` the page localises and an English `message` as the
+  fallback — and each source publishes its own `problems[]`. The host checks what a
+  driver would refuse anyway: an unknown `kind`, no `file` for SQLite, no `host`, a
+  `port` outside 1–65535, Oracle without a `serviceName` or a `sid`, a missing
+  `database`, and a stored password that can no longer be decrypted. The report is
+  part of the page itself rather than of one tab: entering the panel shows it under
+  the tab strip, staying on screen while you switch between **Sources**, **Runtime**,
+  **Tools** and the rest, because a source that cannot connect is equally broken
+  wherever you are looking. It opens with `⚠ N configuration problems`, one line per
+  problem naming the source and the field, and a click on that name opens the source
+  for editing; the same sentence is repeated on the row. There is no dismiss button
+  on purpose: the only way to clear a line is to fix the source it names, so the
+  banner disappears when the last problem does and a broken source never looks
+  healthy because the warning was hidden. A failed last probe stays a `warn` on its
+  own row instead of being counted twice. (`problemsOf`/`collectProblems` in
+  `src/host.js`, `problemText`/`sourceErrors`/`ProblemsCard` in the client.)
+- **Share a graph between machines.** A new **Share** tab exports one data source's
+  relation graph and every scene as a single JSON bundle (no passwords, connection
+  details or result rows), previews an import before writing anything, applies it
+  atomically, and can undo exactly that import by its `importId`. The panel reaches
+  it through `GET /bundle/export` and `POST /bundle/preview|import|undo`, backed by
+  a thin Python CLI — no new MCP tool. Per-edge fingerprints and ids in the file
+  are ignored in favour of locally recomputed ids. **Trust is never inherited;
+  a confirmation is only a reference**: an imported edge's status is decided by
+  the local cached catalog first, then the sender's status as a hint — a missing
+  table/column, incompatible types or no catalog to check forces `pending` (with
+  a downgrade reason), while a catalog-checked `confirmed`/`trusted` arrives as
+  `confirmed` with `confirmCount` reset to zero. A preview toggle chooses
+  "use the sender status" (default) or "make every join pending"; the preview
+  reads no connection and writes nothing. **Refresh directory** fills the local
+  table/column catalog (metadata only, no row data); the cache is also filled as
+  you browse catalogs. Imports run under a
+  lock, re-read the current graph, detect a stale preview, write 0600 temp and
+  final files (POSIX), and can be undone by `importId`.
+- **Refreshing the cached directory now reads what the bundle actually mentions.**
+  Instead of listing "the first 500 tables", a refresh reads exactly the tables the
+  pasted bundle names — every edge endpoint plus every scene member — trying the case
+  variants an engine may insist on (Oracle upper case, GaussDB lower case), with no
+  table ceiling and a whole-run deadline. It reports three outcomes apart: tables
+  read, tables that really are gone, and tables it never got to (timed out or
+  failed). A table it never reached is *unknown*, so the preview lowers that join as
+  `not_checked` and lists it in `catalogNotChecked` instead of calling it
+  `missing_table` — the difference decides whether a join is called absent or merely
+  unchecked. Each table entry carries its own `readAt`, so a partial read (a filtered
+  `list_tables`, one `describe_table`) can no longer make an old table look fresh;
+  a cache written before per-table stamps still works through its file-level
+  `savedAt`. A cache older than seven days is still treated as stale — a hint that
+  tells you to refresh but lets you continue. Two limits bound a refresh: 5 seconds
+  for one table and 60 seconds for the whole run, both editable on the Share page
+  (they live in `settings.json`). A table that answers too slowly is left out of the
+  cache and reported as `notChecked` too — it answered, but nothing that slow belongs
+  in a cache. The reply now also carries `timing`: `p50`, `p95`, `max` and `mean` in
+  milliseconds over the tables actually read, so the first refresh against a real
+  database reports what that database cost instead of requiring a guess.
+- **The directory is cached per schema.** The cache file is keyed by data source and
+  schema, the refresh button takes an optional schema (blank = the data source's
+  configured one), and the Share page says which schema was read. The preview looks
+  in the configured schema first, then in any other schema cached for that source; if
+  two cached schemas disagree about a column's type the join is lowered as
+  `ambiguous_schema` rather than guessed.
+- **A failed catalog write is recorded, not swallowed.** Catalog cache writes happen
+  on the side of ordinary metadata reads, so a failure there never fails the read that
+  triggered it — it now lands in `catalog-health.json` in the runtime directory with a
+  cumulative count, the time, and a scrubbed reason (connection strings and
+  `password=` values redacted). `health()` returns it as `catalog` and the Runtime
+  diagnostics page shows it; the next successful write clears the latest failure and
+  keeps the count.
 - **An edge now knows what it costs.** `propose_relation` and `feedback_relation`
   read the target column's index and the table's row estimate from the catalogue
   (`pg_class.reltuples`, `information_schema.TABLES.TABLE_ROWS`, `ALL_TABLES.NUM_ROWS`
@@ -108,7 +323,7 @@ report of each version in more detail.
   folds the rest behind a `⋯` menu.
 - **A scene can name its business keys, and match loosely where no join exists.**
   `save_scene` now takes `aliases` (`{"流水号": [{"table": "t_order", "column":
-  "order_no"}]}`, up to 20 keys and 50 columns per key), `input_alias` (which key the
+  "order_no"}]}`, up to 20 keys and 50 columns in total), `input_alias` (which key the
   typed value is typed into, required as soon as a stage locates by alias) and
   `weak_match` (`{ fromStage, fromColumn, toColumn, op }` with `op` equal, same day
   or within N minutes). A stage whose term is not a column name can therefore be
@@ -153,9 +368,144 @@ report of each version in more detail.
   edge, table, column, row estimate and reason. It is computed from the join facts
   already on disk, so opening or saving a scene runs no statement at all. The Scenes
   page shows it above the isolated members, and the cost hint is a label, not a query.
+- **The relation graph answers what joins what.** The catalog used to answer that
+  question in two places — `describe_table` repeated each table's foreign keys, and
+  `list_relations` flattened a whole schema — so the answer a model read was not
+  the answer a walker would follow. Both are gone. `discover_relations` imports the
+  declared foreign keys into a per-datasource graph stored in
+  `relations/<sourceId>.json`, `propose_relation` records a join the catalog does not
+  declare, and `list_edges` reports every edge with its source (`fk`, `manual`,
+  `inferred`, `audit_mined`), status (`pending`, `confirmed`, `trusted`, `stale`,
+  `rejected`), optional `condition`, and counts. A proposed edge starts `pending` and
+  is not followed until it is confirmed.
+- **`trace_by_key` follows a value across tables.** Give it a value and it finds
+  where the value lives, then walks the relation graph hop by hop — reporting each
+  table, the condition it used, the statement it ran, how many rows came back, and
+  which edge carried it there. It follows only `confirmed` and `trusted` edges; a
+  pending edge that would have continued the walk is listed separately with the
+  reason, and a step with no rows is reported as the place the chain breaks rather
+  than silently ending the trace. Values are always bound parameters, so the SQL it
+  reports is safe to log, and `max_depth` (1–6) and `max_rows_per_table` (1–200) bound
+  the work.
+- **An edge now has a state machine, and trust is measured rather than assumed.**
+  `feedback_relation` records what a trace step showed. `ok` is the only verdict
+  that confirms an edge; `too_many` (with `wrong_column`, `needs_condition` or
+  `not_unique`) and `missing` make it `stale`, which stops the walker following it
+  until the column is fixed or the condition is added; `irrelevant` sends it to
+  `rejected`, the blacklist only a fresh `propose_relation` can lift. An edge
+  becomes `trusted` — followed without asking again — only after three
+  confirmations, with no rejection left standing, on an indexed or unique reference
+  column, with an average fanout of 5 or less; that badge is recomputed on every
+  confirmation rather than latched, so a join whose fanout grows falls back to
+  `confirmed`. `set_relation_condition` attaches the predicate a join needs without
+  changing its status, and `delete_edge` removes a typo outright. Traces now report
+  per-step fanout so a caller can pass the measured figure back.
+- **The relation graph has a page of its own.** The panel gained a **Relations**
+  tab: pick a data source, then read its edges as a list — each row shows the join
+  path (`t_line.trans_id → t_trans.id`), a status chip, the source, and how many
+  times it was confirmed. Filter chips narrow the list to all / pending / confirmed
+  / stale while the counters keep counting the whole graph, so a filter never hides
+  how much work is left. A pending edge offers confirm, reject (with the reason that
+  made the trace wrong) and add-condition; a stale edge shows what failed last and
+  offers a re-check or a delete; a rejected edge can be re-opened; a confirmed or
+  trusted edge shows its confirmation record. The page only calls the graph tools
+  through dedicated routes — it cannot run SQL.
+- **The trace result has a page too.** The **Trace** tab takes one value plus an
+  optional entry table, entry column and direction, and shows the walk as numbered
+  steps: the table, the condition with its bound values, the row count, a few sample
+  cells, the edge that carried it there, and that edge's status. Steps where the
+  chain broke (`0 rows — the chain stops here`), where the read was capped, or where
+  a warning was raised are marked in place; edges that were not followed because
+  they are still pending are listed separately with a pointer back to the graph. Each
+  step can be judged right / too many (with a reason) / missing / unrelated, and the
+  judgement is recorded against the edge behind it — so a wrong walk is also how the
+  graph gets corrected. The page accepts a value and never a statement: the SQL is
+  built server-side from the graph and bound as parameters, and the value itself is
+  never echoed back into the page.
+- **Joins can be mined out of the audit log.** Plenty of schemas declare no foreign
+  keys at all, yet the statements that already joined those tables are sitting in
+  `logs/audit.jsonl`. `mine_relations` reads the `execute_sql` and `explain_query`
+  lines, parses the equalities in their `on` clauses, and turns the recurring pairs
+  into edges — no statement is run again and no row data is involved. The statement
+  says the columns are equal, not which side owns the other, so the catalog decides:
+  the side whose column is a primary key or a single-column unique index becomes the
+  parent. A pair where neither side looks unique, or where both do, is reported under
+  `ambiguous` and left out of the graph instead of being guessed — the walker follows
+  every confirmed edge, so a wrong one is worse than a missing one. Mined edges
+  arrive `pending` with source `audit_mined`, and a source is never weakened (`fk` >
+  `manual` > `audit_mined` > `inferred`), so re-mining cannot relabel a declared key
+  or downgrade a hand proposal. The Relations page gained a **Mine the log** button
+  beside **Import foreign keys**.
+- **Joins can be mined out of a project's source tree too.** The log miner only sees
+  statements that already ran, which is nothing on the day a schema is first
+  explored — but a Spring Boot project has written its joins down. `scan_code_relations`
+  reads a project directory and takes SQL from exactly three places: mapper XML
+  (`select`/`insert`/`update`/`delete`/`sql`, with `<if>`/`<foreach>`/`<where>`
+  flattened the way MyBatis builds them), `@Select`/`@Insert`/`@Update`/`@Delete`
+  annotations, and MyBatis-Plus fragments (`.apply`, `.last`, `.inSql`, `.exists`,
+  `.notExists`, `.having`). Every other string literal is skipped on purpose: a log
+  message or a regex read as SQL would invent tables, and a scanner that guesses is
+  worse than one that finds nothing. `build`, `target` and `.git` are skipped so
+  generated copies do not count twice, and each edge records the `file:line` it came
+  from. Direction and ambiguity work exactly as in the log miner — the catalog decides
+  the parent side, and an undecidable pair is reported rather than guessed — and the
+  edges arrive `pending` with source `audit_mined`. Nothing is executed: the files are
+  read, never run. A project that only uses `BaseMapper` and single-table wrappers
+  reports zero, which is the correct answer for it.
+- **The audit log loads more as you scroll.** The panel used to show only the
+  newest 12 calls with no way to reach the older ones. A **Load more** button now
+  sits at the bottom of the audit card while entries remain, fetching the next
+  page without losing the ones on screen; it disappears once every stored line is
+  shown. `GET /audit` now returns a `total` alongside the page so the panel knows
+  when to stop.
+- **Every outside client can be configured for stdio or HTTP.** The client card
+  used to decide the transport itself: Claude Desktop and Codex always got a
+  stdio entry, while VS Code, Cursor, JetBrains Air and Claude Code had to have
+  the HTTP endpoint running before they could be configured. Each client row now
+  has two buttons — **Write stdio** and **Write HTTP** — so any of them can run
+  this server as a child process with no port open, or use the shared endpoint.
+  Writing one form replaces the other, and the configured pill shows which form
+  is in place. `POST /clients/configure` takes an optional `transport`; omitting
+  it keeps the old per-client default.
+- **A Spring Boot project can be scanned from the panel.** `scan_code_relations`
+  already read a repository, but only an agent could reach it; the Relations page now
+  has **Scan a project** beside *Import foreign keys* and *Mine the log*. Type the
+  folder or pick it with the host's directory dialog, then read back the counts, the
+  pairs the catalog could not orient and the files the scanner could not read — both
+  lists always shown, because a scan that quietly dropped half a project would look
+  identical to one that found nothing. Every edge a scan creates still arrives
+  `pending`.
+- **The scanner reads the MyBatis that real projects write.** `<include refid>`
+  fragments are expanded (and a `<choose>` contributes one branch, not all of them),
+  `@Select` strings concatenated over several lines and in `{...}` array form are one
+  statement each, `<resultMap>` `<association>`/`<collection>` entries that carry both
+  `column=` and `select=` become the join that convention stands for (resolved across
+  mapper files), and equalities are found in every shape SQL writes them: inner/left
+  joins, comma-separated `from` lists with their `where`, Oracle `(+)` outer joins,
+  and correlated `in (select …)` / `exists (select …)` subqueries. Table names are
+  compared case-insensitively, and a spelled-out schema stays a hint instead of
+  becoming part of an edge's identity.
+- **An edge remembers where it was read from.** Edges carry `places` — the
+  `file:line` spots a scan found the join in, up to ten, merged when a later scan
+  finds it written again somewhere else — and the Relations page prints them under the
+  join path. A catalog key or a hand proposal carries none, because it did not come
+  from a file.
+- **A stdio client that spawns the entry itself now writes audit lines too.** Only the
+  HTTP child used to own a `logs/audit.jsonl`; a Claude Desktop or Codex process started
+  from the printed stdio entry had its calls recorded by nobody, because they never come
+  back through the Host. That entry's `env` now carries `DB_MCP_AUDIT=1`, so the process
+  that ran the statement writes the line and stamps it with the client name from the MCP
+  handshake. The Host's own stdio child is still started without the variable and keeps
+  having its calls recorded by the Host, so one call is still one line.
+- **Every panel switch is live, in every process.** `allowWrite`, `textPolicy` and the
+  row defaults used to be read once, when a Python child started, which is why flipping
+  the write switch had to replace both children — and could never reach a stdio process
+  an outside client had started. The Python side now re-reads `settings.json` per call
+  (`server/store.py` `load_settings`, comparing the file's bytes so an unchanged file
+  only costs a read and no parse), `audit.enabled()` already did, and the Host reads
+  the row limits per call as well. A restart is no longer part of saving a setting.
 
 ### Changed
-
 - **Trust is withdrawn when the measurements turn, and a rejection resets the count.**
   `trusted` used to need three confirmations and "no rejection left standing", which
   meant one rejected edge could never earn trust again however many times it was
@@ -250,13 +600,35 @@ report of each version in more detail.
   row as focused. The data that pass needed — a scene with one member nothing joins and
   one whose joins all lead out of it — is checked in under `dev/fixtures/scenes-isolated/`,
   so the pass can be repeated and the fixture itself is guarded by tests.
+- **VS Code is configured through the Copilot harness file.** VS Code 1.147 and
+  newer read MCP servers from `$COPILOT_HOME/mcp-config.json` (the Copilot CLI
+  file, `~/.copilot/mcp-config.json` by default) and treat the per-profile
+  `mcp.json` as a deprecated destination — entries there keep working through
+  editor forwarding, but VS Code puts a **Migrate MCP Server** banner on them.
+  The VS Code row now writes the Copilot file with the portable entry shape
+  (`type` plus `tools: ["*"]`), and the separate VS Code Insiders row is gone
+  because both channels share that one file. Writing it also removes a stale
+  `dsh-db-mcp` entry from the deprecated profile files (other entries are left
+  alone), so the server is not registered twice and the banner has nothing to
+  point at.
+
+### Removed
+
+- **The masthead Star link is gone.** It read as a third status pill next to the
+  connection and version pills, and the plugin card already links the repository.
+  The masthead is now the back button, the title and those two pills; `REPO_URL` and
+  the `action.star`/`action.starHint` strings went with it.
+- **`list_relations` and `describe_table.foreignKeys` are gone.** Two copies of the
+  same answer invited a model to read the one the walker would not use. The catalog
+  still holds the foreign keys, and `discover_relations` still reads them — it just
+  puts them in the relation graph instead of answering per call. `engines.list_relations`
+  stays as an internal helper.
 
 ### Behavior changes
 
 These change what an existing caller observes; they are collected here so an
 upgrade can be reviewed before the version is cut. No version number is changed
 by this section.
-
 - **`confirm_slow` is now a list of edge ids, not a boolean.** It used to be
   `confirm_slow: true` meaning "run everything"; it now takes exactly the ids the
   caller has agreed to pay for (`confirm_slow: ["e_1a2b", …]`), and only those
@@ -283,6 +655,68 @@ by this section.
   when a trace reports its timings, with one `trust withdrawn` line in the edge
   history; a single slow sample among fast ones does not. `cost_of` also returns
   the `timings` window, not just `lastMs`/`avgMs`.
+- **Saving a setting no longer replaces a Python child.** Flipping the write switch
+  used to restart both children, which meant a brief window with no endpoint and, for
+  the stdio process an outside client started, no effect at all. The switches are
+  re-read per call now, so the PID stays put and the next statement sees the new answer.
+  Only the disabled-tool list still re-registers the tools, because that list is applied
+  once, when the Host publishes them.
+- **Business-key and weak-match lookups now take the same approval gate as a walk
+  step.** A costly alias or weak query is refused and listed in `confirmTargets`
+  with a `query id` rather than a relation edge id — `alias:<hash(table,column)>`
+  or `weak:<hash(fromTable,fromColumn,toTable,toColumn,op,minutes)>` over
+  case-folded names. A caller that approves by edge id alone will not approve these:
+  it must pass the query id from `confirmTargets`. These ids are **not** valid for
+  `feedback_relation`. A refused stage reads `pendingConfirm: true` and keeps the
+  rows already found instead of showing 0 rows or "not found". Callers that use the
+  panel need do nothing; the checkbox bar handles query ids and walk-edge ids alike.
+- **A connection that will not open now has a bounded wait and a named setting.**
+  Every socket engine (`postgres`, `gauss`, `mysql`, `oracle`) now passes a connect
+  deadline to its driver — 10 seconds by default, from `catalog.connectTimeoutMs`
+  in `catalog-limits.json`, overridable in settings. A datasource that accepts a
+  socket but never answers used to hang every tool that touched it indefinitely;
+  it now fails in roughly the configured seconds and the error says
+  "连接超时（N 秒），可在设置里调整" so the caller knows the wait is adjustable.
+  This applies to **all** tools, not only the directory refresh. SQLite opens a
+  file and has no connect deadline.
+- **A connect attempt the plugin stops waiting for is closed, capped and counted.**
+  A driver that clears its own socket timeout during the startup read cannot be
+  interrupted, so the connect runs on a thread with its own clock; when that clock
+  expires the attempt is abandoned. It is no longer abandoned silently: if the
+  driver finally returns, that thread closes the connection it obtained (a socket
+  nobody can use must not stay open on the server); the running / cumulative counts
+  are written to `connect-health.json` and shown on the diagnostics page as *Stalled
+  connects*; a single stalled attempt is normal, while a number that keeps growing
+  means the datasource drops connections.
+  The cap is counted **per datasource**: at most 8 attempts to one source may be
+  unfinished at once, and a further attempt to that source fails immediately with
+  "对 <source> 有 N 个连接尝试仍未结束" instead of piling up another unread socket.
+  A source that is down therefore cannot use up the budget of one that works.
+  A timeout also opens a **retry pause** on that source (`connectCooldownMs`, 15 s,
+  0 turns it off): inside the window its next attempts fail at once with
+  "· N 秒后可重试" and start no thread, so a retry button, a scene walk or a burst of
+  tool calls do not each wait out the deadline again. The window lapses by itself and
+  a successful connect clears it.
+  The pause only gates automatic attempts. Pressing Test in the panel is a person
+  asking now, so `test_connection` with `manual: true` clears that source's window
+  and really connects — the panel sets the flag on every test route, an agent's call
+  leaves it off and keeps obeying the pause. A manual attempt that times out arms the
+  window again.
+  Both processes that touch `connect-health.json` (the MCP server and a
+  `bundle_cli.py` child) write it under a lock file and replace it atomically, so a
+  reader never sees a half-written document and no update is lost. An entry is
+  dropped as soon as the process that recorded it is gone, with a five-minute age
+  limit as the backstop for a reused pid — a stalled attempt left over by a restart
+  can no longer keep the diagnostics page warning forever. "Gone" means provably
+  gone: a pid we are not allowed to inspect (access denied, an unrecognised error)
+  counts as **alive**, and only a definite "no such process" removes the record, so
+  a permission error can never delete a live process's entry on every read.
+- **A directory refresh no longer uses one fixed 30-second statement timeout.**
+  Each table's statement is now bounded by the smaller of the per-table limit and
+  the run budget left at that moment, applied through each engine's own native
+  mechanism, and the whole refresh has a watchdog for the hard wall-clock limit.
+  Callers that relied on the old 30-second ceiling should read the new per-call
+  limits from `catalog-limits.json`.
 - **How old files are handled on upgrade.** Existing `relations/*.json` and
   `scenes/*.json` are read as-is — no migration step, no file rewrite on load. An
   old edge has no `timings`, `indexed` or `rowEstimate`: it keeps its saved
@@ -296,7 +730,101 @@ by this section.
   all of the above, so the behaviour is checked on every test run.
 
 ### Fixed
-
+- **One unreachable data source can no longer use up the connect budget of another.**
+  A connection attempt that outlives its deadline does not stop: the driver is blocked
+  in a system call Python cannot interrupt, so the thread is left to finish on its own
+  and close whatever it finally obtained. Those attempts were capped per process
+  (eight), which meant a single host that accepts and never answers could exhaust the
+  budget on its own and the next source — a perfectly good one — was refused for
+  reasons that had nothing to do with it. The cap is now counted **per datasource**,
+  read from a persisted trail (`connect-health.json`) so the MCP server and a
+  `bundle_cli.py` child share one budget instead of two. A timeout also opens a short
+  **retry pause** on that source only (`connectCooldownMs`, 15 s by default, `0` turns
+  it off): inside the window a new attempt fails at once with `… · N 秒后可重试`
+  instead of opening another thread to wait out the same deadline, and the window
+  lapses by itself — a successful connect clears it immediately. The panel shows the
+  counts on **Runtime → Stalled connects**. Because two processes now write that file,
+  every mutation takes a lock beside it and replaces the document atomically, and an
+  entry is dropped when the process that recorded it is gone or when it is older than
+  five minutes (the second signal covers a pid the system has since reused).
+- **A JDBC URL with a sub-protocol no longer loses its database.** TDSQL for MySQL
+  connections reach DBeaver as `jdbc:tdsql-mysql:direct://ip1:15263,ip2:15263/psudtb01`,
+  and the URL parser's scheme pattern was `[a-z0-9+]` — no hyphen, and no slot for
+  the `:direct` tail — so the whole match failed and the URL read as unparsable. The
+  database sits in the path, not in the form fields, so `/dbeaver/scan` reported
+  `incomplete host/database in the DBeaver entry (host=localhost, database=?, …)` for
+  a connection that named its database plainly. The pattern now accepts `[\w+.-]` and
+  an optional sub-protocol, kept as its own `subProtocol` field because `direct` is a
+  driver mode, not an engine family. Two smaller mismatches came out of the same URL:
+  `sslMode` is read from `useSSL` when the entry has no field of its own, and
+  `characterEncoding` fills `charset`. Without the latter an imported Chinese-schema
+  database would come back mojibake while the same URL pasted by hand stayed correct,
+  since only the paste path was copying it. `server/engines.py` maps the JDBC spelling
+  to the MySQL protocol name before the driver sees it (`UTF-8` → `utf8mb4`, `latin1`
+  → `latin1`); passed through raw, PyMySQL raises `AttributeError: 'NoneType' object
+  has no attribute 'encoding'` and cannot connect at all.
+- **A DBeaver connection that cannot be mapped can now hand over its reason.** The
+  import list explains why a connection is not importable in a single long line —
+  `incomplete host/database in the DBeaver entry (host=…, database=…, url=…)`, with
+  the whole JDBC URL inside it — and that line is exactly what a bug report or a
+  fix needs, which made it painful to retype. Such a row now carries a **Copy**
+  button beside the reason; it copies the text verbatim and confirms for a moment,
+  the same way the datasource card's copy button does. Importable and already-added
+  rows are unchanged: there is no reason on them to copy. The reason itself is
+  still produced, worded and printed as before — only the button is new.
+- **The *Open folder* button now shows the folder.** `POST /reveal` started the file
+  manager with `windowsHide: true`, a flag every other spawn in the package needs (it
+  keeps helper consoles from flashing up) but which Windows applies to the process it
+  launches — so `explorer.exe` opened the `docs/` window already hidden. The route
+  answered `{ok: true}` and the user saw nothing at all, which reads like a dead
+  button. The reveal launcher is the one place that wants a visible window, so it now
+  passes `windowsHide: false`; `dev/infra.test.mjs` reads the `revealDir` body back and
+  fails if the flag is ever turned on again.
+- **A cluster DSN is no longer resolved as one hostname.** `opengauss://user@h1,h2,h3:30100/aaa`
+  used to reach `net.connect` as the single name `h1,h2,h3`, so the probe failed with
+  `ENOTFOUND: getaddrinfo ENOTFOUND h1,h2,h3` even though every node was fine. Each
+  node from `hostsOf` is now probed on its own (`tcpProbeNodes`), a cluster is
+  reachable while one node answers, and the message reads `1/3 nodes reachable (…)`
+  with the per-node failures kept in `detail.nodes`. A port written once at the end of
+  the node list (`h1,h2,h3:30100`) is applied to every node, so a cluster listening on
+  30100 is no longer probed on 5432.
+- **A TDSQL JDBC URL imports.** `jdbc:tdsql-mysql:direct://ip1:15263,…,ip3:15263/db?…`
+  was rejected with "not recognized" because the client only knew forms where `://`
+  follows `jdbc:` immediately. A vendor sub-protocol is now accepted: the family word
+  decides the engine (`tdsql`/`mysql`/`mariadb` → MySQL, `opengauss`/`gauss`,
+  `postgres`/`psql`, `oracle`, `sqlite`), the flavour word (`direct`) is ignored, and
+  the node list plus the query options are kept — `characterEncoding` becomes the
+  charset and `useSSL=false` becomes the `disable` TLS mode. An unknown family
+  (`jdbc:sqlserver:…`) is still refused as unsupported.
+- **MySQL and TDSQL clusters connect.** `_connect_mysql` accepted a single `host`, so
+  only the first node of a `hosts[]` list was ever used. It now walks `_host_list`
+  and connects to the first node that answers, and a total failure names every node it
+  tried. The panel's target reads `h1,h2,h3:15263/db`, and the edit form keeps the node
+  list instead of collapsing it to the first host.
+- **An audit-log review tightened the guarantees.** `load_settings()` no longer
+  carries an unreachable second `return`. Regression tests now assert that a
+  recorded line still omits binding values, a password argument and result rows
+  even when the audit switch is on, so none of them can leak into the log file.
+  Recorded SQL is now written with single-quoted literals replaced by `?` before
+  the 2000-character cut, so a phone number, an ID card number or a name pasted
+  into a predicate no longer survives in `logs/audit.jsonl` — only the statement
+  shape and its table names do.
+- **The Scenes / business-key / weak-link pass.** A batch of fixes to how a scene
+  is previewed, saved and read: **Try it** now previews the keys in the unsaved draft
+  (not only the last saved scene) and a 0-hit key is flagged independently of any
+  type warning, so the acknowledgement checkbox can no longer disappear; new scenes
+  get a random id so renaming one frees the name, and renaming onto an existing name
+  is refused; a raw DBAPI driver error (a SQLite timeout, a bad column) on one alias
+  or weak lookup no longer fails the whole trace; a weak target must name a table in
+  the scene; an alias-only scene with no join reports its rows; weak matching pushes
+  its `eq` / `same-day` / `within-minutes` condition into a bound SQL query so a late
+  target row is not missed by a Python-side filter; stage status/amount/time are read
+  from the full result row rather than the six-column sample; a refused or failed step
+  reads **not run** / **failed** instead of "0 rows"; the agent-facing renderer prints
+  stages, weak matches, refused queries and outside tables without ever echoing the
+  traced value; removing a scene member clears the stages and keys that named it and
+  removing a business key leaves weak links intact. Old `scenes/*.json` still load
+  unchanged; checks are strict on save only.
 - **The self-test no longer reads this machine's DBeaver.** Its DBeaver check pointed
   the scan at the real `%APPDATA%\DBeaverData`, so deleting the sample connection in
   the editor turned `npm test` red for a reason that had nothing to do with the code.
@@ -323,140 +851,6 @@ by this section.
   emitted one `depth_limit` warning per table it could have reached — five lines each
   naming a table already on screen, with nothing to act on. The cap is now collected
   during the walk and reported once, naming only the tables the walk never read.
-
-## [1.1.0] - 2026-11-25
-
-### Added
-
-- **The relation graph answers what joins what.** The catalog used to answer that
-  question in two places — `describe_table` repeated each table's foreign keys, and
-  `list_relations` flattened a whole schema — so the answer a model read was not
-  the answer a walker would follow. Both are gone. `discover_relations` imports the
-  declared foreign keys into a per-datasource graph stored in
-  `relations/<sourceId>.json`, `propose_relation` records a join the catalog does not
-  declare, and `list_edges` reports every edge with its source (`fk`, `manual`,
-  `inferred`, `audit_mined`), status (`pending`, `confirmed`, `trusted`, `stale`,
-  `rejected`), optional `condition`, and counts. A proposed edge starts `pending` and
-  is not followed until it is confirmed.
-
-- **`trace_by_key` follows a value across tables.** Give it a value and it finds
-  where the value lives, then walks the relation graph hop by hop — reporting each
-  table, the condition it used, the statement it ran, how many rows came back, and
-  which edge carried it there. It follows only `confirmed` and `trusted` edges; a
-  pending edge that would have continued the walk is listed separately with the
-  reason, and a step with no rows is reported as the place the chain breaks rather
-  than silently ending the trace. Values are always bound parameters, so the SQL it
-  reports is safe to log, and `max_depth` (1–6) and `max_rows_per_table` (1–200) bound
-  the work.
-
-- **An edge now has a state machine, and trust is measured rather than assumed.**
-  `feedback_relation` records what a trace step showed. `ok` is the only verdict
-  that confirms an edge; `too_many` (with `wrong_column`, `needs_condition` or
-  `not_unique`) and `missing` make it `stale`, which stops the walker following it
-  until the column is fixed or the condition is added; `irrelevant` sends it to
-  `rejected`, the blacklist only a fresh `propose_relation` can lift. An edge
-  becomes `trusted` — followed without asking again — only after three
-  confirmations, with no rejection left standing, on an indexed or unique reference
-  column, with an average fanout of 5 or less; that badge is recomputed on every
-  confirmation rather than latched, so a join whose fanout grows falls back to
-  `confirmed`. `set_relation_condition` attaches the predicate a join needs without
-  changing its status, and `delete_edge` removes a typo outright. Traces now report
-  per-step fanout so a caller can pass the measured figure back.
-
-- **The relation graph has a page of its own.** The panel gained a **Relations**
-  tab: pick a data source, then read its edges as a list — each row shows the join
-  path (`t_line.trans_id → t_trans.id`), a status chip, the source, and how many
-  times it was confirmed. Filter chips narrow the list to all / pending / confirmed
-  / stale while the counters keep counting the whole graph, so a filter never hides
-  how much work is left. A pending edge offers confirm, reject (with the reason that
-  made the trace wrong) and add-condition; a stale edge shows what failed last and
-  offers a re-check or a delete; a rejected edge can be re-opened; a confirmed or
-  trusted edge shows its confirmation record. The page only calls the graph tools
-  through dedicated routes — it cannot run SQL.
-
-- **The trace result has a page too.** The **Trace** tab takes one value plus an
-  optional entry table, entry column and direction, and shows the walk as numbered
-  steps: the table, the condition with its bound values, the row count, a few sample
-  cells, the edge that carried it there, and that edge's status. Steps where the
-  chain broke (`0 rows — the chain stops here`), where the read was capped, or where
-  a warning was raised are marked in place; edges that were not followed because
-  they are still pending are listed separately with a pointer back to the graph. Each
-  step can be judged right / too many (with a reason) / missing / unrelated, and the
-  judgement is recorded against the edge behind it — so a wrong walk is also how the
-  graph gets corrected. The page accepts a value and never a statement: the SQL is
-  built server-side from the graph and bound as parameters, and the value itself is
-  never echoed back into the page.
-
-- **Joins can be mined out of the audit log.** Plenty of schemas declare no foreign
-  keys at all, yet the statements that already joined those tables are sitting in
-  `logs/audit.jsonl`. `mine_relations` reads the `execute_sql` and `explain_query`
-  lines, parses the equalities in their `on` clauses, and turns the recurring pairs
-  into edges — no statement is run again and no row data is involved. The statement
-  says the columns are equal, not which side owns the other, so the catalog decides:
-  the side whose column is a primary key or a single-column unique index becomes the
-  parent. A pair where neither side looks unique, or where both do, is reported under
-  `ambiguous` and left out of the graph instead of being guessed — the walker follows
-  every confirmed edge, so a wrong one is worse than a missing one. Mined edges
-  arrive `pending` with source `audit_mined`, and a source is never weakened (`fk` >
-  `manual` > `audit_mined` > `inferred`), so re-mining cannot relabel a declared key
-  or downgrade a hand proposal. The Relations page gained a **Mine the log** button
-  beside **Import foreign keys**.
-
-- **Joins can be mined out of a project's source tree too.** The log miner only sees
-  statements that already ran, which is nothing on the day a schema is first
-  explored — but a Spring Boot project has written its joins down. `scan_code_relations`
-  reads a project directory and takes SQL from exactly three places: mapper XML
-  (`select`/`insert`/`update`/`delete`/`sql`, with `<if>`/`<foreach>`/`<where>`
-  flattened the way MyBatis builds them), `@Select`/`@Insert`/`@Update`/`@Delete`
-  annotations, and MyBatis-Plus fragments (`.apply`, `.last`, `.inSql`, `.exists`,
-  `.notExists`, `.having`). Every other string literal is skipped on purpose: a log
-  message or a regex read as SQL would invent tables, and a scanner that guesses is
-  worse than one that finds nothing. `build`, `target` and `.git` are skipped so
-  generated copies do not count twice, and each edge records the `file:line` it came
-  from. Direction and ambiguity work exactly as in the log miner — the catalog decides
-  the parent side, and an undecidable pair is reported rather than guessed — and the
-  edges arrive `pending` with source `audit_mined`. Nothing is executed: the files are
-  read, never run. A project that only uses `BaseMapper` and single-table wrappers
-  reports zero, which is the correct answer for it.
-
-- **The audit log loads more as you scroll.** The panel used to show only the
-  newest 12 calls with no way to reach the older ones. A **Load more** button now
-  sits at the bottom of the audit card while entries remain, fetching the next
-  page without losing the ones on screen; it disappears once every stored line is
-  shown. `GET /audit` now returns a `total` alongside the page so the panel knows
-  when to stop.
-
-- **Every outside client can be configured for stdio or HTTP.** The client card
-  used to decide the transport itself: Claude Desktop and Codex always got a
-  stdio entry, while VS Code, Cursor, JetBrains Air and Claude Code had to have
-  the HTTP endpoint running before they could be configured. Each client row now
-  has two buttons — **Write stdio** and **Write HTTP** — so any of them can run
-  this server as a child process with no port open, or use the shared endpoint.
-  Writing one form replaces the other, and the configured pill shows which form
-  is in place. `POST /clients/configure` takes an optional `transport`; omitting
-  it keeps the old per-client default.
-
-### Changed
-
-- **VS Code is configured through the Copilot harness file.** VS Code 1.147 and
-  newer read MCP servers from `$COPILOT_HOME/mcp-config.json` (the Copilot CLI
-  file, `~/.copilot/mcp-config.json` by default) and treat the per-profile
-  `mcp.json` as a deprecated destination — entries there keep working through
-  editor forwarding, but VS Code puts a **Migrate MCP Server** banner on them.
-  The VS Code row now writes the Copilot file with the portable entry shape
-  (`type` plus `tools: ["*"]`), and the separate VS Code Insiders row is gone
-  because both channels share that one file. Writing it also removes a stale
-  `dsh-db-mcp` entry from the deprecated profile files (other entries are left
-  alone), so the server is not registered twice and the banner has nothing to
-  point at.
-
-### Removed
-
-- **`list_relations` and `describe_table.foreignKeys` are gone.** Two copies of the
-  same answer invited a model to read the one the walker would not use. The catalog
-  still holds the foreign keys, and `discover_relations` still reads them — it just
-  puts them in the relation graph instead of answering per call. `engines.list_relations`
-  stays as an internal helper.
 
 ## [1.0.0] - 2026-11-19
 
@@ -914,6 +1308,7 @@ The panel became a connection manager, and a source can only exist once.
 - **Set as default source.** With one list and one shared server the setting had nothing
   left to decide; `isDefault` is still read from an older registry but no longer written.
 
+
 ## [0.7.5] - 2026-11-09
 
 ### Added
@@ -1029,8 +1424,7 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.1.0...HEAD
-[1.1.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v1.1.0
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...HEAD
 [1.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.10...v1.0.0
 [0.9.10]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.8...v0.9.9

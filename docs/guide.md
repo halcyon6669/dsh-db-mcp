@@ -96,10 +96,8 @@ If the sidebar entry disappears after a restart, see
 
 ## The panel
 
-Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, the
-connection and version pills, and a **Star** link to the
-[repository](https://github.com/halcyon6669/dsh-db-mcp) — the docs, the issues and
-the source all live there. Below the masthead, seven tabs:
+Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, and
+the connection and version pills. Below the masthead, seven tabs:
 
 | Tab | What it does |
 | ---- | ------------ |
@@ -107,7 +105,7 @@ the source all live there. Below the masthead, seven tabs:
 | New data source | one connection string, user, password; also used for editing |
 | Import from DBeaver | scan, tick, import |
 | Connect | the HTTP endpoint and the outside agents it can be written into |
-| Runtime | Host facts, tool count, venv and driver versions |
+| Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, with its on/off switch, plus a Context optimisation card (row defaults, long-text setting) |
 | Audit log | the last dozen tool calls, converted to your time zone |
 
@@ -122,6 +120,14 @@ row. The box matches the name,
 identifier, host, kind and the last probe message; chips and the box narrow the list
 together, and a failed source keeps its red row and an expandable **Error details**
 block either way.
+
+When a stored configuration cannot work as written — no database name, an unknown
+type, a port that is not a port, Oracle without a service name or a SID, a password
+that can no longer be decrypted — a banner above the list says so on the first paint,
+before anyone presses **Test**: `⚠ 2 configuration problems`, each line naming the
+source and the field. Clicking a name opens that source for editing, and the same
+sentence is repeated on its row. A failed last probe is a warning, not an error: it
+stays on its own row and is not repeated in the banner.
 
 The global write switch sits in the list card's title row, immediately after the group
 box and its **Add** button: the switch is a decision about the sources listed under it,
@@ -170,11 +176,26 @@ jdbc:oracle:thin:@ora:1521:ORCL              # SID
 (DESCRIPTION=(ADDRESS=(HOST=tns-host)(PORT=1522))(CONNECT_DATA=(SERVICE_NAME=svc1)))
 jdbc:oracle:thin:@(DESCRIPTION_LIST=(DESCRIPTION=(ADDRESS_LIST=(ADDRESS=(PROTOCOL=TCP)(HOST=rac-1)(PORT=1521)))(CONNECT_DATA=(SERVICE_NAME=ORCLPDB1))))
 jdbc:opengauss://h1:30100,h2:30100,h3:30100/demo?targetServerType=master
+opengauss://dts_user@h1,h2,h3:30100/aaa
+jdbc:tdsql-mysql:direct://10.0.0.1:15263,10.0.0.2:15263,10.0.0.3:15263/shop?useSSL=false&characterEncoding=UTF-8
 jdbc:sqlite:C:\data\app.db
 sqlite:///C:/data/chinook.db
 C:\data\app.db
 /var/lib/app.sqlite3
 ```
+
+A port written once at the end of a node list belongs to the whole cluster:
+`h1,h2,h3:30100` means all three listen on 30100, so the probe and the driver
+both use that port for every node instead of falling back to 5432. A single
+well-known port is not special-cased the other way — write it on a node when
+only that node uses it.
+
+A JDBC URL may carry a vendor sub-protocol between `jdbc:` and the scheme, as
+TDSQL does with `jdbc:tdsql-mysql:direct://`. The family word decides the engine
+(`mysql`, `postgres`, `gauss`, `oracle`, `sqlite`), the flavour word is ignored,
+so `tdsql-mysql`, `tdsql` or `mariadb` all land on MySQL and keep their node list
+and query options. `useSSL=false` becomes the `disable` TLS mode, and
+`characterEncoding` becomes the charset.
 
 A password found inside the URL is sent once and then only stored; it is never
 echoed back. URL separators inside a password are fine too: `#`, `?` and `/`
@@ -187,6 +208,12 @@ what libpq negotiates, so the server talks to them with the pure-Python
 back to psycopg only for clusters that still use md5. Paste the cluster URL and
 every node is kept, in order — the panel shows `h1 +2:30100`. The structure page
 leaves out the `BIN$…` tables a cluster keeps in its recycle bin.
+
+MySQL, MariaDB and TDSQL clusters are supported the same way: the connection is
+tried on each node in turn, the first node that answers serves the session, and a
+failure names every node it tried. The Test button reports `1/2 nodes reachable`
+when only part of the list answers, because a cluster with one live node is still
+usable.
 
 ## Importing from DBeaver
 
@@ -304,6 +331,99 @@ neither are writes on a source that is not read-only. The only per-source choice
 whether it may change the shape of the database — see
 *[DDL](safety.md#ddl)*.
 
+## Scanning a Spring Boot project
+
+The **Relations** page has three ways to fill the graph, and the third one reads
+code instead of a database. **Scan a project** asks for a folder — type it, or press
+*Pick a folder…* to use the host's own directory dialog — and reads the MyBatis
+mapper XML, the `@Select`-style annotations and the MyBatis-Plus `.apply(...)`
+fragments under it. Nothing is executed and nothing leaves the machine; the files
+are read, and the joins they spell out become edges.
+
+Read the result as two lists, not one number. The count line says how many
+statements were read, how many joins were found and how many edges were recorded.
+Under it, **pairs the catalog could not orient** lists the joins whose direction is
+undecidable (neither side unique, or both), and **files the scanner could not read**
+names the ones it had to skip. Both are always shown: a scan that quietly dropped
+half a project would otherwise look exactly like a scan that found nothing.
+
+Every edge a scan creates arrives **pending**, with source `audit_mined` — a
+statement in a repository is evidence that the join exists, not proof, so it still
+needs confirming on the same page. An edge remembers where it was read from: the
+join path is followed by a `read from` line with the `file:line` places, up to ten,
+merged when a later scan finds the same join written somewhere else.
+
+A project that only uses `BaseMapper` and single-table wrappers has no join in it.
+Zero is the correct answer there, not an error.
+
+The list under the toolbar is read two different ways. The four status filters —
+all, pending, confirmed, broken — narrow it and each one prints its own count, so
+the size of the graph is visible without opening every row. Next to them, the
+search box looks inside the rows: a table name, a column, a `where` condition, the
+edge id, or one of the `file:line` places a scan recorded. Both apply together, and
+a search that matches nothing says so rather than showing the filter's empty state.
+Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
+which is what makes a graph of fifty joins readable in one screenful.
+
+## Sharing a graph
+
+The **Share** page moves a whole graph — the joins and all the scenes of one data
+source — to another machine as a single JSON file. It carries no passwords,
+connection details or result rows, so it is safe to paste into a ticket.
+
+- **Export a bundle** downloads that JSON. The count line tells you how many
+  joins and scenes went in.
+- To import, paste someone else's bundle and press **Preview changes** first.
+  Nothing is written at this step. The preview shows the bundle fingerprint (a
+  short hash of its endpoints, so you can tell whether it describes the same set
+  of tables), any joins whose condition differs from the local one or is missing
+  locally, and keys that point at tables your catalogue no longer has. Those
+  conditions are *not* adopted, and those keys are marked stale.
+- **How to import join status** has two choices: *use the sender status (when the
+  catalog allows)* — the default — or *make every join pending*. **Trust is
+  never inherited; a confirmation is only a reference.** The preview checks each
+  edge against your local cached catalog only — it opens no connection and reads
+  no data. A join whose table or column is missing, whose column types are
+  incompatible, or that cannot be checked because there is no cached catalog is
+  lowered to **pending** no matter what the sender claimed; a missing table or
+  column is also marked stale. Only when the catalog agrees does a sender
+  `confirmed`/`trusted` arrive as `confirmed` (never `trusted`) with its
+  confirmation count reset to zero — it still needs three local confirmations
+  before a walk follows it. The preview lists every lowered join and the reason
+  (missing table / missing column / incompatible types / catalog not checked /
+  two schemas disagree / cached directory is old), and says how old the cached
+  directory is.
+- **Refresh directory** refreshes the cached table/column catalog. It is the only
+  action here that opens a connection, and it reads metadata only — never row
+  data. It reads exactly the tables the pasted bundle mentions, not "the first
+  five hundred", and tries the case variants an engine may insist on. Three
+  outcomes are reported apart: tables read, tables that really are gone, and
+  tables it never got to (timed out or failed) — a table it never reached is
+  *unknown*, so the preview says "not checked" instead of calling the join
+  missing. A refresh gives up after 5 seconds on one table and 60 seconds on the
+  whole run; both numbers are editable just below (they are saved to
+  `settings.json`, so they survive a restart). It also reports how long the reads
+  took — p50, p95 and the slowest table — which is what you look at the first
+  time you point it at a real database instead of guessing. The cache is also
+  filled as you browse tables and relations
+  elsewhere, and each table keeps its own read time, so a partial read cannot
+  make an old table look fresh. A cache older than seven days is treated as
+  stale: the preview still works, but it warns you to refresh first and lowers
+  any status it would have lifted. You can always continue with an old cache;
+  the warning is a hint, not a block.
+- **Schema** can be named next to the refresh button; leave it blank to use the
+  schema the data source is configured with. The directory is cached per schema,
+  and the preview looks in the configured schema first, then in any other schema
+  cached for that source — if two of them disagree about a column's type, the
+  join is lowered as *ambiguous* rather than guessed.
+- **Import for real** applies the previewed plan atomically under a lock: it
+  re-reads the current graph first, so a change between preview and import is
+  detected and you are asked to preview again. Every join imported this way gets
+  source `imported`. Scene ids are regenerated, so an import cannot overwrite one
+  of your scenes by id.
+- If the bundle was not what you wanted, **Undo this import** removes exactly the
+  joins and scenes that import added and leaves everything else alone.
+
 ## Scenes
 
 A scene is a name for a set of tables — "order to cash" — so a walk can be scoped to
@@ -379,10 +499,11 @@ whose locate kind is `alias` is then reached through that key, with no join at a
 which is how a table gets read when the graph has no edge to it yet.
 
 **Try it** runs the keys against the live catalogue with a value you supply, before
-the scene is saved. Each key shows its column, type, hit count, a few real values and
-how long it took; a key that finds nothing is highlighted, and Save asks you to tick a
-box before storing it. A value a column cannot hold (a word into a numeric key) is
-reported rather than guessed at, and a column that has since left the catalogue is
+the scene is saved — including keys you have only typed into the draft. Each key shows
+its column, type, hit count, a few real values and how long it took; a key that finds
+nothing is highlighted (even when it also has a type warning), and Save asks you to
+tick a box before storing it. A value a column cannot hold (a word into a numeric key)
+is reported rather than guessed at, and a column that has since left the catalogue is
 marked stale.
 
 **Weak links** describe a match that is worth showing but not worth walking: same

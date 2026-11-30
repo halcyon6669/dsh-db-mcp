@@ -539,6 +539,14 @@
           port: match[2] ? Number(match[2]) : null,
         }))
       if (!nodes.length) return { ok: false, code: 'url' }
+      /* `h1,h2,h3:30100` is how these DSNs are usually written: the port is
+         given once, on the last node, and means the whole cluster. Leaving the
+         other nodes on the default port would probe 5432 on a cluster that
+         listens on 30100, so a single declared port is applied to every node. */
+      const declaredPorts = [...new Set(nodes.filter((node) => node.port).map((node) => node.port))]
+      if (declaredPorts.length === 1) {
+        for (const node of nodes) if (!node.port) node.port = declaredPorts[0]
+      }
 
       const config = baseConfig(kind)
       config.host = nodes[0].host
@@ -557,6 +565,12 @@
         config.database = database || query.database || query.dbname || ''
       }
       if (query.sslmode) config.sslMode = query.sslmode
+      // MySQL-family URLs spell TLS `useSSL=true|false` instead of `sslmode`.
+      if (!config.sslMode && query.usessl) {
+        const wanted = String(query.usessl).toLowerCase()
+        if (wanted === 'false' || wanted === '0' || wanted === 'no') config.sslMode = 'disable'
+        else if (wanted === 'true' || wanted === '1' || wanted === 'yes') config.sslMode = 'preferred'
+      }
       if (query.charset || query.characterencoding) config.charset = query.charset || query.characterencoding
       if (query.schema || query.currentschema || query.searchpath) {
         config.schema = query.schema || query.currentschema || query.searchpath
@@ -619,6 +633,23 @@
     }
 
     /**
+     * Which engine a JDBC URL family addresses. Vendor drivers prefix the name
+     * (`tdsql-mysql`), and the prefix decides the engine, not the exact word:
+     * anything mentioning mysql or mariadb is MySQL, anything mentioning
+     * postgres or openGauss/gauss is that engine.
+     */
+    function jdbcKind(family) {
+      const name = String(family || '').toLowerCase()
+      if (!name) return null
+      if (name.includes('mysql') || name.includes('mariadb') || name.includes('tdsql')) return 'mysql'
+      if (name.includes('opengauss') || name.includes('gauss')) return 'gauss'
+      if (name.includes('postgres') || name.includes('psql')) return 'postgres'
+      if (name.includes('oracle')) return 'oracle'
+      if (name.includes('sqlite')) return 'sqlite'
+      return null
+    }
+
+    /**
      * Accepts a DSN, a JDBC URL, an Oracle TNS descriptor, or a SQLite file path.
      * Returns { ok, kind, config, password, name } so the form can fill itself.
      */
@@ -641,6 +672,14 @@
         if (restLower.startsWith('gaussdb://')) return fromUrl('gauss', rest.slice('gaussdb:'.length))
         if (restLower.startsWith('mysql://')) return fromUrl('mysql', rest.slice('mysql:'.length))
         if (restLower.startsWith('mariadb://')) return fromUrl('mysql', rest.slice('mariadb:'.length))
+        /* TDSQL and a few other vendor drivers put a flavour word between the
+           database and the `//` (`jdbc:tdsql-mysql:direct://h1:1,h2:2/db`). The
+           family, not that word, says which engine the URL addresses. */
+        const routed = /^([a-z][a-z0-9-]*)(?::[a-z][a-z0-9-]*)?:\/\/(.*)$/i.exec(rest)
+        if (routed) {
+          const family = jdbcKind(routed[1])
+          if (family) return fromUrl(family, '//' + routed[2])
+        }
         return { ok: false, code: 'jdbc' }
       }
 
@@ -655,6 +694,13 @@
         if (name === 'mysql' || name === 'mariadb') return fromUrl('mysql', body)
         return { ok: false, code: 'scheme' }
       }
+
+      /* The same vendor form without the `jdbc:` prefix
+         (`tdsql-mysql:direct://h1:1,h2:2/db`). A plain `host:port:sid` does not
+         reach this: its first segment contains no `:` before a dot-free word. */
+      const routed = /^([a-z][a-z0-9-]*)(?::[a-z][a-z0-9-]*)?:(?:\/\/)(.*)$/i.exec(raw)
+      const routedKind = routed ? jdbcKind(routed[1]) : null
+      if (routedKind) return fromUrl(routedKind, '//' + routed[2])
 
       if (/^@?\s*\(/.test(raw)) return parseTns(raw)
       if (raw.startsWith('@') || /^[\w.-]+:\d{2,5}[:/]/.test(raw)) return parseOracleThin(raw)
@@ -777,6 +823,15 @@
         sid: config.sid || '',
         charset: config.charset || fallback.charset,
         sslMode: config.sslMode || '',
+      }
+      /* A cluster URL carries every node; dropping the list here made Edit show
+         the first host as the whole endpoint and saving it collapsed the
+         cluster into one node. */
+      if (Array.isArray(config.hosts) && config.hosts.length > 1) {
+        draft.config.hosts = config.hosts.map((node) => ({
+          host: node && node.host,
+          port: node && node.port != null ? Number(node.port) : null,
+        }))
       }
       return draft
     }
@@ -1507,6 +1562,7 @@ function groupTables(tables) {
       const [selected, setSelected] = React.useState([])
       const [busy, setBusy] = React.useState(false)
       const [filter, setFilter] = React.useState('')
+      const [copiedReason, setCopiedReason] = React.useState(null)
 
       React.useEffect(() => {
         let alive = true
@@ -1537,6 +1593,19 @@ function groupTables(tables) {
           setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         } finally {
           setBusy(false)
+        }
+      }
+
+      /* Copy the reason verbatim. It is the one thing on an unmappable row worth
+         carrying away, and the button reports its own success for 1.6 s the same
+         way the datasource card's copy button does, so a click is not silent. */
+      const copyReason = async (id, reason) => {
+        try {
+          await copyText(String(reason || ''))
+          setCopiedReason(id)
+          setTimeout(() => setCopiedReason((prev) => (prev === id ? null : prev)), 1600)
+        } catch (error) {
+          setState((prev) => ({ ...prev, error: String((error && error.message) || error) }))
         }
       }
 
@@ -1629,6 +1698,9 @@ function groupTables(tables) {
                     source.connections.map((item) => {
                       const duplicate = item.alreadyImported === true
                       const taken = duplicate || existing.includes(item.id)
+                      /* "Unmappable" is its own case: the row has no target and
+                         nothing to import, only the reason the Host refused it. */
+                      const unmappable = !item.importable && !duplicate && Boolean(item.reason)
                       return h(
                         'li',
                         { className: 'dbmcp-item' + (duplicate ? ' is-taken' : ''), key: item.id },
@@ -1653,10 +1725,34 @@ function groupTables(tables) {
                           ),
                           h(
                             'div',
-                            { className: 'dbmcp-item-target' },
+                            { className: 'dbmcp-item-target' + (unmappable ? ' dbmcp-item-reason' : '') },
                             duplicate
                               ? t('import.alreadyAs').replace('{name}', item.duplicateName || item.duplicateId || '')
-                              : [item.importable ? item.target : item.reason, item.user].filter(Boolean).join(' · '),
+                              : unmappable
+                                ? h('span', { className: 'dbmcp-item-reason-text' }, item.reason)
+                                : [item.target, item.user].filter(Boolean).join(' · '),
+                            /* A row that could not be mapped exists only because
+                               of its reason, and that reason is the input to a bug
+                               report or a config fix — retyping an "incomplete
+                               host/database in the DBeaver entry (host=…, url=…)"
+                               by hand is exactly what this button is for. It sits
+                               beside the text, not under it, so a long JDBC URL
+                               does not push it out of sight. */
+                            unmappable
+                              ? h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'dbmcp-btn is-small is-plain',
+                                    title: t('import.copyReasonHint'),
+                                    onClick: (event) => {
+                                      event.stopPropagation()
+                                      void copyReason(item.id, item.reason)
+                                    },
+                                  },
+                                  copiedReason === item.id ? t('import.copied') : t('import.copyReason'),
+                                )
+                              : null,
                           ),
                           duplicate
                             ? null
@@ -1958,6 +2054,87 @@ function groupTables(tables) {
       )
     }
 
+    /**
+     * One configuration problem in the viewer's language.
+     *
+     * The host sends a stable `code` plus an English `message`; the code is what
+     * the dictionary can translate, and the message is the fallback for a code
+     * this build has never heard of (an older page against a newer host).
+     */
+    function problemText(t, problem) {
+      const code = String((problem && problem.code) || '')
+      if (code === 'kind.unknown') return t('problem.kindUnknown')
+      if (code === 'file.missing') return t('problem.fileMissing')
+      if (code === 'host.missing') return t('problem.hostMissing')
+      if (code === 'port.invalid') return t('problem.portInvalid')
+      if (code === 'oracle.target') return t('problem.oracleTarget')
+      if (code === 'database.missing') return t('problem.databaseMissing')
+      if (code === 'secret.broken') return t('problem.secretBroken')
+      if (code === 'probe.failed') return t('problem.probeFailed')
+      return String((problem && problem.message) || '')
+    }
+
+    /** The configuration errors of one source, in code order, without the ones shown elsewhere. */
+    function sourceErrors(source) {
+      if (!source || !Array.isArray(source.problems)) return []
+      return source.problems.filter((problem) => problem && problem.level === 'error')
+    }
+
+    /**
+     * Everything wrong with the stored configuration, on the page as it opens.
+     *
+     * A source with no database name, an unknown type or a password that no
+     * longer opens used to be silent until somebody pressed Test — and the
+     * failing row was the only evidence. The banner says it before any click, and
+     * a name in it opens that source for editing.
+     */
+    function ProblemsCard(props) {
+      const { t, report, onSelect } = props
+      if (!report || !Array.isArray(report.rows)) return null
+      const errors = report.rows.filter((row) => row && row.level === 'error')
+      /* Warnings (a failed last probe) already sit on their own row; repeating
+         them here would double every red line. */
+      if (errors.length === 0) return null
+      return h(
+        'div',
+        { className: 'dbmcp-problems' },
+        h(
+          'div',
+          { className: 'dbmcp-problems-head' },
+          h('span', { className: 'dbmcp-fail-tri', 'aria-hidden': 'true' }, '⚠'),
+          h(
+            'span',
+            { className: 'dbmcp-problems-title' },
+            fmt(t('problems.title'), { n: String(errors.length) }),
+          ),
+          h('span', { className: 'dbmcp-hint' }, t('problems.hint')),
+        ),
+        h(
+          'ul',
+          { className: 'dbmcp-problems-list' },
+          errors.map((row, index) =>
+            h(
+              'li',
+              { key: `${row.id}-${index}`, className: 'dbmcp-problem' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-problem-where',
+                  title: t('problems.openHint'),
+                  onClick: () => {
+                    if (typeof onSelect === 'function') onSelect(row.id)
+                  },
+                },
+                row.name || row.id,
+              ),
+              h('span', { className: 'dbmcp-problem-text' }, problemText(t, row)),
+            ),
+          ),
+        ),
+      )
+    }
+
     /** Quiet strip above the list: bridge health, totals, filters and search. */
   function StatusStrip(props) {
     const { t, data, sources, failedSources, groupNames, filter, setFilter, query, setQuery } = props
@@ -2132,11 +2309,41 @@ function groupTables(tables) {
       const [graphError, setGraphError] = React.useState(null)
       const [graphSource, setGraphSource] = React.useState(() => String(savedPanel.graphSource || ''))
       const [graphFilter, setGraphFilter] = React.useState(() => String(savedPanel.graphFilter || 'all'))
+      const [graphRoot, setGraphRoot] = React.useState(() => String(savedPanel.graphRoot || ''))
+      /* The scan panel is a form, not a page: it opens, takes a path and closes. */
+      const [graphScan, setGraphScan] = React.useState(null)
+      /* What the last scan found: the counts, plus the pairs it could not decide
+         and the files it could not read. A scan that quietly dropped half a
+         project would look identical to one that found nothing. */
+      const [graphScanResult, setGraphScanResult] = React.useState(null)
       const [graphOpen, setGraphOpen] = React.useState('')
+      /* A graph of fifty joins is read by looking for one: the needle narrows the
+         rows on screen without touching the counts, which stay the graph's own. */
+      const [graphQuery, setGraphQuery] = React.useState(() => String(savedPanel.graphQuery || ''))
       const [graphForm, setGraphForm] = React.useState(null)
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
       const [graphConditionDraft, setGraphConditionDraft] = React.useState('')
+      /* Sharing moves a whole graph + scenes through one JSON bundle. The pasted
+         text and the last preview are transient: a bundle can carry somebody's
+         table names, so neither is written to the browser store. */
+      const [shareBundle, setShareBundle] = React.useState('')
+      const [sharePreview, setSharePreview] = React.useState(null)
+      /* Default is "import by the sender's status (when the catalog allows it)";
+         the toggle makes every edge arrive pending. Both are decided here, not
+         remembered — the same bundle can be imported into different databases. */
+      const [shareRespectStatus, setShareRespectStatus] = React.useState(true)
+      const [shareLastImport, setShareLastImport] = React.useState('')
+      const [shareBusy, setShareBusy] = React.useState(false)
+      const [shareError, setShareError] = React.useState(null)
+      const [shareNotice, setShareNotice] = React.useState(null)
+      /* What the last "refresh directory" actually read, so the panel can repeat
+         it: which tables it got to, which were gone, and which it never reached. */
+      const [shareRefresh, setShareRefresh] = React.useState(null)
+      /* Blank means "whatever the datasource is configured with"; typing a name
+         reads that schema instead, and the cache is kept per schema. Not stored:
+         which schema matters depends on the database being shared into. */
+      const [shareSchema, setShareSchema] = React.useState('')
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -2229,6 +2436,9 @@ function groupTables(tables) {
       const [sceneDirty, setSceneDirty] = React.useState(false)
       const [sceneBusy, setSceneBusy] = React.useState(false)
       const [sceneError, setSceneError] = React.useState(null)
+      /* A notice is a consequence to report, not a validation error: removing a
+         member also dropped the stages and keys that named it. */
+      const [sceneNotice, setSceneNotice] = React.useState(null)
       const [sceneQuery, setSceneQuery] = React.useState('')
       const [sceneCatalog, setSceneCatalog] = React.useState(null)
       const [sceneCatalogError, setSceneCatalogError] = React.useState(null)
@@ -2324,9 +2534,46 @@ function groupTables(tables) {
         }
       }, [audit.entries.length, auditBusy])
 
+      /* Re-read the log in place. Keep every entry the reader has already
+         revealed with "load more" — a refresh that snapped back to the first
+         page would look like the older lines had vanished. */
+      const refreshAudit = React.useCallback(async () => {
+        if (auditBusy) return
+        setAuditBusy(true)
+        try {
+          const limit = Math.min(200, Math.max(AUDIT_PAGE, audit.entries.length))
+          const payload = await apiGet(`/audit?limit=${limit}`)
+          setAudit({
+            entries: payload.entries || [],
+            total: payload.total || 0,
+            file: payload.file || null,
+          })
+        } catch {
+          /* keep the entries already on screen */
+        } finally {
+          setAuditBusy(false)
+        }
+      }, [audit.entries.length, auditBusy])
+
       const data = state.data
       const apiOk = state.status === 'ready' && data && data.ok === true
       const sources = (data && data.datasources) || []
+      // What the Python side recorded about catalog cache writes: a failed write
+      // never fails the metadata read, so this is the only place it shows up.
+      const catalogHealth = (data && data.catalog) || null
+      // Connection attempts the MCP server stopped waiting for. A driver stuck
+      // in a read cannot be interrupted, so the attempt outlives the answer; the
+      // server counts them, and this is where the count becomes visible.
+      const connectHealth = (data && data.connects) || null
+      /* The host checks every stored source as /health is built, so the page can
+         say what is wrong before a single Test button is pressed. */
+      const problems = (data && data.problems) || null
+
+      /** Open the source a problem refers to, so the fix is one click away. */
+      const openSource = (id) => {
+        const source = sources.find((item) => item && item.id === id)
+        if (source) setView({ mode: 'edit', source })
+      }
 
       const finish = (message, isError) => {
         setNotice({ message, isError: Boolean(isError) })
@@ -2527,6 +2774,16 @@ function groupTables(tables) {
         }
       }
 
+      /** Open the docs folder in the desktop file manager. */
+      const revealFolder = async (which) => {
+        try {
+          const payload = await apiPost('/reveal', { which })
+          setNotice(payload && payload.ok ? { message: payload.dir, isError: false } : null)
+        } catch (error) {
+          setNotice({ message: `${t('notice.revealFail')} ${String((error && error.message) || error)}`, isError: true })
+        }
+      }
+
       const installDeps = async () => {
         setInstalling(true)
         setNotice(null)
@@ -2640,6 +2897,57 @@ function groupTables(tables) {
         return values
       }, [tools])
 
+      /* The two limits a catalog refresh obeys: one table, and the whole run.
+         They live in settings.json next to the cost thresholds, so the panel
+         edits them and the next refresh reads the new numbers. */
+      const [catalogDraft, setCatalogDraft] = React.useState({})
+
+      /* The catalog refresh limits: the bounds and defaults come from the host
+         (`tools.catalogRules`, read out of server/catalog-limits.json), so this page
+         never states a number of its own — an input accepted here is exactly the
+         input the server will keep. The literal below only decides how to render a
+         rule whose name the panel does not know yet. */
+      const catalogRulesFrom = (tools) => {
+        const listed = tools && Array.isArray(tools.catalogRules) ? tools.catalogRules : []
+        const rules = []
+        for (const item of listed) {
+          if (!item || typeof item.key !== 'string') continue
+          const min = Number(item.min)
+          const max = Number(item.max)
+          const fallback = Number(item.fallback)
+          if (!Number.isInteger(min) || !Number.isInteger(max) || !Number.isInteger(fallback)) continue
+          rules.push({ key: item.key, min, max, fallback })
+        }
+        return rules
+      }
+
+      const CATALOG_RULES = catalogRulesFrom(tools)
+
+      // Literal t() calls keep the i18n dead-key check honest — a rule whose name
+      // the panel does not know falls back to the host's key rather than going blank.
+      const CATALOG_LABELS = {
+        perTableMs: [t('catalog.perTableMs'), t('catalog.perTableMsUnit'), t('catalog.perTableMsHint')],
+        totalMs: [t('catalog.totalMs'), t('catalog.totalMsUnit'), t('catalog.totalMsHint')],
+        connectTimeoutMs: [t('catalog.connectTimeoutMs'), t('catalog.connectTimeoutMsUnit'), t('catalog.connectTimeoutMsHint')],
+        watchdogMarginMs: [t('catalog.watchdogMarginMs'), t('catalog.watchdogMarginMsUnit'), t('catalog.watchdogMarginMsHint')],
+        connectCooldownMs: [t('catalog.connectCooldownMs'), t('catalog.connectCooldownMsUnit'), t('catalog.connectCooldownMsHint')],
+      }
+
+      const catalogName = (rule) => (CATALOG_LABELS[rule.key] || [rule.key])[0]
+
+      const catalogUnit = (rule) => (CATALOG_LABELS[rule.key] || [null, 'ms'])[1]
+
+      const catalogHint = (rule) => (CATALOG_LABELS[rule.key] || [null, null, ''])[2]
+
+      const catalogValues = React.useMemo(() => {
+        const stored = (tools && tools.catalog) || {}
+        const values = {}
+        for (const rule of CATALOG_RULES) {
+          const raw = Number(stored[rule.key])
+          values[rule.key] = Number.isInteger(raw) ? raw : rule.fallback
+        }
+        return values
+      }, [tools])
       /* ------------------------------------------------------- relation graph
          Page A reads one datasource's graph and nothing else. The panel has no
          SQL box on purpose: every action here is one of the six graph tools, so
@@ -2718,6 +3026,225 @@ function groupTables(tables) {
       const discoverEdges = () => graphAction('/relations/discover', {}, t('notice.discovered'))
 
       const mineEdges = () => graphAction('/relations/mine', {}, t('notice.mined'))
+
+      /* The third source of joins: the SQL a project committed. The tool has
+         existed since the start but nothing in the panel could reach it, so a
+         reader had to call it by hand. The path is remembered like every other
+         field on this page — a project does not move between sessions. */
+      const scanEdges = async () => {
+        const root = String(graphRoot || '').trim()
+        if (!root) {
+          setNotice({ message: t('graph.needRoot'), isError: true })
+          return
+        }
+        const payload = await graphAction('/relations/scan', { root }, null)
+        if (!payload) return
+        setGraphScanResult(payload)
+        setNotice({
+          message: fmt(t('graph.scanDone'), {
+            scanned: payload.scanned || 0,
+            mined: payload.mined || 0,
+            imported: payload.imported || 0,
+          }),
+          isError: false,
+        })
+      }
+
+      /* The host offers a native folder dialog; a plain browser tab does not.
+         Say so instead of leaving a button that silently does nothing. */
+      const pickRoot = async () => {
+        const picker = typeof globalThis === 'undefined' ? null : globalThis.__DSH_DIRECTORY_PICKER__
+        if (!picker || typeof picker.pick !== 'function') {
+          setNotice({ message: t('graph.pickUnavailable'), isError: true })
+          return
+        }
+        try {
+          const picked = await picker.pick()
+          if (picked) remember('graphRoot', setGraphRoot)(String(picked))
+        } catch (error) {
+          setNotice({ message: String((error && error.message) || error), isError: true })
+        }
+      }
+
+      /* Sharing: export is a GET the browser saves as a file; import is two
+         POSTs — preview first (pure, writes nothing) then confirm. Nothing here
+         is remembered between mounts: a bundle can carry another team's table
+         names, so neither the pasted text nor the preview goes to localStorage. */
+      const shareSource = () => graphSource || (sources[0] && sources[0].id) || ''
+      /* Resolved once per render so every action below sends the same datasource. */
+      const shareTarget = shareSource()
+      const bundleFailure = (data) => {
+        const error = (data && data.error) || {}
+        return error.message || error.code || t('share.error')
+      }
+      const exportBundle = async () => {
+        setShareBusy(true)
+        setShareError(null)
+        try {
+          const data = await apiGet(`/bundle/export?datasource=${encodeURIComponent(shareTarget)}`)
+          if (!data || data.ok === false) {
+            setShareError(bundleFailure(data))
+            return
+          }
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = `db-mcp-bundle-${Date.now()}.json`
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          URL.revokeObjectURL(url)
+          setShareNotice(fmt(t('share.exportDone'), { edges: (data.edges || []).length, scenes: (data.scenes || []).length }))
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+        } finally {
+          setShareBusy(false)
+        }
+      }
+      const refreshCatalog = async () => {
+        // The only action in this tab that opens a database connection, and it
+        // reads catalog metadata only — a person asked for it by clicking. It
+        // reads exactly the tables the pasted bundle mentions, so the answer
+        // covers the joins being previewed and nothing else.
+        setShareBusy(true)
+        setShareError(null)
+        setSharePreview(null)
+        try {
+          const data = await apiPost('/bundle/refresh-catalog', {
+            datasource: shareTarget,
+            schema: schemaValue(),
+          })
+          if (!data || data.ok === false) {
+            setShareError(bundleFailure(data))
+            return
+          }
+          // "read", "gone" and "never got to it" are three different answers and
+          // the panel shows all three rather than one total. The timings come
+          // along so the first refresh against a real database says what that
+          // database costs instead of leaving the reader to guess from a total.
+          setShareRefresh({
+            checked: (data.checked || []).slice(0),
+            missing: (data.missing || []).slice(0),
+            notChecked: (data.notChecked || []).slice(0),
+            // Per-table reason, so a name in the unread list can say whether the
+            // budget ran out, the connection broke, or that one read failed.
+            reasons: data.notCheckedReasons || {},
+            savedAt: data.savedAt || null,
+            schema: data.schema || null,
+            timing: data.timing || null,
+            limits: data.limits || null,
+            timedOut: Boolean(data.timedOut),
+          })
+          // The watchdog can return a partial answer when a query hangs. Say so
+          // plainly rather than letting a short "refreshed" line imply it finished.
+          setShareNotice(
+            data.timedOut
+              ? fmt(t('share.refreshTimedOut'), { n: (data.checked || []).length })
+              : fmt(t('share.catalogRefreshed'), {
+                  read: (data.checked || []).length,
+                  missing: (data.missing || []).length,
+                  skipped: (data.notChecked || []).length,
+                }),
+          )
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+        } finally {
+          setShareBusy(false)
+        }
+      }
+      const schemaValue = () => String(shareSchema || '').trim()
+      const parseBundle = () => {
+        const text = String(shareBundle || '').trim()
+        if (!text) return null
+        try {
+          return JSON.parse(text)
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+          return null
+        }
+      }
+      const previewBundle = async () => {
+        const payload = parseBundle()
+        if (!payload) {
+          setShareError(t('share.needBundle'))
+          return
+        }
+        setShareBusy(true)
+        setShareError(null)
+        setSharePreview(null)
+        try {
+          const data = await apiPost('/bundle/preview', {
+            datasource: shareTarget,
+            payload,
+            respectStatus: shareRespectStatus,
+            schema: schemaValue(),
+          })
+          if (!data || data.ok === false) {
+            setShareError(bundleFailure(data))
+            return
+          }
+          setSharePreview(data)
+          setShareNotice(fmt(t('share.previewDone'), { imported: data.imported || 0, scenes: (data.scenes || []).length || 0 }))
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+        } finally {
+          setShareBusy(false)
+        }
+      }
+      const importBundleForReal = async () => {
+        const payload = parseBundle()
+        if (!payload) {
+          setShareError(t('share.needBundle'))
+          return
+        }
+        setShareBusy(true)
+        setShareError(null)
+        try {
+          const data = await apiPost('/bundle/import', {
+            datasource: shareTarget,
+            payload,
+            respectStatus: shareRespectStatus,
+            expectedRevision: sharePreview && sharePreview.revision,
+          })
+          if (!data || data.ok === false) {
+            setShareError(bundleFailure(data))
+            if (data && data.error && data.error.code === 'stale_preview') {
+              setSharePreview(null)
+              setShareNotice(t('share.stalePreview'))
+            }
+            return
+          }
+          setShareLastImport(data.importId || '')
+          setShareNotice(fmt(t('share.importDone'), { imported: data.imported || 0, scenes: (data.scenes || []).length || 0 }))
+          setSharePreview(null)
+          setShareBundle('')
+          await loadGraph()
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+        } finally {
+          setShareBusy(false)
+        }
+      }
+      const undoBundleImport = async () => {
+        if (!shareLastImport) return
+        setShareBusy(true)
+        setShareError(null)
+        try {
+          const data = await apiPost('/bundle/undo', { datasource: shareTarget, importId: shareLastImport })
+          if (!data || data.ok === false) {
+            setShareError(bundleFailure(data))
+            return
+          }
+          setShareLastImport('')
+          setShareNotice(t('share.undoDone'))
+          await loadGraph()
+        } catch (error) {
+          setShareError(String((error && error.message) || error))
+        } finally {
+          setShareBusy(false)
+        }
+      }
 
       /* A verdict is an internal token; a reader should see what it meant, not
          the word "ok" or "too_many". */
@@ -2810,6 +3337,7 @@ function groupTables(tables) {
         }
         setSceneBusy(true)
         setSceneError(null)
+        setSceneNotice(null)
         try {
           const payload = await apiGet(`/scenes?datasource=${encodeURIComponent(sceneTarget)}`)
           const rows = payload && payload.ok !== false && Array.isArray(payload.scenes) ? payload.scenes : []
@@ -2918,16 +3446,29 @@ function groupTables(tables) {
       }, [tab, sceneMemberKey, sceneTarget])
 
       /** Try the draft's business keys against a value before they are saved.
-       * The catalogue is read live by the server; nothing here can run SQL. */
+       * The catalogue is read live by the server; nothing here can run SQL. The
+       * draft is sent as-is, so a key that has not been saved yet is still tried. */
       const previewSceneAliases = async () => {
         const draft = sceneEdit || {}
         const value = String(scenePreviewValue || '').trim()
-        if (!draft.id) {
-          setScenePreviewError(t('scene.saveFirst'))
-          return
-        }
         if (!value) {
           setScenePreviewError(t('scene.needValue'))
+          return
+        }
+        /* A key with no column picked yet is a name the user just typed — it
+           cannot locate anything, so it is not sent. What is left is the real
+           draft: aliases + members, no scene_id, so the server never reads a
+           saved scene behind the editor's back. */
+        const aliases = {}
+        for (const [name, entries] of Object.entries(draft.aliases || {})) {
+          const columns = (entries || [])
+            .filter((item) => item && String(item.table || '').trim() && String(item.column || '').trim())
+            .map((item) => ({ table: String(item.table).trim(), column: String(item.column).trim() }))
+          if (columns.length > 0) aliases[name] = columns
+        }
+        if (Object.keys(aliases).length === 0) {
+          setScenePreviewError(t('scene.noTrialKeys'))
+          setScenePreview(null)
           return
         }
         setScenePreviewBusy(true)
@@ -2936,7 +3477,8 @@ function groupTables(tables) {
         try {
           const payload = await apiPost('/scenes/preview-aliases', {
             datasource: sceneTarget,
-            scene_id: draft.id,
+            aliases,
+            tables: Array.isArray(draft.tables) ? draft.tables : [],
             value,
             limit: 10,
           })
@@ -3003,6 +3545,14 @@ function groupTables(tables) {
       const patchScene = (changes) => {
         setSceneEdit((current) => (current ? { ...current, ...changes } : current))
         setSceneDirty(true)
+        /* A preview describes the keys and members it was run against. If either
+           changes, the numbers on screen are someone else's answer — clear them
+           and the acknowledgement that went with them. */
+        if (Object.prototype.hasOwnProperty.call(changes, 'aliases') || Object.prototype.hasOwnProperty.call(changes, 'tables')) {
+          setScenePreview(null)
+          setSceneZeroAck(false)
+          setScenePreviewError(null)
+        }
       }
 
       /* Business-key editing keeps the draft shape the store accepts: an object
@@ -3047,10 +3597,11 @@ function groupTables(tables) {
         const current = sceneEdit || {}
         const aliases = { ...(current.aliases || {}) }
         delete aliases[key]
+        /* A weak link is keyed by stage name, never by business-key name —
+           removing a key must leave every weak link untouched. */
         patchScene({
           aliases,
           inputAlias: foldName(current.inputAlias) === foldName(key) ? '' : current.inputAlias,
-          weakMatch: (current.weakMatch || []).filter((item) => foldName(item.fromStage) !== foldName(key)),
         })
       }
 
@@ -3081,7 +3632,7 @@ function groupTables(tables) {
            simply not be in this dataset yet — but it must be acknowledged before
            it is written down, so a typo cannot become a silent dead key. */
         const zeroHits = ((scenePreview && scenePreview.keys) || []).filter(
-          (item) => item.alias && !item.hits && !item.warning,
+          (item) => item.alias && (item.zeroHits === true || (!item.hits && !item.warning)),
         )
         if (zeroHits.length > 0 && !sceneZeroAck) {
           setSceneError(fmt(t('scene.zeroHitsNeedAck'), { keys: zeroHits.map((item) => item.alias).join('、') }))
@@ -3163,8 +3714,26 @@ function groupTables(tables) {
 
       const removeSceneTable = (table) => {
         const wanted = String(table || '').toLowerCase()
-        const current = (sceneEdit && sceneEdit.tables) || []
-        patchScene({ tables: current.filter((item) => String(item).toLowerCase() !== wanted) })
+        const current = sceneEdit || {}
+        const kept = (current.tables || []).filter((item) => String(item).toLowerCase() !== wanted)
+        /* Stages are declared over a member; a stage whose table just left the
+           scene cannot locate anything. Business keys name member columns too,
+           and a weak match points at a member column. Drop the references with
+           the member instead of leaving a save-time error the editor cannot fix
+           (there is no stage editor in this panel). */
+        const stages = (current.stages || []).filter((s) => String(s.table || '').toLowerCase() !== wanted)
+        const aliases = {}
+        for (const [name, entries] of Object.entries(current.aliases || {})) {
+          const keptEntries = (entries || []).filter((c) => String(c.table || '').toLowerCase() !== wanted)
+          if (keptEntries.length) aliases[name] = keptEntries
+        }
+        const inputAlias = aliases[current.inputAlias] ? current.inputAlias : ''
+        const weakMatch = (current.weakMatch || []).filter((w) => {
+          const targetTable = String(w.toColumn || '').split('.')[0].toLowerCase()
+          return String(w.fromStage || '').toLowerCase() !== wanted && targetTable !== wanted
+        })
+        patchScene({ tables: kept, stages, aliases, inputAlias, weakMatch })
+        setSceneNotice(fmt(t('scene.memberRemoved'), { name: table }))
       }
 
       /** Go to the Relations page with one join open.
@@ -3393,6 +3962,27 @@ function groupTables(tables) {
         }
       }
 
+      /** Save one catalog refresh limit; the server clamps it to the same range. */
+      const commitCatalogLimit = async (rule) => {
+        const raw = Number(catalogDraft[rule.key])
+        if (!Number.isInteger(raw) || raw < rule.min || raw > rule.max) {
+          const fallback = catalogValues[rule.key]
+          setCatalogDraft({ ...catalogDraft, [rule.key]: fallback === undefined ? undefined : String(fallback) })
+          return
+        }
+        if (raw === catalogValues[rule.key]) return
+        const next = { ...catalogValues, [rule.key]: raw }
+        try {
+          await apiPost('/settings', { catalog: next })
+          setCatalogDraft({ ...catalogDraft, [rule.key]: undefined })
+          setShareNotice(t('catalog.saved'))
+          await load()
+        } catch (error) {
+          setCatalogDraft({ ...catalogDraft, [rule.key]: String(catalogValues[rule.key]) })
+          setShareError(String((error && error.message) || error))
+        }
+      }
+
       const toggleTool = async (name, on) => {
         const current = (tools && Array.isArray(tools.disabled) ? tools.disabled : []).filter((item) => item !== name)
         const next = on ? current : [...current, name]
@@ -3597,6 +4187,10 @@ function groupTables(tables) {
         const checked = selected.includes(source.id)
         const dragging = dragIds.includes(source.id)
         const badge = kindBadge(source.kind)
+        /* A source whose stored configuration cannot connect says so on its own
+           row, whatever the last probe found — a missing database name is not
+           something the user should have to rediscover by pressing Test. */
+        const rowErrors = sourceErrors(source)
         return h(
           'li',
           {
@@ -3760,11 +4354,17 @@ function groupTables(tables) {
               ),
               failed
                 ? null
-                : h(
-                    'div',
-                    { className: 'dbmcp-probe ' + (probeInfo ? (probeInfo.ok ? 'is-ok' : 'is-error') : '') },
-                    probeInfo ? '● ' + probeInfo.message : t('sources.neverProbed'),
-                  ),
+                : rowErrors.length > 0
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-probe is-error' },
+                      '⚠ ' + rowErrors.map((problem) => problemText(t, problem)).join(' · '),
+                    )
+                  : h(
+                      'div',
+                      { className: 'dbmcp-probe ' + (probeInfo ? (probeInfo.ok ? 'is-ok' : 'is-error') : '') },
+                      probeInfo ? '● ' + probeInfo.message : t('sources.neverProbed'),
+                    ),
             ),
             h(
               'div',
@@ -4154,6 +4754,322 @@ function groupTables(tables) {
           h('p', { className: 'dbmcp-hint' }, t('clients.stdioNote')),
         )
 
+      /** Share a graph with another machine: one JSON bundle, a preview, then a confirm. */
+      const renderShare = () => {
+        const conflicts = (sharePreview && sharePreview.conflicts) || []
+        const stale = (sharePreview && sharePreview.stale) || []
+        const scenes = (sharePreview && sharePreview.scenes) || []
+        const downgraded = (sharePreview && sharePreview.downgraded) || []
+        // Literal t() calls so the i18n dead-key check can see every reason.
+        // The first eight are the *import* reasons: why a sender's confirmation
+        // was lowered to pending. The last three are a refresh's own reasons and
+        // are labelled in the refresh block below — one map keeps the dead-key
+        // check able to see all of them.
+        const downgradeReason = {
+          missing_table: t('share.reason.missing_table'),
+          missing_column: t('share.reason.missing_column'),
+          type_incompatible: t('share.reason.type_incompatible'),
+          not_checked: t('share.reason.not_checked'),
+          pending_all: t('share.reason.pending_all'),
+          stale_cache: t('share.reason.stale_cache'),
+          ambiguous_schema: t('share.reason.ambiguous_schema'),
+          column_in_other_schema: t('share.reason.column_in_other_schema'),
+          budget: t('share.reason.budget'),
+          connection: t('share.reason.connection'),
+          statement: t('share.reason.statement'),
+        }
+        // Why one table was not read. The server sends a per-table reason
+        // (`budget` / `connection` / `statement`); without this a reader sees a
+        // list of names and cannot tell a timeout from a broken connection.
+        const refreshReason = (name) => {
+          const reasons = (shareRefresh && shareRefresh.reasons) || {}
+          const code = reasons[name]
+          return code && downgradeReason[code] ? ` — ${downgradeReason[code]}` : ''
+        }
+        // How old is the cached directory? The server stamps it on every write;
+        // a stamp older than seven days is only a hint, never enough to vouch
+        // for a sender's confirmation.
+        const catalogSavedAt = sharePreview && sharePreview.catalogSavedAt
+        const catalogAge = (() => {
+          if (!catalogSavedAt) return null
+          const saved = Date.parse(catalogSavedAt)
+          if (!Number.isFinite(saved)) return null
+          return Math.max(0, Date.now() - saved)
+        })()
+        const catalogStale = Boolean(sharePreview && sharePreview.catalogStale)
+        // Which schema answered. The server says so explicitly because a table
+        // may have been found in another cached schema than the configured one.
+        const catalogSchema = sharePreview && sharePreview.catalogSchema
+        // Tables the last refresh could not reach at all. They are unknown, not
+        // absent, and the preview must not call them missing.
+        const catalogUnread = (sharePreview && sharePreview.catalogNotChecked) || []
+        const catalogAgeText = (() => {
+          if (catalogAge === null) return t('share.noCatalog')
+          const minutes = Math.floor(catalogAge / 60000)
+          const amount = minutes >= 1440 ? `${Math.floor(minutes / 1440)}d` : `${Math.max(1, minutes)}m`
+          return fmt(t('share.catalogAge'), { age: amount })
+        })()
+        return h(
+          Card,
+          { title: t('share.title') },
+          h('p', { className: 'dbmcp-hint' }, t('share.hint')),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h('span', { className: 'dbmcp-label' }, t('share.source')),
+            h(
+              'select',
+              {
+                className: 'dbmcp-select',
+                value: shareSource(),
+                'aria-label': t('share.source'),
+                onChange: (event) => remember('graphSource', setGraphSource)(event.target.value),
+              },
+              h('option', { value: '' }, t('sources.default')),
+              sources.map((source) => h('option', { key: source.id, value: source.id }, source.name || source.id)),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn is-primary', disabled: shareBusy, onClick: () => void exportBundle() },
+              t('share.export'),
+            ),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dbmcp-btn',
+                disabled: shareBusy || !shareTarget,
+                title: t('share.refreshCatalogHint'),
+                onClick: () => void refreshCatalog(),
+              },
+              t('share.refreshCatalog'),
+            ),
+          ),
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('share.schemaLabel')),
+            h('input', {
+              className: 'dbmcp-input',
+              value: shareSchema,
+              placeholder: t('share.schemaPlaceholder'),
+              'aria-label': t('share.schemaLabel'),
+              onChange: (event) => setShareSchema(event.target.value),
+            }),
+            h('p', { className: 'dbmcp-hint' }, t('share.schemaHint')),
+          ),
+          shareRefresh
+            ? h(
+                'div',
+                { className: 'dbmcp-hint dbmcp-share-refresh' },
+                h(
+                  'p',
+                  null,
+                  fmt(t('share.refreshChecked'), {
+                    n: (shareRefresh.checked || []).length,
+                    names: (shareRefresh.checked || []).join(', '),
+                  }),
+                ),
+                (shareRefresh.missing || []).length
+                  ? h(
+                      'p',
+                      { className: 'dbmcp-share-missing' },
+                      fmt(t('share.refreshMissing'), {
+                        n: shareRefresh.missing.length,
+                        names: shareRefresh.missing.join(', '),
+                      }),
+                    )
+                  : null,
+                (shareRefresh.notChecked || []).length
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-share-skipped' },
+                      h(
+                        'p',
+                        null,
+                        fmt(t('share.refreshNotChecked'), {
+                          n: shareRefresh.notChecked.length,
+                          names: shareRefresh.notChecked.join(', '),
+                        }),
+                      ),
+                      // One line per table that was not read, with the reason it
+                      // was not: "budget" and "connection" mean different things
+                      // to the person deciding whether to click refresh again.
+                      h(
+                        'ul',
+                        { className: 'dbmcp-share-reasons' },
+                        shareRefresh.notChecked.map((name) =>
+                          h('li', { key: `unread-${name}` }, `${name}${refreshReason(name)}`),
+                        ),
+                      ),
+                    )
+                  : null,
+                shareRefresh.schema
+                  ? h('p', null, fmt(t('share.schemaUsed'), { schema: shareRefresh.schema }))
+                  : null,
+                shareRefresh.timing && shareRefresh.timing.count
+                  ? h(
+                      'p',
+                      null,
+                      fmt(t('share.refreshTiming'), {
+                        p50: shareRefresh.timing.p50,
+                        p95: shareRefresh.timing.p95,
+                        max: shareRefresh.timing.max,
+                      }),
+                    )
+                  : null,
+                shareRefresh.limits
+                  ? h(
+                      'p',
+                      { className: 'dbmcp-hint' },
+                      fmt(t('share.refreshLimits'), {
+                        perTable: shareRefresh.limits.perTableMs,
+                        total: shareRefresh.limits.totalMs,
+                      }),
+                    )
+                  : null,
+              )
+            : null,
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('share.importLabel')),
+            h('textarea', {
+              className: 'dbmcp-textarea dbmcp-bundle-text',
+              value: shareBundle,
+              placeholder: t('share.importPlaceholder'),
+              'aria-label': t('share.importLabel'),
+              rows: 6,
+              onChange: (event) => setShareBundle(event.target.value),
+            }),
+          ),
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('share.statusMode')),
+            h(
+              'select',
+              {
+                className: 'dbmcp-select',
+                value: shareRespectStatus ? 'original' : 'pending',
+                'aria-label': t('share.statusMode'),
+                onChange: (event) => {
+                  setShareRespectStatus(event.target.value !== 'pending')
+                  setSharePreview(null)
+                },
+              },
+              h('option', { value: 'original' }, t('share.statusOriginal')),
+              h('option', { value: 'pending' }, t('share.statusPendingAll')),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn', disabled: shareBusy || !shareBundle, onClick: () => void previewBundle() },
+              t('share.preview'),
+            ),
+            sharePreview
+              ? h(
+                  'button',
+                  { type: 'button', className: 'dbmcp-btn is-primary', disabled: shareBusy, onClick: () => void importBundleForReal() },
+                  t('share.confirm'),
+                )
+              : null,
+            shareLastImport
+              ? h(
+                  'button',
+                  { type: 'button', className: 'dbmcp-btn', disabled: shareBusy, onClick: () => void undoBundleImport() },
+                  t('share.undo'),
+                )
+              : null,
+          ),
+          shareError ? h('p', { className: 'dbmcp-hint is-error' }, shareError) : null,
+          shareNotice ? h('p', { className: 'dbmcp-hint' }, shareNotice) : null,
+          sharePreview
+            ? h(
+                'div',
+                { className: 'dbmcp-share-preview' },
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  h('span', { className: 'dbmcp-label' }, `${t('share.fingerprint')}: `),
+                  h('code', null, sharePreview.fingerprint || '—'),
+                  ' — ',
+                  sharePreview.fingerprintMatches ? t('share.fingerprintMatch') : t('share.fingerprintMismatch'),
+                ),
+                sharePreview.catalogHint
+                  ? h('p', { className: 'dbmcp-hint is-warn' }, t('share.noCatalog'))
+                  : h('p', { className: 'dbmcp-hint' }, catalogAgeText),
+                catalogSchema
+                  ? h('p', { className: 'dbmcp-hint' }, fmt(t('share.schemaUsed'), { schema: catalogSchema }))
+                  : null,
+                catalogUnread.length
+                  ? h(
+                      'p',
+                      { className: 'dbmcp-hint is-warn' },
+                      fmt(t('share.notCheckedTables'), {
+                        n: catalogUnread.length,
+                        names: catalogUnread.join(', '),
+                      }),
+                    )
+                  : null,
+                catalogStale
+                  ? h('p', { className: 'dbmcp-hint is-warn' }, t('share.staleCatalog'))
+                  : null,
+                downgraded.length
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, t('share.downgraded')),
+                      downgraded.map((item, index) =>
+                        h(
+                          'p',
+                          { key: index, className: 'dbmcp-hint' },
+                          `${item.table}.${item.column} — ${downgradeReason[item.reason] || item.reason}`,
+                          // `column_in_other_schema` names the schema that does
+                          // hold the column: the answer still came from the
+                          // configured schema, so the reader needs to know where
+                          // to look rather than being sent somewhere else.
+                          item.detail ? ` (${item.detail})` : '',
+                        ),
+                      ),
+                    )
+                  : null,
+                sharePreview.importId
+                  ? h('p', { className: 'dbmcp-hint' }, h('span', { className: 'dbmcp-label' }, `${t('share.undo')}: `), h('code', null, sharePreview.importId))
+                  : null,
+                conflicts.length
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, t('share.conflicts')),
+                      conflicts.map((item, index) =>
+                        h('p', { key: index, className: 'dbmcp-hint' }, `${item.table}.${item.column}`),
+                      ),
+                    )
+                  : null,
+                stale.length
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, t('share.stale')),
+                      stale.map((item, index) => h('p', { key: index, className: 'dbmcp-hint' }, String(item))),
+                    )
+                  : null,
+                scenes.length
+                  ? h('p', { className: 'dbmcp-hint' }, fmt(t('share.previewDone'), { imported: sharePreview.imported || 0, scenes: scenes.length }))
+                  : null,
+              )
+            : null,
+        )
+      }
+
       /** Which tools the agent can see at all; the Python server still serves all of them. */
       const renderTools = () =>
         h(
@@ -4305,6 +5221,58 @@ function groupTables(tables) {
          edge cheap? They set what counts as slow, how many measurements are kept,
          how many are needed before an edge is trusted, and how large a table has
          to be before an unindexed column means a full scan worth asking about. */
+      /* The catalog refresh limits: how long one table may take, and how long the
+         whole run may take. A single slow table used to hold the connection until
+         the engine's thirty-second statement timeout; a graph with hundreds of
+         tables could run for minutes. Tables that exceed either limit land in
+         "not checked", which the Share page reports apart from "gone". */
+      const renderCatalogLimits = () =>
+        h(
+          Card,
+          { title: t('catalog.title') },
+          h('p', { className: 'dbmcp-hint' }, t('catalog.hint')),
+          h(
+            'div',
+            { className: 'dbmcp-render-fields' },
+            CATALOG_RULES.map((rule) =>
+              h(
+                'div',
+                { key: rule.key, className: 'dbmcp-render-field' },
+                h(
+                  'label',
+                  { className: 'dbmcp-render-head' },
+                  h('span', { className: 'dbmcp-render-label' }, catalogName(rule)),
+                  h(
+                    'span',
+                    { className: 'dbmcp-render-input' },
+                    h('input', {
+                      type: 'number',
+                      className: 'dbmcp-input dbmcp-limit',
+                      min: rule.min,
+                      max: rule.max,
+                      step: 1,
+                      value: catalogDraft[rule.key] !== undefined ? catalogDraft[rule.key] : catalogValues[rule.key],
+                      'aria-label': catalogName(rule),
+                      disabled: busy,
+                      onClick: (event) => event.stopPropagation(),
+                      onChange: (event) => setCatalogDraft({ ...catalogDraft, [rule.key]: event.target.value }),
+                      onBlur: () => commitCatalogLimit(rule),
+                      onKeyDown: (event) => {
+                        if (event.key === 'Enter') {
+                          event.preventDefault()
+                          event.currentTarget.blur()
+                        }
+                      },
+                    }),
+                    h('span', { className: 'dbmcp-limit-unit' }, catalogUnit(rule)),
+                  ),
+                ),
+                h('p', { className: 'dbmcp-render-hint' }, catalogHint(rule)),
+              ),
+            ),
+          ),
+        )
+
       const renderCost = () =>
         h(
           Card,
@@ -4548,6 +5516,26 @@ function groupTables(tables) {
         return parts.join(' · ')
       }
 
+      /** Where a scan read this join, as `file:line`; empty for a catalog key. */
+      const edgePlaces = (edge) => {
+        const places = edge && Array.isArray(edge.places) ? edge.places.filter(Boolean) : []
+        if (places.length === 0) return null
+        return h(
+          'p',
+          { className: 'dbmcp-hint dbmcp-edge-places' },
+          h('span', { className: 'dbmcp-label' }, t('graph.readFrom')),
+          ' ',
+          places.map((place, index) =>
+            h(
+              'span',
+              { key: place, className: 'dbmcp-edge-place' },
+              index > 0 ? ', ' : '',
+              h('code', null, place),
+            ),
+          ),
+        )
+      }
+
       /** The line under the join path: why it stopped being trusted, if it did. */
       const edgeReason = (edge) => {
         const failure = edge.stats && edge.stats.lastFailure
@@ -4729,6 +5717,7 @@ function groupTables(tables) {
             h('span', { className: edgeStatusClass(status) }, edgeStatusLabel(status)),
           ),
           h('p', { className: 'dbmcp-hint dbmcp-edge-meta' }, edgeMeta(edge)),
+          edgePlaces(edge),
           edge.condition ? h('p', { className: 'dbmcp-hint dbmcp-edge-when' }, `${t('graph.whenClause')} ${edge.condition}`) : null,
           status === 'stale' || status === 'rejected' ? edgeReason(edge) : null,
           edgeActions(edge),
@@ -4785,6 +5774,87 @@ function groupTables(tables) {
         )
       }
 
+      /** The scan form: a project path, a picker when the host has one, and the
+       * last answer. Every join it finds arrives pending, like any other guess. */
+      const renderScanForm = () => {
+        const result = graphScanResult
+        const ambiguous = (result && result.ambiguous) || []
+        const unread = (result && result.unread) || []
+        return h(
+          'div',
+          { className: 'dbmcp-edge-form is-new dbmcp-scan-form' },
+          h('p', { className: 'dbmcp-hint' }, t('graph.scanHint')),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(TextInput, {
+              value: graphRoot,
+              placeholder: t('graph.scanPlaceholder'),
+              label: t('graph.scanRoot'),
+              onChange: remember('graphRoot', setGraphRoot),
+            }),
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => void pickRoot() },
+              t('graph.pickRoot'),
+            ),
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy || !String(graphRoot).trim(), onClick: () => void scanEdges() },
+              t('graph.scanRun'),
+            ),
+          ),
+          result
+            ? h(
+                'div',
+                { className: 'dbmcp-scan-result' },
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  fmt(t('graph.scanDone'), {
+                    scanned: result.scanned || 0,
+                    mined: result.mined || 0,
+                    imported: result.imported || 0,
+                  }),
+                ),
+                ambiguous.length > 0
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, fmt(t('graph.scanAmbiguous'), { n: ambiguous.length })),
+                      h(
+                        'ul',
+                        { className: 'dbmcp-scan-list' },
+                        ambiguous.slice(0, 8).map((item, index) =>
+                          h(
+                            'li',
+                            { key: `ambiguous:${index}` },
+                            h('code', null, `${item.from && item.from.table}.${item.from && item.from.column} → ${item.to && item.to.table}.${item.to && item.to.column}`),
+                            item.reason ? h('span', { className: 'dbmcp-hint' }, ` — ${item.reason}`) : null,
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+                unread.length > 0
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, fmt(t('graph.scanUnread'), { n: unread.length })),
+                      h(
+                        'ul',
+                        { className: 'dbmcp-scan-list' },
+                        unread.slice(0, 8).map((item, index) =>
+                          h('li', { key: `unread:${index}` }, h('code', null, String(item.file || item.name || '')), item.reason ? h('span', { className: 'dbmcp-hint' }, ` — ${item.reason}`) : null),
+                        ),
+                      ),
+                    )
+                  : null,
+              )
+            : null,
+        )
+      }
+
       const renderGraph = () => {
         const list = (graph && graph.edges) || []
         const counts = (graph && graph.counts) || null
@@ -4804,7 +5874,31 @@ function groupTables(tables) {
           if (graphFilter === 'broken') return edge.status === 'stale' || edge.status === 'rejected'
           return (edge.status || 'pending') === graphFilter
         }
-        const visible = list.filter(matches)
+        /* The needle reads what a reader has in hand when they go looking for one
+           row: a table, a column, a condition, the file a scan found it in. */
+        const needle = graphQuery.trim().toLowerCase()
+        const hits = (edge) => {
+          if (!needle) return true
+          /* A place is a `file:line` string from a scan; keep it whole so a search
+             for either half still finds the row. */
+          const places = (edge.places || []).map((place) =>
+            typeof place === 'string' ? place : `${(place && place.file) || ''} ${(place && place.detail) || ''}`,
+          )
+          return [
+            edge.from && `${edge.from.table}.${edge.from.column}`,
+            edge.to && `${edge.to.table}.${edge.to.column}`,
+            edge.condition,
+            edge.source,
+            edge.id,
+            edge.note,
+            ...places,
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(needle)
+        }
+        const visible = list.filter((edge) => matches(edge) && hits(edge))
         const sourcePick = sources.length
           ? h(
               'select',
@@ -4832,6 +5926,7 @@ function groupTables(tables) {
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => void discoverEdges() }, t('graph.discover')),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => void mineEdges() }, t('graph.mine')),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => setGraphForm(graphForm ? null : {}) }, graphForm ? t('graph.cancel') : t('graph.add')),
+              h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => setGraphScan(graphScan ? null : true) }, graphScan ? t('graph.cancel') : t('graph.scan')),
             ),
           },
           h('p', { className: 'dbmcp-hint' }, t('graph.hint')),
@@ -4841,6 +5936,12 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-edge-toolbar' },
                 sourcePick,
+                h('div', { className: 'dbmcp-graph-search' }, h(TextInput, {
+                  value: graphQuery,
+                  placeholder: t('graph.searchEdges'),
+                  title: t('graph.searchEdges'),
+                  onChange: (event) => remember('graphQuery', setGraphQuery)(event.target.value),
+                })),
                 h(
                   'div',
                   { className: 'dbmcp-edge-filters' },
@@ -4859,10 +5960,11 @@ function groupTables(tables) {
                 ),
               ),
           graphForm ? renderEdgeForm() : null,
+          graphScan ? renderScanForm() : null,
           graphError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, graphError) : null,
           graphBusy && !graph ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
           sources.length === 0 ? null : visible.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
+            ? h('p', { className: 'dbmcp-hint' }, needle ? t('graph.emptySearch') : graphFilter === 'all' ? t('graph.empty') : t('graph.emptyFiltered'))
             : h('div', { className: 'dbmcp-edges' }, visible.map(renderEdge)),
           graph && graph.truncated ? h('p', { className: 'dbmcp-hint' }, fmt(t('graph.truncated'), { n: total })) : null,
         )
@@ -5312,8 +6414,10 @@ function groupTables(tables) {
            show what the value would locate, which is why it runs on a button and
            never on every keystroke. */
         const previewRows = scenePreview && Array.isArray(scenePreview.keys) ? scenePreview.keys : []
-        const zeroHits = previewRows.filter((item) => item.alias && !item.hits && !item.warning)
-        const previewBlock = !draft || !draft.id
+        const zeroHits = previewRows.filter((item) => item.alias && (item.zeroHits === true || (!item.hits && !item.warning)))
+        /* The preview belongs to the draft, so even a scene that has never been
+           saved can try its keys — the server reads the aliases sent above. */
+        const previewBlock = !draft
           ? null
           : h(
               'div',
@@ -5368,12 +6472,12 @@ function groupTables(tables) {
                           'tr',
                           {
                             key: `${item.alias}.${item.table}.${item.column}`,
-                            className: item.alias && !item.hits && !item.warning ? 'is-zero' : null,
+                            className: item.alias && (item.zeroHits === true || (!item.hits && !item.warning)) ? 'is-zero' : null,
                           },
                           h('td', null, item.alias || ''),
                           h('td', null, h('code', null, `${item.table}.${item.column}`)),
                           h('td', null, item.type || ''),
-                          h('td', null, item.warning ? '—' : String(item.hits || 0)),
+                          h('td', null, item.zeroHits || item.hits ? String(item.hits || 0) : '—'),
                           h('td', null, (item.samples || []).join('、')),
                           h('td', null, String(item.ms || 0)),
                           h('td', null, item.warning || ''),
@@ -5588,6 +6692,7 @@ function groupTables(tables) {
                 deleteBlock,
               ),
               sceneError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, sceneError) : null,
+              sceneNotice ? h('p', { className: 'dbmcp-hint' }, sceneNotice) : null,
               h(
                 'div',
                 { className: 'dbmcp-scene-block' },
@@ -5745,6 +6850,11 @@ function groupTables(tables) {
         )
       }
 
+      /* A step that was refused or failed never read its rows. Calling that
+         "0 rows" says the table was empty when the truth is we did not look. */
+      const traceRowLabel = (status, rows) =>
+        status === 'needs_confirm' ? t('trace.pendingRows') : status === 'error' ? t('trace.failedRows') : fmt(t('trace.rows'), { n: rows || 0 })
+
       /** One step, read in full: the join that carried the value there, the values
        * it was bound to, how many rows it hit and how long it took. This is what
        * sits under the graph for whichever table the reader picked, so the shape
@@ -5771,7 +6881,7 @@ function groupTables(tables) {
               node.index === 1 ? t('trace.root') : `d${node.depth}`,
             ),
             h('code', { className: 'dbmcp-trace-name' }, node.table),
-            h('span', { className: 'dbmcp-pill' }, fmt(t('trace.rows'), { n: rows })),
+            h('span', { className: 'dbmcp-pill' }, traceRowLabel(status, rows)),
             node.truncated ? h('span', { className: 'dbmcp-pill dbmcp-trace-cut' }, t('trace.truncated')) : null,
             slow ? h('span', { className: edgeStatusClass('pending') }, t('trace.needsConfirmChip')) : null,
             node.index === 1
@@ -6126,7 +7236,7 @@ function groupTables(tables) {
                   },
                   tabIndex: 0,
                   role: 'button',
-                  'aria-label': `${node.table} · ${fmt(t('trace.rows'), { n: node.rows || 0 })}`,
+                  'aria-label': `${node.table} · ${traceRowLabel(status, node.rows || 0)}`,
                 },
                 h('rect', {
                   className: `dbmcp-ov-node is-${status === 'needs_confirm' ? 'pending' : status === 'empty' ? 'stale' : status === 'error' ? 'rejected' : status}${focused ? ' is-focus' : ''}`,
@@ -6144,9 +7254,9 @@ function groupTables(tables) {
                 h(
                   'text',
                   { className: 'dbmcp-ov-sub', x: here.x + BOX_W / 2, y: here.y + 31, textAnchor: 'middle' },
-                  fmt(t('trace.rows'), { n: node.rows || 0 }),
+                  traceRowLabel(status, node.rows || 0),
                 ),
-                h('title', null, `${node.table} · ${fmt(t('trace.rows'), { n: node.rows || 0 })}`),
+                h('title', null, `${node.table} · ${traceRowLabel(status, node.rows || 0)}`),
               ),
             )
             const parent = node.parent ? spots[node.parent] : null
@@ -6303,23 +7413,29 @@ function groupTables(tables) {
         const nested = Boolean(row.parent)
         const label = stageStatusText(row)
         const weak = Boolean(row.weak || row.locate === 'weak')
+        /* A refused alias/weak lookup is waiting on a decision, not a miss and
+           not a timeout. It keeps whatever rows a cheaper column already found,
+           so it must never print "0 rows" or "not found". */
+        const pending = Boolean(row.pendingConfirm)
         return h(
           'div',
           {
             key: `${row.stage}:${index}`,
-            className: `dbmcp-stage-row${row.missed ? ' is-missed' : ''}${nested ? ' is-nested' : ''}${weak ? ' is-weak' : ''}${row.incomplete ? ' is-incomplete' : ''}`,
+            className: `dbmcp-stage-row${row.missed ? ' is-missed' : ''}${nested ? ' is-nested' : ''}${weak ? ' is-weak' : ''}${row.incomplete ? ' is-incomplete' : ''}${pending ? ' is-pending' : ''}`,
           },
           h(
             'div',
             { className: 'dbmcp-stage-main' },
             h('span', { className: 'dbmcp-stage-name' }, row.stage || row.table),
             h('span', { className: 'dbmcp-stage-locate' }, row.locate === 'alias' ? t('stage.byAlias') : row.locate === 'weak' ? t('stage.weak') : t('stage.byEdge')),
-            h('span', { className: 'dbmcp-stage-count' }, row.missed || row.incomplete ? '' : fmt(t('trace.rows'), { n: row.found || 0 })),
-            row.incomplete ? h('span', { className: 'dbmcp-stage-status' }, t('stage.incomplete')) : label ? h('span', { className: 'dbmcp-stage-status' }, label) : null,
+            h('span', { className: 'dbmcp-stage-count' }, row.missed || row.incomplete || pending ? '' : fmt(t('trace.rows'), { n: row.found || 0 })),
+            pending ? h('span', { className: 'dbmcp-stage-status' }, t('stage.pendingConfirm')) : row.incomplete ? h('span', { className: 'dbmcp-stage-status' }, t('stage.incomplete')) : label ? h('span', { className: 'dbmcp-stage-status' }, label) : null,
             row.amount !== undefined && row.amount !== null ? h('span', { className: 'dbmcp-stage-amount' }, String(row.amount)) : null,
             row.time !== undefined && row.time !== null ? h('span', { className: 'dbmcp-stage-time' }, String(row.time)) : null,
           ),
-          row.incomplete
+          pending
+            ? h('p', { className: 'dbmcp-hint dbmcp-stage-warning' }, t('stage.pendingHint'))
+            : row.incomplete
             ? h('p', { className: 'dbmcp-hint dbmcp-stage-warning' }, row.warning || t('stage.incompleteHint'))
             : row.missed
             ? h('p', { className: 'dbmcp-hint dbmcp-stage-missed' }, t('stage.missedHint'))
@@ -6333,9 +7449,9 @@ function groupTables(tables) {
           weak && row.inTruncated
             ? h('p', { className: 'dbmcp-hint' }, fmt(t('stage.inTruncated'), { n: (row.inValues || []).length }))
             : null,
-          /* Feedback belongs to real steps only: a missed stage or a weak row
-             has no edge behind it to judge, so only an edge row offers it. */
-          row.missed || row.incomplete || weak
+          /* Feedback belongs to real steps only: a missed stage, a weak row or
+             a stage waiting on a scan decision has no edge to judge. */
+          row.missed || row.incomplete || pending || weak
             ? null
             : stageNeedsFeedback(row)
               ? h(
@@ -6359,18 +7475,29 @@ function groupTables(tables) {
                   'details',
                   { className: 'dbmcp-stage-more' },
                   h('summary', { className: 'dbmcp-stage-morebtn' }, '⋯'),
-                  (row.detail || {}).edge
-                    ? h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          onClick: () => void judgeStep((row.detail.edge || {}).id, 'ok'),
-                        },
-                        t('trace.judgeOk'),
-                      )
+                  (row.detail || {}).sql
+                    ? h('pre', { className: 'dbmcp-stage-sql' }, String(row.detail.sql))
+                    : null,
+                  (row.detail || {}).values && (row.detail.values || []).length
+                    ? h('p', { className: 'dbmcp-hint' }, `${t('stage.binds')}: ${(row.detail.values || []).map(String).join(', ')}`)
+                    : null,
+                  typeof (row.detail || {}).ms === 'number'
+                    ? h('p', { className: 'dbmcp-hint' }, fmt(t('trace.stepMs'), { ms: row.detail.ms }))
                     : null,
                   (row.detail || {}).fanout ? h('p', { className: 'dbmcp-hint' }, fanoutLabel(row.detail.fanout)) : null,
+                  /* All four verdicts live here too, not only on the free-walk
+                     detail: a scene row is still a join somebody can judge. */
+                  (row.detail || {}).edge
+                    ? h(
+                        'div',
+                        { className: 'dbmcp-inline dbmcp-trace-reasons' },
+                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'not_unique') }, t('graph.reasonNotUnique')),
+                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'wrong_column') }, t('graph.reasonWrongColumn')),
+                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'needs_condition') }, t('graph.reasonNeedsCondition')),
+                        h('button', { type: 'button', className: 'dbmcp-btn is-small is-plain', onClick: () => void judgeStep((row.detail.edge || {}).id, 'missing') }, t('trace.judgeMissing')),
+                        h('button', { type: 'button', className: 'dbmcp-btn is-small is-danger', onClick: () => void judgeStep((row.detail.edge || {}).id, 'irrelevant') }, t('trace.judgeIrrelevant')),
+                      )
+                    : null,
                 ),
         )
       }
@@ -6673,6 +7800,12 @@ function groupTables(tables) {
           traceBusy && !trace ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
           trace && steps.length === 0 && !(traceMode === 'scene' && trace.stages)
             ? h('p', { className: 'dbmcp-hint' }, t('trace.nothing'))
+            : null,
+          /* An alias-only scene can have no walk steps at all, yet still have a
+             refused lookup waiting on a decision. Show the same approval bar in
+             that case instead of hiding it behind a "steps > 0" gate. */
+          trace && steps.length === 0 && confirmTargets.length > 0
+            ? confirmBlock
             : null,
           trace && candidates.length > 1
             ? h(
@@ -7037,6 +8170,34 @@ function groupTables(tables) {
               h(Row, { label: t('diag.plugin') }, `${data.plugin.name} ${data.plugin.version}`),
               h(Row, { label: t('diag.python') }, pythonLabel(t, data.python)),
               h(Row, { label: t('diag.runtimeDir') }, (data.runtime && data.runtime.dir) || '-'),
+              /* The docs ship inside the package, so they are next to the code
+                 that reads them. The button opens the folder, which is what
+                 someone means when they ask where the docs are. */
+              h(
+                Row,
+                { label: t('diag.docsDir') },
+                h(
+                  'span',
+                  { className: 'dbmcp-inline' },
+                  h(
+                    'span',
+                    { className: 'dbmcp-hint' },
+                    (data.runtime && data.runtime.docsDir) || '-',
+                    data.runtime && data.runtime.docsPresent === false ? ` · ${t('diag.docsMissing')}` : '',
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-btn is-small',
+                      disabled: !(data.runtime && data.runtime.docsDir),
+                      title: t('diag.docsHint'),
+                      onClick: () => void revealFolder('docs'),
+                    },
+                    t('action.openFolder'),
+                  ),
+                ),
+              ),
               h(
                 Row,
                 { label: t('diag.registry') },
@@ -7084,6 +8245,44 @@ function groupTables(tables) {
               data.mcp && data.mcp.phase === 'failed' && /tools`? service/.test(String(data.mcp.error || ''))
                 ? h(Row, { label: t('diag.tip') }, h('span', { className: 'dbmcp-hint' }, t('diag.restartNeeded')))
                 : null,
+              h(
+                Row,
+                { label: t('diag.catalog') },
+                catalogHealth && catalogHealth.failures
+                  ? h(
+                      'span',
+                      { className: 'dbmcp-hint' },
+                      `${fmt(t('diag.catalogFailures'), { n: catalogHealth.failures })}`,
+                      catalogHealth.lastFailure
+                        ? ` · ${t('diag.catalogLastFailure')} ${catalogHealth.lastFailure}`
+                        : ` · ${t('diag.catalogOk')}`,
+                    )
+                  : h('span', { className: 'dbmcp-hint' }, t('diag.catalogOk')),
+              ),
+              catalogHealth && catalogHealth.lastFailure
+                ? h(Row, { label: t('diag.tip') }, h('span', { className: 'dbmcp-hint' }, t('diag.catalogWhy')))
+                : null,
+              /* An abandoned attempt is not an error: the caller was told the
+                 connection did not answer and moved on. It is still worth
+                 showing, because one is noise and a number that keeps growing
+                 is the signature of a datasource that drops connections. */
+              h(
+                Row,
+                { label: t('diag.connects') },
+                h(
+                  'span',
+                  {
+                    className: connectHealth && connectHealth.unfinished ? 'dbmcp-hint is-warn' : 'dbmcp-hint',
+                    title: t('diag.connectsHint'),
+                  },
+                  connectHealth && (connectHealth.unfinished || connectHealth.abandoned)
+                    ? fmt(t('diag.connectsSome'), {
+                        n: connectHealth.unfinished,
+                        total: connectHealth.abandoned,
+                      })
+                    : t('diag.connectsNone'),
+                ),
+              ),
               h(Row, { label: t('diag.uptime') }, formatUptime(data.host && data.host.uptimeMs)),
             ),
           ),
@@ -7094,10 +8293,26 @@ function groupTables(tables) {
           tab !== 'clients' ? null : renderClients(),
           tab !== 'tools' ? null : renderTools(),
           tab !== 'tools' ? null : renderResults(),
+          tab !== 'share' ? null : renderShare(),
+          tab !== 'share' ? null : renderCatalogLimits(),
           tab !== 'audit'
             ? null
             : h(            Card,
-            { title: t('audit.title'), aside: audit.entries.length ? String(audit.entries.length) : null },
+            {
+              title: t('audit.title'),
+              aside: audit.entries.length ? String(audit.entries.length) : null,
+              actions: h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small',
+                  title: t('action.refresh'),
+                  disabled: auditBusy,
+                  onClick: refreshAudit,
+                },
+                t('action.refresh'),
+              ),
+            },
             h(
               'div',
               { className: 'dbmcp-audit-list' },
@@ -7176,18 +8391,6 @@ function groupTables(tables) {
             h('span', { className: 'dbmcp-dot ' + (apiOk ? 'is-ok' : state.status === 'error' ? 'is-error' : '') }),
             apiOk ? t('state.connected') : state.status === 'loading' ? t('state.loading') : t('state.failed'),
           ),
-          h(
-            'a',
-            {
-              className: 'dbmcp-pill dbmcp-star',
-              href: REPO_URL,
-              target: '_blank',
-              rel: 'noreferrer noopener',
-              title: t('action.starHint'),
-            },
-            h('span', { className: 'dbmcp-star-mark', 'aria-hidden': 'true' }, '★'),
-            t('action.star'),
-          ),
           data && data.plugin ? h('span', { className: 'dbmcp-pill' }, `${data.plugin.name} ${data.plugin.version}`) : null,
         ),
         h(
@@ -7216,6 +8419,13 @@ function groupTables(tables) {
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setNotice(null) }, '×'),
             )
           : null,
+        /* Stored-configuration errors belong to the page, not to one tab: they
+           describe what the registry holds, so they read the same way whichever
+           step the reader is on. There is no close button on purpose — the only
+           thing that clears a line is fixing the source it names, and hiding the
+           banner would leave a broken source looking healthy until someone
+           pressed Test. */
+        h(ProblemsCard, { t, report: problems, onSelect: openSource }),
         body,
       )
     }
@@ -7256,6 +8466,10 @@ function groupTables(tables) {
         probeFailed,
         probeReport,
         reportTarget,
+        /* Configuration problems: the codes are host-side, the wording is here. */
+        problemText,
+        sourceErrors,
+        ProblemsCard,
         StatusStrip,
         WriteSwitch,
         sourceMatches,

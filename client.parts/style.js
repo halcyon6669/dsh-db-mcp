@@ -259,23 +259,6 @@
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);
       }
-      /* An anchor styled as a pill: the star sits next to the connection state,
-         and the whole thing is a link out to the repository. */
-      a.dbmcp-pill.dbmcp-star {
-        text-decoration: none;
-        cursor: pointer;
-        transition: color 120ms ease, border-color 120ms ease;
-      }
-      a.dbmcp-pill.dbmcp-star:hover {
-        color: var(--dsw-alias-brand-primary);
-        border-color: var(--dsw-alias-brand-primary);
-      }
-      /* The star glyph carries the meaning; the word stays so the pill still
-         reads as a link when the glyph is missing from the font. */
-      .dbmcp-star-mark {
-        font-size: 13px;
-        line-height: 1;
-      }
       /* A row used to carry half a dozen bordered pills, one of which was the
          only thing that could be clicked and looked exactly like the rest. The
          state words are plain text now; the switch below is the only chrome on
@@ -1912,6 +1895,22 @@
       .dbmcp-item-meta > .dbmcp-item-target {
         margin-top: 0;
       }
+      /* The copy button of a row whose reason could not be mapped shares the line
+         with that reason: the text wraps, the button never does, so a long JDBC
+         URL inside the message cannot push the action out of the card. */
+      .dbmcp-item-reason {
+        display: flex;
+        align-items: flex-start;
+        gap: 8px;
+      }
+      .dbmcp-item-reason-text {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      .dbmcp-item-reason .dbmcp-btn {
+        flex: 0 0 auto;
+        white-space: nowrap;
+      }
       .dbmcp-item-name > .is-renamable,
       .dbmcp-group-name.is-renamable {
         cursor: text;
@@ -1983,6 +1982,59 @@
         border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 35%, var(--dsw-alias-border-l1));
         border-left-color: var(--dsw-alias-state-error-primary);
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, var(--dsw-alias-bg-layer-2));
+      }
+      /* Stored-configuration errors, shown as the page opens. Tinted like a
+         notice but with its own list, because one broken source is one line. */
+      .dbmcp-problems {
+        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 30%, var(--dsw-alias-border-l1));
+        border-left: 3px solid var(--dsw-alias-state-error-primary);
+        border-radius: 10px;
+        padding: 10px 12px;
+        margin-bottom: 12px;
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-layer-2));
+      }
+      .dbmcp-problems-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-wrap: wrap;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .dbmcp-problems-title {
+        font-weight: 600;
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .dbmcp-problems-list {
+        list-style: none;
+        margin: 8px 0 0;
+        padding: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dbmcp-problem {
+        display: flex;
+        align-items: baseline;
+        gap: 8px;
+        font-size: 13px;
+        line-height: 1.5;
+      }
+      .dbmcp-problem-where {
+        flex: 0 0 auto;
+        appearance: none;
+        border: 0;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: var(--dsw-alias-state-error-primary);
+        cursor: pointer;
+        text-decoration: underline;
+        text-underline-offset: 2px;
+      }
+      .dbmcp-problem-text {
+        color: var(--dsw-alias-label-secondary);
+        min-width: 0;
       }
       .dbmcp-form {
         display: grid;
@@ -2271,10 +2323,39 @@
         border-color: var(--dsw-alias-state-error-primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
       }
+      /* A pasted bundle is one paragraph of JSON, so it wraps instead of
+         scrolling sideways inside a card. */
+      .dbmcp-bundle-text {
+        min-height: 96px;
+        resize: vertical;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+      }
+      .dbmcp-share-preview {
+        margin-top: 12px;
+        padding: 10px 12px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 8px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .dbmcp-share-preview .dbmcp-label {
+        margin-top: 6px;
+      }
       .dbmcp-hint {
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);
         line-height: 1.4;
+      }
+      /* Why each table was not read. A plain list, indented enough to read as a
+         detail of the line above it rather than a second paragraph. */
+      .dbmcp-share-reasons {
+        margin: 4px 0 0;
+        padding-left: 18px;
+        font-size: 12px;
+        color: var(--dsw-alias-label-secondary);
+        line-height: 1.5;
       }
       /* The tools list is the one switch on this page that an outside client
          never feels, so it says so where the switch is rather than only in the
@@ -2362,6 +2443,15 @@
         min-width: 140px;
         flex: 0 0 auto;
       }
+      /* The search box narrows the rows without touching the counts, so it sits
+         in the toolbar next to them, where the eye already is. */
+      .dbmcp-graph-search {
+        flex: 1 1 200px;
+        min-width: 140px;
+      }
+      .dbmcp-graph-search .dbmcp-input {
+        width: 100%;
+      }
       .dbmcp-edge-filters {
         display: flex;
         align-items: center;
@@ -2389,11 +2479,13 @@
         border-color: var(--dsw-alias-border-l1);
         background: var(--dsw-alias-bg-layer-2);
       }
+      /* Two edges to a row once the panel is wide enough; one when it is not. */
       .dbmcp-edges {
-        display: flex;
-        flex-direction: column;
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
         gap: 8px;
         margin-top: 10px;
+        align-items: start;
       }
       .dbmcp-edge {
         border: 1px solid var(--dsw-alias-border-l1);
@@ -2460,6 +2552,15 @@
       .dbmcp-edge-meta {
         margin: 4px 0 0;
         font-variant-numeric: tabular-nums;
+      }
+      /* Where a scanned join was read. Long mapper paths wrap instead of pushing
+         the row wider than the page. */
+      .dbmcp-edge-places {
+        margin: 2px 0 0;
+        overflow-wrap: anywhere;
+      }
+      .dbmcp-edge-place code {
+        font-size: 11px;
       }
       .dbmcp-edge-when {
         margin: 2px 0 0;
@@ -2568,6 +2669,12 @@
         border-left-width: 3px;
       }
       .dbmcp-stage-row.is-incomplete {
+        border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 55%, var(--dsw-alias-border-color-secondary));
+        background: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 6%, transparent);
+      }
+      /* A stage waiting on a scan decision is tinted like an unfinished one,
+         but keeps its rows: the reader can still see what a cheaper column read. */
+      .dbmcp-stage-row.is-pending {
         border-color: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 55%, var(--dsw-alias-border-color-secondary));
         background: color-mix(in srgb, var(--dsw-alias-state-warning-primary) 6%, transparent);
       }
