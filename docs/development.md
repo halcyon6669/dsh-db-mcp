@@ -399,11 +399,19 @@ A manual run is a **rehearsal**, not a release. It runs the same suites and stop
 `npm pack --dry-run`; the `Publish` and `Verify the release landed` steps carry
 `if: github.event_name == 'push' && github.ref_type == 'tag'`, so a manual run never touches the
 registry. Both halves of the condition matter: `ref_type == 'tag'` alone would still publish if
-someone chose an old tag in the manual UI. One limitation cannot be fixed from this file:
-choosing an old tag checks out **that tag's own copy of `publish.yml`**, so the guard only
-protects runs started from a tag that already has it — a manual run of an older tag runs its old
-workflow. `dev/infra.test.mjs` fails if either guard is removed or replaced with a weaker
-expression.
+someone chose an old tag in the manual UI. Neither the ancestry check above nor
+**Check the tag matches package.json** has a step-level `if` — the manual run must get past both,
+or it would fail at the version check and never reach the rehearsal. The version-check step
+decides inside its script: when `GITHUB_REF_TYPE` is `tag` it compares the tag with `package.json`
+exactly as before and exits 1 on a mismatch; for any other trigger it prints why it is skipping
+and continues. `dev/infra.test.mjs` runs that script with a matching tag, a mismatching tag and a
+non-tag ref, and fails if any of the three outcomes changes; it also fails if either release
+guard is removed or weakened.
+
+One limitation cannot be fixed from this file: choosing an old tag in the manual UI checks out
+**that tag's own copy of `publish.yml`**, so the guards only protect runs started from a tag that
+already has them — a manual run of an older tag runs its old workflow, with the old version
+check that compares against the tag's own version.
 
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.

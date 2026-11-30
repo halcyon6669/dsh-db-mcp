@@ -113,8 +113,16 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r server/requirements.txt
 
       - name: Check the tag matches package.json
+        # No step-level `if`: a manual run must reach the rehearsal, not die
+        # here. The trigger is decided inside the script, where a real tag is
+        # compared as strictly as ever and any non-tag run prints why it is
+        # skipped and carries on.
         run: |
           set -euo pipefail
+          if [ "${GITHUB_REF_TYPE}" != "tag" ]; then
+            echo "not a tag (${GITHUB_REF_TYPE}), skipping the tag/version comparison"
+            exit 0
+          fi
           version="$(node -p "require('./package.json').version")"
           expected="${GITHUB_REF_NAME#v}"
           if [ "$version" != "$expected" ]; then

@@ -18,10 +18,10 @@
  *
  * Run through `npm test`.
  */
-import { execFile } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { execFile, execFileSync } from 'node:child_process'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -341,6 +341,134 @@ check(
     publishYml.search(/npm pack --dry-run/) < publishYml.search(/- name: Publish\b/),
   'the dry run must come before the guarded publish step',
 )
+
+/* Reading the version-check step's YAML is not enough: the fix for a manual
+   run dying at this step lives INSIDE the script (`GITHUB_REF_TYPE != tag`
+   → print why and continue). So actually execute the script three times —
+   a matching tag, a mismatching tag and a non-tag run — with a disposable
+   package.json, and assert the three outcomes. A step with no `if` that still
+   compares on a manual run would fail the third case; a script that skips on
+   a real tag would fail the first two. */
+
+function stepScript(name) {
+  const lines = stepBody(name).split('\n')
+  const idx = lines.findIndex((line) => /^\s+run:\s*\|\s*$/.test(line))
+  if (idx < 0) return ''
+  const indent = (lines[idx].match(/^(\s*)/) || ['', ''])[1].length
+  const body = []
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!line.trim()) {
+      body.push('')
+      continue
+    }
+    const lead = (line.match(/^(\s*)/) || ['', ''])[1].length
+    if (lead <= indent) break
+    body.push(line.slice(indent + 2))
+  }
+  return body.join('\n')
+}
+const versionScript = stepScript('Check the tag matches package.json')
+check(
+  'publish: the version-check step has no step-level `if`',
+  Boolean(versionScript),
+  versionScript ? '' : 'no runnable script found in the version-check step',
+)
+check(
+  'publish: the version-check step has no condition of its own',
+  !/^\s+if:\s/m.test(stepBody('Check the tag matches package.json')),
+  'a step-level `if` here would skip the check on a tag or run it wrongly on a manual trigger',
+)
+
+function findBash() {
+  /* `where.exe bash` on Windows finds System32's WSL shim first: it exists,
+     echoes nothing useful and always exits 1 because WSL is not installed.
+     Probe the known Git Bash locations before trusting anything on PATH, and
+     drop any candidate that cannot echo a sentinel. */
+  const candidates = [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'D:\\software\\Git\\bin\\bash.exe',
+  ]
+  try {
+    const where = process.platform === 'win32' ? 'where.exe' : 'which'
+    const located = execFileSync(where, ['bash'], { encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    for (const hit of located) {
+      if (process.platform === 'win32') {
+        const lower = hit.toLowerCase()
+        /* System32's bash.exe is the WSL shim, and WindowsApps' is a store
+           alias; neither runs a shell here. */
+        if (lower.includes('system32\\bash.exe') || lower.includes('windowsapps\\bash.exe')) continue
+      }
+      candidates.push(hit)
+    }
+  } catch {
+    /* fall through to the known locations */
+  }
+  if (process.platform !== 'win32') {
+    candidates.push('/bin/bash', '/usr/bin/bash')
+  }
+  for (const candidate of candidates) {
+    try {
+      const out = execFileSync(candidate, ['-c', 'echo dbmcp-bash-ok'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      if (out.includes('dbmcp-bash-ok')) return candidate
+    } catch {
+      /* try the next one */
+    }
+  }
+  return null
+}
+const bash = findBash()
+if (!bash) {
+  check('publish: a bash interpreter is available to run the version-check script', false,
+    'CI (ubuntu/macOS/windows) has bash on PATH; a local checkout needs Git Bash')
+} else {
+  const versionScratch = await mkdtemp(join(tmpdir(), 'dbmcp-version-'))
+  try {
+    await writeFile(join(versionScratch, 'package.json'), `${JSON.stringify({ version: '1.2.3' })}\n`)
+    const runVersion = (refType, refName) => {
+      try {
+        const out = execFileSync(bash, ['-c', versionScript], {
+          cwd: versionScratch,
+          env: { ...process.env, GITHUB_REF_TYPE: refType, GITHUB_REF_NAME: refName },
+          encoding: 'utf8',
+          timeout: 20_000,
+          windowsHide: true,
+        })
+        return { code: 0, out: `${out}`.trim() }
+      } catch (error) {
+        return {
+          code: error.status,
+          out: `${error.stdout || ''}${error.stderr || ''}`.trim(),
+        }
+      }
+    }
+    const match = runVersion('tag', 'v1.2.3')
+    check('publish: a tag whose version matches package.json passes', match.code === 0,
+      `exit ${match.code}: ${match.out}`)
+    check('publish: a matching tag still prints the publishing line', /publishing 1\.2\.3/.test(match.out),
+      match.out)
+
+    const wrong = runVersion('tag', 'v9.9.9')
+    check('publish: a tag whose version differs fails with exit 1', wrong.code === 1,
+      `exit ${wrong.code}: ${wrong.out}`)
+    check('publish: the mismatch names the tag and the package version',
+      /v9\.9\.9/.test(wrong.out) && /1\.2\.3/.test(wrong.out), wrong.out)
+
+    const branch = runVersion('branch', 'main')
+    check('publish: a non-tag run passes the version check and says why', branch.code === 0 &&
+      /skipping/i.test(branch.out), `exit ${branch.code}: ${branch.out}`)
+  } finally {
+    await rm(versionScratch, { recursive: true, force: true })
+  }
+}
 
 /**
  * The panel's Test button and an agent's `test_connection` call reach the same

@@ -27,8 +27,13 @@ report of each version in more detail.
   `npm publish` and the release check — so pressing "Run workflow" cut a real release. The
   two registry-touching steps now carry `if: github.event_name == 'push' && github.ref_type ==
   'tag'`; a manual run rehearses through `npm pack --dry-run` and stops. The ancestry check
-  deliberately keeps no `if` and still runs on every trigger. `dev/infra.test.mjs` fails if
-  either guard is removed or weakened.
+  deliberately keeps no `if` and still runs on every trigger. The tag/version check also has
+  no step-level condition: inside its script it compares only when `GITHUB_REF_TYPE` is `tag`
+  and otherwise prints the skip reason, so a manual run no longer dies there before reaching
+  the rehearsal. `dev/infra.test.mjs` executes that script for a matching tag, a mismatching
+  tag and a non-tag run, and fails if the guards or any of the three outcomes change.
+  A manual run of an *older* tag still checks out that tag's old workflow, which predates
+  these guards.
 - **The CLI did nothing at all when started through a symlinked or junctioned path.** The
   guard that decides "was this file run, or imported by a test?" compared the path it was
   given with the path ESM reports for itself. Those differ whenever an install goes through
