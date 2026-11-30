@@ -41,6 +41,22 @@ const FLAGS_WITH_VALUE = new Set(["runtime", "port", "client", "dbeaver"]);
 /** Switches that take no value. Anything else is a usage error. */
 const FLAGS_SWITCH = new Set(["help", "http", "print"]);
 
+/* Which flags each surviving command reads. A flag exists because one command
+   needed it, and passing it to another one is a mistake worth stopping: in 2.0.1
+   `--port` meant the *database* port for `add`/`edit`/`test` and the page port
+   for `ui`, so `client-config cursor --port 5432` looks like it configured
+   something and silently does nothing. Documenting the ownership alone would
+   leave that trap in place, so a foreign flag is a usage error instead.
+   `help` is accepted everywhere: it is the one flag that reads the same in every
+   position, and refusing it would only add a special case. */
+const FLAGS_PER_COMMAND = {
+  setup: new Set(["runtime", "help"]),
+  ui: new Set(["runtime", "port", "dbeaver", "help"]),
+  mcp: new Set(["runtime", "help"]),
+  "client-config": new Set(["runtime", "client", "http", "print", "help"]),
+  help: new Set(["runtime", "help"]),
+};
+
 /** Minimal parser: positional words, `--flag value`, and `--flag` booleans. */
 function parseArgs(argv) {
   const positional = [];
@@ -336,6 +352,13 @@ Usage: dsh-db-mcp <command> [options]
 Common options:
   --runtime <dir>            runtime directory (default $DSH_HOME/db-mcp)
   --port <n>                 ui only: a fixed port instead of a random one
+  --dbeaver <dir>            ui only: where to look for DBeaver connections
+  --print, --http            client-config only: preview, or the shared endpoint
+
+Each command accepts only its own flags, and a flag from another command is a
+usage error that names the command it belongs to. In 2.0.1 "--port" meant the
+database port for some commands and the page port for "ui", so a stray one looked
+like it did something. Nothing here listens on a port unless "ui" is running.
 
 Sources are added, tested and changed on the page: "ui" lists them with a Test
 button per row, so a connection can be checked before a client is pointed at
@@ -379,10 +402,60 @@ const MOVED_TO_THE_PAGE = new Set([
   "audit",
 ]);
 
+/** The command word, found before the parser runs. */
+function commandWord(argv) {
+  for (let index = 0; index < argv.length; index += 1) {
+    const token = argv[index];
+    if (!token.startsWith("--")) return token;
+    const body = token.slice(2);
+    if (body.includes("=")) continue;
+    if (FLAGS_WITH_VALUE.has(body)) index += 1;
+  }
+  return "";
+}
+
+/** Which command a flag belongs to, for the message on a foreign one. */
+const FLAG_OWNER = {
+  port: "ui",
+  dbeaver: "ui",
+  client: "client-config",
+  http: "client-config",
+  print: "client-config",
+};
+
 async function main() {
-  const { positional, flags } = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+
+  /* Deciding this before the parser is what makes `add --kind postgres …` read
+     the same as a bare `add`. Parsing first rejected `--kind` as unknown, so the
+     one line that explains the whole change never ran and the person got a flag
+     complaint about a command that no longer exists. Only the word goes into the
+     message — the rest of an old line may hold a password. */
+  const named = commandWord(argv);
+  if (MOVED_TO_THE_PAGE.has(named)) {
+    fail(
+      `${named} is not a command any more: sources are added, tested and changed on the page. Run "dsh-db-mcp ui" and use the buttons there.`,
+      2,
+    );
+  }
+
+  const { positional, flags } = parseArgs(argv);
   const command = positional[0] || (flags.help ? "help" : "");
   const rest = positional.slice(1);
+
+  const owned = FLAGS_PER_COMMAND[command];
+  if (owned) {
+    for (const name of Object.keys(flags)) {
+      if (owned.has(name)) continue;
+      const owner = FLAG_OWNER[name];
+      fail(
+        owner
+          ? `--${name} is not a ${command} flag: it belongs to "${owner}"`
+          : `--${name} is not a ${command} flag`,
+        2,
+      );
+    }
+  }
 
   const allowed = MAX_POSITIONAL[command];
   if (allowed !== undefined && rest.length > allowed) {
@@ -411,11 +484,8 @@ async function main() {
     case "client-config":
       return commandClientConfig(flags, rest);
     default:
-      if (MOVED_TO_THE_PAGE.has(command))
-        fail(
-          `${command} is not a command any more: sources are added, tested and changed on the page. Run "dsh-db-mcp ui" and use the buttons there.`,
-          2,
-        );
+      /* The retired words were answered above, before the parser ran. Reaching
+         this branch means the word was never a command at all. */
       stderr(`dsh-db-mcp: unknown command: ${command}`);
       stderr("");
       stderr(HELP);

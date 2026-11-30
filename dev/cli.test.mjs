@@ -175,6 +175,69 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
 }
 
 {
+  // A shell history holds the whole line, not just the word. These are the
+  // shapes 2.0.1 actually accepted; the answer must be about the command, not
+  // about a flag inside it, and no value may come back out.
+  const secret = 'OLD-FLAG-LEAK-CANARY'
+  const oldLines = [
+    ['add', ['--kind', 'postgres', '--host', '127.0.0.1', '--port', '5432', '--database', 'demo', '--user', 'demo', '--password-stdin']],
+    ['add', ['--kind=postgres', `--database=${secret}`]],
+    ['list', ['--json']],
+    ['list', ['--json', '--limit', '5']],
+    ['edit', ['shop', '--host', '127.0.0.1']],
+    ['remove', ['shop']],
+    ['rm', ['shop']],
+    ['test', ['shop']],
+    ['import', ['dbeaver', '--ids', 'a,b']],
+    ['allow-write', ['on']],
+    ['read-only', ['shop', 'off']],
+    ['allow-ddl', ['shop', 'on']],
+    ['audit', ['--limit', '5']],
+  ]
+  for (const [command, flags] of oldLines) {
+    const args = [command, ...flags]
+    const result = run(work, args)
+    const label = `${command} ${flags.join(' ')}`.slice(0, 40)
+    equal(`${label}: still a usage error`, result.status, 2)
+    check(`${label}: names the command, not a flag`, /is not a command any more/.test(result.err), result.err)
+    check(`${label}: points at the page`, /dsh-db-mcp ui/.test(result.err), result.err)
+    check(`${label}: does not complain about a flag instead`, !/unknown flag/.test(result.err), result.err)
+    check(`${label}: never echoes a value`, !(result.out + result.err).includes(secret))
+  }
+}
+
+{
+  // A flag that was never a command's own must not look like it configured
+  // something. 2.0.1 read `--port` as the database port for `add`/`test` and as
+  // the page port for `ui`, so `client-config cursor --port 5432` exited 0 and
+  // did nothing at all.
+  const cases = [
+    ['client-config', ['cursor', '--port', '5432'], 'ui'],
+    ['client-config', ['cursor', '--dbeaver', 'x'], 'ui'],
+    ['setup', ['--port', '5432'], 'ui'],
+    ['mcp', ['--port', '5432'], 'ui'],
+    ['ui', ['--client', 'cursor'], 'client-config'],
+  ]
+  for (const [command, rest, owner] of cases) {
+    const result = run(work, [command, ...rest])
+    const flag = rest.find((word) => word.startsWith('--'))
+    equal(`${command} ${flag}: is a usage error`, result.status, 2)
+    check(`${command} ${flag}: names the flag`, result.err.includes(flag), result.err)
+    check(`${command} ${flag}: names the command that owns it`, result.err.includes(`"${owner}"`), result.err)
+  }
+}
+
+{
+  // And the owner still works: the rule must not reject a legitimate flag.
+  const { flags } = parseArgs(['ui', '--port', '8770'])
+  equal('parse: ui keeps --port', flags.port, '8770')
+  const list = run(work, ['client-config'])
+  equal('flags: client-config without flags still lists', list.status, 0)
+  const helped = run(work, ['help'])
+  equal('flags: help is accepted', helped.status, 0)
+}
+
+{
   // An unknown word that was never a command still gets the plain answer.
   const result = run(work, ['frobnicate'])
   equal('unknown command: is a usage error', result.status, 2)
