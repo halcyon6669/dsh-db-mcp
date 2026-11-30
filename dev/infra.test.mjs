@@ -596,5 +596,71 @@ for (const file of ['ci.yml', 'publish.yml']) {
   )
 }
 
+/**
+ * Those two steps also assert on TEXT the CLI prints —
+ * `grep -qF 'unknown command: list'` and `grep -qF 'Usage: dsh-db-mcp'`. Text is
+ * the part this file could not see: a reworded HELP or a reshaped unknown-command
+ * line leaves the workflows grepping for a sentence the program no longer says,
+ * and the only place that shows up is the end of a tag push, after the version is
+ * spent. So the strings are read out of the workflows and each one has to match
+ * something `src/cli.js` can actually print: the HELP body, or the unknown-command
+ * template. A hole in a template (`${named}`) stands for anything, because the
+ * asserted string carries the concrete word — which word it is, and that it is
+ * still not a command, is already covered by DELIBERATE_PROBES above.
+ */
+const helpBody = (() => {
+  const opened = /\nconst HELP = `/.exec(cliSource)
+  if (!opened) return ''
+  const start = opened.index + opened[0].length
+  const end = cliSource.indexOf('`;', start)
+  return end === -1 ? '' : cliSource.slice(start, end)
+})()
+/* Only the branch that actually runs matters: `main()` answers an unknown word
+   before the parser, and `default:` further down keeps a backstop that cannot be
+   reached. Reading every `unknown command` template would let a rewording of the
+   reachable one pass on the strength of the unreachable one, so the templates are
+   taken from the decision itself. */
+const unknownTemplates = (() => {
+  const at = cliSource.indexOf('COMMANDS.has(named)')
+  if (at === -1) return []
+  const block = cliSource.slice(at, at + 600)
+  return [...block.matchAll(/stderr\(`([^`]*unknown command[^`]*)`\)/g)].map((m) => m[1])
+})()
+
+/* The hole in the unknown-command template is filled with each deliberate probe
+   word — the words DELIBERATE_PROBES already proved are not commands — and then
+   the workflow's assertion has to be a substring of the result. HELP is a block
+   of prose printed verbatim, so it is searched as it stands. */
+const printedUnknown = [...DELIBERATE_PROBES].flatMap((word) =>
+  unknownTemplates.map((template) => template.replace(/\$\{[^}]*\}/g, word)),
+)
+function cliCanPrint(text) {
+  if (helpBody.includes(text)) return true
+  return printedUnknown.some((line) => line.includes(text))
+}
+
+check(
+  'workflows: cli.js still prints both of those texts',
+  helpBody.length > 100 && unknownTemplates.length === 1,
+  `help body ${helpBody.length} chars, unknown-command templates in the decision: ${unknownTemplates.length}`,
+)
+
+const assertedText = new Set()
+for (const file of ['ci.yml', 'publish.yml']) {
+  const text = await readFile(join(root, '.github', 'workflows', file), 'utf8')
+  for (const match of text.matchAll(/grep -qF '([^']+)'/g)) assertedText.add(match[1])
+}
+check(
+  'workflows: the steps assert at least two different strings',
+  assertedText.size >= 2,
+  `found ${assertedText.size}: ${[...assertedText].join(' | ')}`,
+)
+const unprintable = [...assertedText].filter((text) => !cliCanPrint(text))
+check(
+  'workflows: every asserted string is one cli.js can print',
+  unprintable.length === 0,
+  unprintable.length ? `cli.js never prints: ${unprintable.map((t) => `'${t}'`).join(', ')}` : '',
+)
+
 console.log(`\n${pass}/${pass + fail} checks passed`)
 if (fail > 0) process.exitCode = 1
