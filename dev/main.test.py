@@ -1432,5 +1432,87 @@ class ConnectFailureReachesEveryTool(unittest.TestCase):
         self.assertGreaterEqual(health["unfinished"], 1, "the thread is still stuck in sleep")
 
 
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class ManualProbeGate(unittest.TestCase):
+    """`manual` only skips the retry window for the process the panel talks to.
+
+    The flag travels on the wire, so an agent or any outside client can send
+    exactly what the panel sends. The difference between them is not in the
+    request — it is in who started this process, which is what
+    `manual_probe_allowed` reads. These four cases are the four entry points.
+    """
+
+    def setUp(self):
+        import os
+
+        self.saved_env = os.environ.get(main.HOST_STDIO_MARKER)
+        self.saved_transport = main.ARGS.get("transport")
+
+        def restore():
+            if self.saved_env is None:
+                os.environ.pop(main.HOST_STDIO_MARKER, None)
+            else:
+                os.environ[main.HOST_STDIO_MARKER] = self.saved_env
+            main.ARGS["transport"] = self.saved_transport
+
+        self.addCleanup(restore)
+
+    def _started_by_host(self, transport="stdio", marker="1"):
+        import os
+
+        main.ARGS["transport"] = transport
+        if marker is None:
+            os.environ.pop(main.HOST_STDIO_MARKER, None)
+        else:
+            os.environ[main.HOST_STDIO_MARKER] = marker
+
+    def test_the_panel_press_is_honoured_in_the_host_stdio_child(self):
+        self._started_by_host()
+        self.assertTrue(main.manual_probe_allowed())
+
+    def test_an_outside_stdio_client_is_ignored(self):
+        # Same transport, but the client spawned main.py from its own config: no
+        # marker, so `manual` means nothing.
+        self._started_by_host(marker=None)
+        self.assertFalse(main.manual_probe_allowed())
+
+    def test_the_http_endpoint_is_ignored_even_with_the_marker(self):
+        # The marker is an environment variable, and anyone who can set it to run
+        # this process over a port could set it here too — so transport decides.
+        self._started_by_host(transport="streamable-http")
+        self.assertFalse(main.manual_probe_allowed())
+
+    def test_a_marker_that_is_not_exactly_one_is_ignored(self):
+        self._started_by_host(marker="0")
+        self.assertFalse(main.manual_probe_allowed())
+
+    def test_the_tool_forwards_the_flag_only_where_it_is_allowed(self):
+        """The gate has to reach `engines.probe`, not just exist."""
+
+        seen: list[bool] = []
+        saved_probe = main.engines.probe
+        saved_resolve = main.store.resolve
+
+        def fake_probe(profile, secret, manual=False):  # noqa: ANN001 - test stub
+            seen.append(manual)
+            return {"ok": True, "server": {}, "latencyMs": 1}
+
+        main.store.resolve = lambda datasource: ({"id": "shop", "kind": "sqlite", "name": "shop", "config": {}}, {})
+        main.engines.probe = fake_probe
+        try:
+            self._started_by_host()
+            main.test_connection("shop", manual=True)
+            self._started_by_host(marker=None)
+            main.test_connection("shop", manual=True)
+            self._started_by_host(transport="streamable-http")
+            main.test_connection("shop", manual=True)
+            self._started_by_host()
+            main.test_connection("shop")
+        finally:
+            main.engines.probe = saved_probe
+            main.store.resolve = saved_resolve
+        self.assertEqual(seen, [True, False, False, False])
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

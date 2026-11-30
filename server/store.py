@@ -543,7 +543,39 @@ def _connect_health_file_lock():
             pass
 
 
-def _pid_alive_windows(pid: int, kernel32=None) -> bool:
+_kernel32_cache = None
+_kernel32_lock = threading.Lock()
+
+
+def _load_kernel32():
+    """kernel32 loaded so `ctypes.get_last_error()` sees what OpenProcess set.
+
+    `ctypes.WinDLL(..., use_last_error=True)` makes ctypes save the thread's error
+    value itself after every call and hand it back through `get_last_error()`. It
+    has to be declared that way exactly once: `windll.kernel32` is a different
+    object and does not participate, so mixing the two would read whatever error
+    happened to be left over. The handle is cached because loading a DLL per probe
+    would be wasteful — the health file is read on every tool call.
+    """
+    global _kernel32_cache
+    with _kernel32_lock:
+        if _kernel32_cache is None:
+            import ctypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            # Win32 HANDLE is a pointer: the default c_int return type would
+            # truncate the top half of a 64-bit handle.
+            kernel32.OpenProcess.restype = ctypes.c_void_p
+            kernel32.OpenProcess.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+            kernel32.GetExitCodeProcess.restype = ctypes.c_int
+            kernel32.GetExitCodeProcess.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+            kernel32.CloseHandle.restype = ctypes.c_int
+            kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+            _kernel32_cache = kernel32
+        return _kernel32_cache
+
+
+def _pid_alive_windows(pid: int, kernel32=None, last_error=None) -> bool:
     """Ask Win32 whether this process is still running.
 
     `OpenProcess` failing has two very different reasons, and only one of them is
@@ -558,19 +590,24 @@ def _pid_alive_windows(pid: int, kernel32=None) -> bool:
     Anything unrecognised is treated as alive for the same reason the TTL exists:
     age is the backstop, and a wrong "dead" loses information that a wrong "alive"
     only keeps a few minutes longer.
-    """
-    if kernel32 is None:
-        import ctypes
 
-        kernel32 = ctypes.windll.kernel32
+    The error code has to be read through `ctypes.get_last_error()`, and that only
+    works when the library was loaded with `use_last_error=True`: ctypes keeps its
+    own copy of the thread's error value, and `kernel32.GetLastError()` is a plain
+    function call that ctypes may itself disturb. `OpenProcess` is also declared to
+    return a pointer — its default `c_int` return type truncates a 64-bit handle.
+    """
+    import ctypes
+
+    if kernel32 is None:
+        kernel32 = _load_kernel32()
+    read_error = last_error or ctypes.get_last_error
     PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
     ERROR_INVALID_PARAMETER = 87
     handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
     if not handle:
-        return kernel32.GetLastError() != ERROR_INVALID_PARAMETER
+        return read_error() != ERROR_INVALID_PARAMETER
     try:
-        import ctypes
-
         code = ctypes.c_ulong()
         if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
             return code.value == 259  # STILL_ACTIVE

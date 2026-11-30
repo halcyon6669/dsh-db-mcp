@@ -368,6 +368,49 @@ function sourceIdentity(kind, config, user) {
   return `${kind || ""}|${host}|${port}|${database}|${account}`;
 }
 
+/**
+ * Everything that decides where a password is sent.
+ *
+ * A stored password belongs to one connection: the engine, the endpoint, the
+ * database and the account. Change any of those and the old secret points at a
+ * different place, so it must not be used again — an edit that moves a source to
+ * another host would otherwise hand the previous host's password to a new one.
+ */
+export function credentialTarget(kind, config) {
+  const cfg = cleanRecord(config);
+  if (kind === "sqlite") {
+    const file = trimmed(cfg.file);
+    return `sqlite|${process.platform === "win32" ? file.toLowerCase() : file}`;
+  }
+  const nodes = hostsOf(cfg)
+    .map(
+      (entry) =>
+        `${trimmed(entry.host).toLowerCase()}:${entry.port || cfg.port || DEFAULT_PORTS[kind] || ""}`,
+    )
+    .sort()
+    .join(",");
+  const database = (
+    trimmed(cfg.database) ||
+    trimmed(cfg.serviceName) ||
+    trimmed(cfg.sid)
+  ).toLowerCase();
+  return `${kind || ""}|${nodes}|${database}|${trimmed(cfg.user).toLowerCase()}`;
+}
+
+/**
+ * Which password a connection probe should use.
+ *
+ * A password typed into the form wins over the stored one — that is the whole
+ * reason for typing it. The stored password stays an option only while the draft
+ * still points at the place it was saved for.
+ */
+export function probeCredential({ stored, supplied, moved }) {
+  const typed = typeof supplied === "string" && supplied !== "" ? supplied : "";
+  if (typed) return { secret: { password: typed }, source: "typed" };
+  if (stored && moved !== true) return { secret: stored, source: "stored" };
+  return { secret: null, source: "none" };
+}
+
 /** Connection settings minus anything credential-shaped. */
 function configToPublic(kind, config) {
   const cfg = cleanRecord(config);
@@ -1495,6 +1538,13 @@ export function createHost(options = {}) {
   const dbeaverRootsOf = Array.isArray(options.dbeaverRoots)
     ? options.dbeaverRoots
     : null;
+  /* A test-only seam. The endpoint tests have to assert on the password a
+     connection attempt was actually handed, not on the JSON around it, and the
+     only way to see that is to stand in for the probe. Deliberately a createHost
+     option: no HTTP payload, settings.json field or CLI flag can reach it, so a
+     client can never replace its own probe. */
+  const probeRemoteOf =
+    typeof options.probeRemote === "function" ? options.probeRemote : remoteProbe;
   const registryFile = join(dir, REGISTRY_FILE);
   const secretsFile = join(dir, SECRETS_FILE);
   /* Where this package keeps its own files. The panel shows the docs folder and
@@ -1664,7 +1714,10 @@ export function createHost(options = {}) {
    */
   async function sealSecrets(secrets) {
     const source = cleanRecord(secrets) ? secrets : {};
-    const key = await secretKey();
+    /* The key is read only when there is something to seal. Loading it is what
+       creates secret.key on disk, and a preview (`client-config --print`) must
+       not leave one behind for a runtime that was never used. */
+    let key = null;
     let changed = false;
     const next = {};
     for (const [id, entry] of Object.entries(source)) {
@@ -1681,6 +1734,7 @@ export function createHost(options = {}) {
           secretbox.isEnvelope(value)
         )
           continue;
+        if (!key) key = await secretKey();
         sealed[field] = secretbox.encrypt(key, value, id);
         changed = true;
       }
@@ -2515,12 +2569,16 @@ export function createHost(options = {}) {
        package on every start, so the entry survives an npm upgrade. The panel
        never passes `launcher`, so its behaviour is byte-for-byte unchanged. */
     if (entryOptions.launcher) {
-      await mkdir(dir, { recursive: true });
-      await writeFile(
-        launcherFile(),
-        launcherScript(),
-        "utf8",
-      );
+      /* A preview prints the entry it would write; it must not create the
+         launcher file or the runtime directory while doing so. */
+      if (entryOptions.preview !== true) {
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          launcherFile(),
+          launcherScript(),
+          "utf8",
+        );
+      }
       return {
         command: "node",
         args: [launcherFile(), "mcp"],
@@ -2673,7 +2731,10 @@ export function createHost(options = {}) {
     // stdio: command + args + env. TOML clients take a table, JSON clients an
     // entry under their own section.
     if (transport === "stdio") {
-      const stdio = await stdioEntry({ launcher: payload.launcher === true });
+      const stdio = await stdioEntry({
+        launcher: payload.launcher === true,
+        preview: payload.dryRun === true,
+      });
       if (payload.dryRun) {
         const entry =
           target.shape === "toml"
@@ -3230,24 +3291,47 @@ export function createHost(options = {}) {
     if (index >= 0) list[index] = profile;
     else list.push(profile);
 
+    /* A password belongs to the connection it was saved for. When an edit moves
+       the source somewhere else, the stored secret is not a password for the new
+       target any more, so it goes — silently keeping it would send the old
+       host's password to the new one on the next Test or query. */
+    const moved =
+      Boolean(existing) &&
+      credentialTarget(existing.kind, existing.config) !==
+        credentialTarget(profile.kind, profile.config);
+
     await writeRegistry(list);
 
     const secretChange = {};
-    if (normalized.password !== undefined) {
+    let nextSecrets = null;
+    if (normalized.password !== undefined || moved) {
       const { secrets } = await readSecrets();
-      if (normalized.password === "") {
+      nextSecrets = secrets;
+      if (moved && normalized.password !== "") {
+        /* Keep nothing from the old target; the saved value below is the one the
+           user typed for the new one. */
         if (secrets[profile.id]) {
           delete secrets[profile.id];
           secretChange.cleared = true;
         }
-      } else {
-        secrets[profile.id] = { password: normalized.password };
-        secretChange.saved = true;
+      }
+      if (normalized.password !== undefined) {
+        if (normalized.password === "") {
+          if (secrets[profile.id]) {
+            delete secrets[profile.id];
+            secretChange.cleared = true;
+          }
+        } else {
+          secrets[profile.id] = { password: normalized.password };
+          secretChange.saved = true;
+        }
       }
       await writeSecrets(secrets);
     }
+    if (moved) secretChange.moved = true;
+    if (moved && !secretChange.saved) secretChange.needsPassword = true;
 
-    const { secrets } = await readSecrets();
+    const { secrets } = nextSecrets ? { secrets: nextSecrets } : await readSecrets();
     return {
       status: 200,
       body: {
@@ -3333,7 +3417,7 @@ export function createHost(options = {}) {
         const stored = registry.datasources.find((item) => item.id === id);
         const result = await testProfile(stored, opened.secrets[id] || null, {
           probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
-          remote: remoteProbe,
+          remote: probeRemoteOf,
           // The batch Test button is a press as well: same rule, same flag.
           manual: true,
         });
@@ -3696,7 +3780,7 @@ export function createHost(options = {}) {
   async function testDatasource(payload) {
     const probeOptions = {
       probeTimeoutMs: Number(config.probeTimeoutMs) || 10_000,
-      remote: remoteProbe,
+      remote: probeRemoteOf,
       // Every route into this function is a person: the single-source Test button,
       // the batch action and the inline "test before saving" form all come from a
       // press in the panel. Nothing automatic calls it.
@@ -3709,6 +3793,10 @@ export function createHost(options = {}) {
       : null;
 
     let profile;
+    /* A draft that no longer points where the saved source pointed must not be
+       tested as that source: the server would resolve the stored secret from the
+       id and log in to the new host with the old password. */
+    let movedFromStored = false;
     if (payload.kind && payload.config) {
       const normalized = normalizeInput(
         { ...payload, id: id || "probe" },
@@ -3717,7 +3805,11 @@ export function createHost(options = {}) {
       if (normalized.error)
         return { status: 400, body: { ok: false, error: normalized.error } };
       profile = normalized.profile;
-      profile.id = (stored && stored.id) || null;
+      movedFromStored =
+        Boolean(stored) &&
+        credentialTarget(stored.kind, stored.config) !==
+          credentialTarget(profile.kind, profile.config);
+      profile.id = stored && !movedFromStored ? stored.id : null;
     } else if (stored) {
       profile = stored;
     } else {
@@ -3728,15 +3820,17 @@ export function createHost(options = {}) {
     }
 
     const { secrets } = await plainSecrets();
-    // An inline probe has no registry entry, so the password typed into the form
-    // is the only one available; a saved source keeps using its stored secret.
+    // A password typed into the form wins: it is the one the person just wrote.
+    // The stored secret is only an option while the draft still points at the
+    // place it was saved for.
     const supplied =
       typeof payload.password === "string" ? payload.password : "";
-    const secret = profile.id
-      ? secrets[profile.id]
-      : supplied
-        ? { password: supplied }
-        : null;
+    const credential = probeCredential({
+      stored: profile.id ? secrets[profile.id] : null,
+      supplied,
+      moved: false,
+    });
+    const secret = credential.secret;
     if (secret && secret.broken) {
       return {
         status: 200,
@@ -4495,6 +4589,8 @@ export function createHost(options = {}) {
       parseOracleUrl,
       mapDBeaverConnection,
       sourceIdentity,
+      credentialTarget,
+      probeCredential,
       hostsOf,
       endpointLabel,
       groupsAfterDelete,

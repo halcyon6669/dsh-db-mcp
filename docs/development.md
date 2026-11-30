@@ -75,6 +75,7 @@ node dev/build-client.mjs --check # fail if the committed client.js is stale
 npm run test:mcp      # real Python server, real SQLite; Oracle when its container is up
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
 npm run test:audit-entries # one audit line per entry point, three real Python processes
+npm run test:password-target # a password never follows a connection it was not meant for
 npm run test:cli      # the dsh-db-mcp command line, offline
 npm run test:manual   # the two offline probes' --self-check verdict rules
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
@@ -96,6 +97,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/p5.test.mjs` | settings, audit rotation, Python environment discovery |
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
+| `dev/password-target.test.mjs` | a stored password belongs to one connection: a save that changes engine, host, port, database or user deletes the envelope from `secrets.json` and reports `cleared`/`moved`/`needsPassword`, a password sent with that save is the one stored, and the probe is handed the typed password rather than the stored one. It asserts both halves — the file on disk and the password that reaches a recording `remote` — because a fix that only stopped writing the envelope would still send it on the next test |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/manual.test.mjs` | the two offline probes' verdict rules: `catalog-smoke.py --self-check` over its four recorded summaries (nothing read, fewer than asked, one table failed, all read) and `catalog-blackhole.py --self-check` over its three (raised, returned without timing out, reached the deadline). Exit code and case count are both asserted, so a rule that stops covering a case fails here. No database, no socket, no driver import |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
@@ -283,6 +285,17 @@ button, and a remembered answer is the one thing they are not asking for; if the
 attempt times out as well, `connect` arms the window again on its way out. An agent's
 call omits the flag and keeps obeying the window — that is the whole point of it.
 
+The flag travels on the wire, so the server cannot trust it: an agent or any outside
+client could send `manual: true` itself. Two things close that. The server honours the
+flag only in the process the Host started over stdio — `main.manual_probe_allowed()`
+asks for `DB_MCP_HOST_STDIO=1` *and* the stdio transport, which no HTTP child and no
+entry a client spawns for itself carries. And because that same child serves the DSH
+agent, the Host strips the flag from the agent's path before the call leaves
+(`tools.withoutManualPress` on `invoke`, plus `tools.agentParameters`, which removes
+the property from the published schema so a model does not even see it).
+`dev/manual-probe.test.mjs` drives all four entry points against a real server and a
+socket that accepts and then says nothing, and is in `npm test` and in the CI job.
+
 The counts land in `connect-health.json` and show up on the diagnostics page. Two
 processes write that file — the MCP server and a `bundle_cli.py` child the host spawns
 — so every mutation takes a lock file next to it (`msvcrt.locking` on Windows,
@@ -302,6 +315,16 @@ would delete a live process's entry on every read. So only a definite *absence* 
 as gone: `ProcessLookupError` on POSIX, `ERROR_INVALID_PARAMETER` (87) from
 `OpenProcess` on Windows. Any other failure — access denied, an error code we do not
 recognise — counts as **alive**, and the age TTL is what eventually clears the record.
+
+Reading that code correctly is the fiddly half. On Windows `store._load_kernel32()`
+loads `kernel32` through `ctypes.WinDLL(..., use_last_error=True)` and asks
+`ctypes.get_last_error()` for the code; calling `kernel32.GetLastError()` instead is
+itself a ctypes call that can overwrite the value being read, and `windll.kernel32` is
+a different object that does not participate in `use_last_error` at all. `OpenProcess`
+is also declared to return `c_void_p`, because its default `c_int` return type would
+truncate a 64-bit handle. `dev/store.test.py` covers both halves: fake kernel objects
+prove the branching, and three tests on `os.name == "nt"` drive the real WinDLL — a
+process we may not open (pid 4, access denied), a pid nobody has (87) and our own pid.
 
 All four are manual on purpose: they need a real engine or a deliberately broken peer,
 and none belongs in a suite that has to stay green on a machine with no database.
@@ -351,10 +374,10 @@ the packed tarball globally, starts the command it installed, and uninstalls it 
 
 Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
 copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
-includes the command line, `selftest`, the two manual probes' `--self-check` verdicts,
-the docs check and the changelog check, so those have no step of their own. Anything
-that starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because a
-failure there is best read on its own.
+includes the command line, `selftest`, the password-target and manual-probe suites, the
+two manual probes' `--self-check` verdicts, the docs check and the changelog check, so
+those have no step of their own. Anything that starts a Python child (`engines`, `mcp`,
+`audit-entries`) keeps one, because a failure there is best read on its own.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable
