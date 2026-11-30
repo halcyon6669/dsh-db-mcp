@@ -149,6 +149,21 @@ if (!sqlitePython) {
 }
 
 {
+  // Unknown options are a usage error, and the error names only the flag —
+  // never the value that followed it (it could be a password).
+  const result = run(work, ['add', '--password', 'top-secret-value'])
+  equal('parse: --password is rejected', result.status, 2)
+  check('parse: the unknown flag is named', /unknown flag: --password/.test(result.err), result.err)
+  check('parse: the value is never echoed', !/top-secret-value/.test(result.err + result.out), result.err)
+}
+
+{
+  const result = run(work, ['list', '--bogus=hidden-value'])
+  equal('parse: --flag=value with an unknown name is rejected', result.status, 2)
+  check('parse: the =value is never echoed', !/hidden-value/.test(result.err + result.out), result.err)
+}
+
+{
   const result = run(work, ['audit'])
   equal('audit: empty log exits 0', result.status, 0)
   check('audit: empty log names the file', /audit\.jsonl/.test(result.err))

@@ -170,6 +170,16 @@ const FLAGS_WITH_VALUE = new Set([
   "ids",
 ]);
 
+/** Switches that take no value. Anything else is a usage error. */
+const FLAGS_SWITCH = new Set([
+  "help",
+  "http",
+  "json",
+  "print",
+  "password-stdin",
+  "ids",
+]);
+
 /** Minimal parser: positional words, `--flag value`, and `--flag` booleans. */
 function parseArgs(argv) {
   const positional = [];
@@ -182,19 +192,27 @@ function parseArgs(argv) {
     }
     const body = token.slice(2);
     const equals = body.indexOf("=");
+    const name = equals >= 0 ? body.slice(0, equals) : body;
+    if (!FLAGS_WITH_VALUE.has(name) && !FLAGS_SWITCH.has(name)) {
+      /* Only the name goes into the error: a mistyped `--password SECRET`
+         must never echo the value it was given. */
+      fail(`unknown flag: --${name}`, 2);
+    }
     if (equals >= 0) {
-      flags[body.slice(0, equals)] = body.slice(equals + 1);
+      if (FLAGS_SWITCH.has(name))
+        fail(`--${name} does not take a value`, 2);
+      flags[name] = body.slice(equals + 1);
       continue;
     }
-    if (FLAGS_WITH_VALUE.has(body)) {
+    if (FLAGS_WITH_VALUE.has(name)) {
       const next = argv[index + 1];
       if (next !== undefined && !next.startsWith("--")) {
-        flags[body] = next;
+        flags[name] = next;
         index += 1;
         continue;
       }
     }
-    flags[body] = true;
+    flags[name] = true;
   }
   return { positional, flags };
 }
