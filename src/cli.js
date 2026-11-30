@@ -11,11 +11,11 @@
  * Nothing here listens on a port, and the `mcp` subcommand keeps stdout clean
  * for the protocol — diagnostics always go to stderr.
  */
-import { createHost } from "./host.js";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { execSync, spawn } from "node:child_process";
+import { createHost, isNpxCache, writeInstallPointer } from "./host.js";
+import { existsSync, realpathSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { homedir } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createInterface } from "node:readline";
 
@@ -255,7 +255,9 @@ async function commandSetup(flags) {
   if (env.packages) stderr(`packages: ${env.packages}`);
   // setup may be the first command a new install runs, and it knows where this
   // copy lives — record it so client-config does not have to be reached first.
-  if (!isNpxCache(PACKAGE_ROOT)) writeInstallPointer(host, PACKAGE_ROOT);
+  if (!isNpxCache(PACKAGE_ROOT)) {
+    writeInstallPointer(host.cli.dir, PACKAGE_ROOT, host.version);
+  }
   stdout("setup complete");
 }
 
@@ -788,85 +790,10 @@ async function commandUi(flags) {
  * recorded path for that mode and asks the running node instead. Recording the
  * mode is what lets the launcher tell those two cases apart.
  */
-/**
- * Which of the three ways this copy was installed: a global install, a
- * dependency of a project, or a source checkout somebody is editing.
- *
- * `fileURLToPath(new URL("..", …))` keeps a trailing separator on Windows, so
- * the path is normalised before it is compared with the global directories.
- */
-function installMode(packageRoot) {
-  const normalized = packageRoot.replace(/[\\/]+$/, "");
-  if (!normalized.endsWith(`${sep}node_modules${sep}dsh-db-mcp`)) return "source";
-  const modulesDir = dirname(normalized);
-  for (const root of globalModuleDirs()) {
-    if (samePath(root, modulesDir)) return "global";
-  }
-  return "project";
-}
-
-/** An npx cache directory is keyed by a hash and gets collected. */
-function isNpxCache(packageRoot) {
-  return /[\\/]_npx[\\/]/.test(packageRoot);
-}
-
-/** The global node_modules dirs of this node, npm first. */
-function globalModuleDirs() {
-  const roots = [];
-  try {
-    const out = execSync("npm root -g", {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    if (out) roots.push(out);
-  } catch {}
-  const binDir = dirname(process.execPath);
-  roots.push(
-    process.platform === "win32"
-      ? join(binDir, "node_modules")
-      : join(binDir, "..", "lib", "node_modules"),
-  );
-  return roots;
-}
-
-function samePath(a, b) {
-  const norm = (value) => {
-    let full = resolve(value);
-    // A global node_modules is often a junction (on Windows: node\ -> nvm\<ver>),
-    // so the two sides describe one directory under two spellings.
-    try {
-      full = realpathSync(full);
-    } catch {}
-    return process.platform === "win32" ? full.toLowerCase() : full;
-  };
-  return norm(a) === norm(b);
-}
-
-/**
- * Record where this copy lives so the launcher can find it after an upgrade
- * without the client config ever naming a version. An npx cache path is refused
- * by the launcher for the same reason it is refused in client-config.
- */
-function writeInstallPointer(host, packageRoot) {
-  const pointer = host.cli.installFile;
-  const record = {
-    packageRoot,
-    mode: installMode(packageRoot),
-    version: host.version,
-    platform: process.platform,
-    architecture: process.arch,
-    node: process.version,
-    updatedAt: new Date().toISOString(),
-  };
-  // A first run may not have created the runtime directory yet.
-  mkdirSync(dirname(pointer), { recursive: true });
-  writeFileSync(pointer, `${JSON.stringify(record, null, 2)}\n`, {
-    encoding: "utf8",
-    mode: 0o600,
-  });
-  return pointer;
-}
-
+/* `installMode`, `isNpxCache`, `globalModuleDirs`, `samePath` and
+   `writeInstallPointer` live in src/host.js, because the standalone page writes
+   client configs too and both front ends have to leave the same install.json
+   behind. They are imported at the top of this file; there is no second copy. */
 async function commandClientConfig(flags, positional) {
   const host = openHost(flags);
   const client = String(flags.client || positional[0] || "").trim();
@@ -929,7 +856,11 @@ async function commandClientConfig(flags, positional) {
     return;
   }
 
-  const pointer = writeInstallPointer(host, PACKAGE_ROOT);
+  /* The host wrote this while it wrote the entry — both front ends go through
+     the same call, so the page leaves the same pointer behind. Printing what it
+     returned rather than writing a second time keeps them from disagreeing. */
+  const pointer =
+    body.installPointer || writeInstallPointer(host.cli.dir, PACKAGE_ROOT, host.version);
   stdout(`${body.label}: ${body.transport} entry written`);
   stdout(`  file: ${body.file}`);
   if (body.transport === "stdio") {

@@ -261,11 +261,18 @@ export async function start(options = {}) {
 
   const host = await createHost({
     dir,
-    packageDir: packageRoot,
+    packageDir: options.packageDir ? resolve(String(options.packageDir)) : packageRoot,
     config: {},
     standalone: true,
     publish: false,
     ...(dbeaverRoots ? { dbeaverRoots } : {}),
+    /* Only a test passes this, and only so that configuring a client cannot
+       rewrite the machine's real `~/.claude.json` or `~/.cursor/mcp.json`. The
+       page itself never sees a way to choose where a client file lives. The
+       host expects a function (`clientTargets()`), not a list. */
+    ...(Array.isArray(options.clientTargets)
+      ? { clientTargets: () => options.clientTargets }
+      : {}),
   })
 
   const state = { lastSeen: Date.now(), sockets: new Set(), closed: false }

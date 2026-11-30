@@ -656,7 +656,13 @@ if (existsSync(sqliteFile)) {
   const setup = source.slice(source.indexOf('async function commandSetup'))
   const end = setup.indexOf('async function commandList')
   const body = end === -1 ? setup : setup.slice(0, end)
-  check('setup: records the install pointer', /writeInstallPointer\(host, PACKAGE_ROOT\)/.test(body))
+  /* The pointer writer is shared with the standalone page and lives in
+     src/host.js, so the call now names the runtime directory and the version. */
+  check(
+    'setup: records the install pointer',
+    /writeInstallPointer\(host\.cli\.dir, PACKAGE_ROOT, host\.version\)/.test(body),
+    body.slice(-400),
+  )
   check('setup: does not record an npx cache path', /isNpxCache\(PACKAGE_ROOT\)/.test(body))
 }
 

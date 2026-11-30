@@ -151,7 +151,9 @@ dsh-db-mcp client-config codex --print    # 只打印，不写
 | `codex` | `~/.codex/config.toml` |
 
 写入用的是面板 **Connect** 页同一份逻辑，所以已有文件里其他条目、注释和排版都保留，
-只替换 `dsh-db-mcp` 这一条。写两次也不会变成两条。
+只替换 `dsh-db-mcp` 这一条。写两次也不会变成两条。独立页面也走这同一个调用，所以页面
+上按一下和这里敲一行写出来的是同一条——包括下面那个 `install.json`，它先于需要它的
+条目写下去。
 
 `--http` 写的是共享端点（`http://127.0.0.1:8765/dsh-db-mcp`）而不是 stdio 条目。
 那个端点只在 DSH 拉起它时存在，所以没装 DSH 的机器上 stdio 形式才是可用的那个。

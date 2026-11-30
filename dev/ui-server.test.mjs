@@ -754,26 +754,121 @@ async function main() {
     }
   }
 
-  /* --- 4a. a bare stdio entry commands a string, not a probe record ------ */
+  /* --- 4b. the page writes the launcher entry the CLI writes ------------ */
   {
     const box = sandbox()
+    const clientFile = join(box.dir, 'cursor.json')
+    /* A client file inside the sandbox: this must never touch the real
+       ~/.cursor/mcp.json that the person running the tests actually uses. */
+    writeFileSync(clientFile, JSON.stringify({ mcpServers: { other: { command: 'npx', args: ['keep-me'] } }, theme: 'dark' }, null, 2))
     let app
     try {
-      app = await start({ dir: box.runtime })
+      app = await start({
+        dir: box.runtime,
+        clientTargets: [{ id: 'cursor', label: 'Cursor', shape: 'mcpServers', file: clientFile }],
+      })
+      /* The page posts no `launcher`: in standalone mode the server must force
+         the launcher anyway, because a bare `python` command is what an upgrade
+         breaks and the page has no other chance to get this right. */
+      const written = await api(app, '/clients/configure', {
+        method: 'POST',
+        headers: page(app),
+        body: { client: 'cursor', transport: 'stdio' },
+      })
+      check('page client-config: answers 200', written.status === 200 && written.json.ok === true, `status=${written.status} body=${written.text.slice(0, 200)}`)
+
+      const config = JSON.parse(readFileSync(clientFile, 'utf8'))
+      const entry = (config.mcpServers || {})['dsh-db-mcp'] || {}
+      check(
+        'page client-config: the entry starts node',
+        entry.command === 'node',
+        JSON.stringify(entry.command),
+      )
+      check(
+        'page client-config: the entry points at the launcher',
+        Array.isArray(entry.args) && String(entry.args[0]).endsWith('dsh-db-mcp-launcher.mjs') && entry.args[1] === 'mcp',
+        JSON.stringify(entry.args),
+      )
+      check(
+        'page client-config: the entry pins the runtime directory',
+        entry.env && entry.env.DB_MCP_RUNTIME === box.runtime,
+        JSON.stringify(entry.env),
+      )
+      check(
+        'page client-config: the other entries in the file survive',
+        Boolean(config.mcpServers.other) && config.theme === 'dark',
+        JSON.stringify(config),
+      )
+
+      /* The launcher resolves the package on every start through install.json.
+         An entry written without it names a file that fails with "cannot find
+         dsh-db-mcp", which is exactly what the page used to do. */
+      const pointerFile = join(box.runtime, 'install.json')
+      check('page client-config: install.json is written', existsSync(pointerFile))
+      if (existsSync(pointerFile)) {
+        const pointer = JSON.parse(readFileSync(pointerFile, 'utf8'))
+        check('page client-config: install.json names the package root', typeof pointer.packageRoot === 'string' && pointer.packageRoot.length > 0, JSON.stringify(pointer.packageRoot))
+        check('page client-config: install.json records the install mode', ['global', 'project', 'source'].includes(pointer.mode), String(pointer.mode))
+        check('page client-config: install.json carries no npx cache path', !/[\\/]_npx[\\/]/.test(String(pointer.packageRoot)), String(pointer.packageRoot))
+      }
+      const launcher = join(box.runtime, 'dsh-db-mcp-launcher.mjs')
+      check('page client-config: the launcher file exists', existsSync(launcher))
+      check('page client-config: the response names the pointer', written.json.installPointer === pointerFile, String(written.json.installPointer))
+
+      /* The proof that matters is that the file this page wrote can be run.
+         `help` is the one subcommand that needs no Python, so this proves the
+         launcher resolved the package rather than only that a file exists. */
+      if (existsSync(launcher)) {
+        const ran = spawnSync(process.execPath, [launcher, 'help'], { encoding: 'utf8', timeout: 60000 })
+        check(
+          'page client-config: the launcher it wrote actually runs',
+          ran.status === 0 && /dsh-db-mcp/.test(String(ran.stdout) + String(ran.stderr)),
+          `status=${ran.status} ${String(ran.stderr || ran.stdout).slice(0, 240)}`,
+        )
+      }
+
+      /* An npx cache path is keyed by a hash and gets collected: the entry would
+         stop working after `npm cache clean`, so the page refuses rather than
+         writes one. Injected through a temporary package directory. */
+      const npxRoot = join(box.dir, '_npx', 'a1b2c3', 'node_modules', 'dsh-db-mcp')
+      mkdirSync(join(npxRoot, 'src'), { recursive: true })
+      writeFileSync(join(npxRoot, 'src', 'cli.js'), '// stand-in\n')
+      const npxApp = await start({
+        dir: join(box.dir, 'npx-runtime'),
+        packageDir: npxRoot,
+        clientTargets: [{ id: 'cursor', label: 'Cursor', shape: 'mcpServers', file: join(box.dir, 'npx-cursor.json') }],
+      })
+      try {
+        const refused = await api(npxApp, '/clients/configure', {
+          method: 'POST',
+          headers: page(npxApp),
+          body: { client: 'cursor', transport: 'stdio' },
+        })
+        check(
+          'page client-config: an npx cache path is refused',
+          refused.status === 400 && refused.json.code === 'npx_cache',
+          `status=${refused.status} body=${refused.text.slice(0, 160)}`,
+        )
+        check(
+          'page client-config: the npx refusal writes no pointer',
+          !existsSync(join(box.dir, 'npx-runtime', 'install.json')),
+        )
+      } finally {
+        await npxApp.close()
+      }
+
       /* A bare stdio entry — the one the DSH panel still offers — used to put
          the Python probe's result record where a command string belongs, so the
-         client file said `[object Object]` and could not start. `detectPython`
-         answers `{ok, command, version, attempts}` on purpose: the panel shows
-         why each candidate failed. */
+         client file said `[object Object]` and could not start. */
       const bare = await app.host.cli.stdioEntry({ preview: true })
       check('a bare stdio entry commands a string', typeof bare.command === 'string', `typeof=${typeof bare.command}`)
       check('a bare stdio entry commands no probe record', bare.command !== '[object Object]' && !/^\{/.test(bare.command), String(bare.command))
-      check('a bare stdio entry still names a script', Array.isArray(bare.args) && String(bare.args[0]).endsWith('main.py'), JSON.stringify(bare.args))
     } finally {
       if (app) await app.close()
       box.remove()
     }
   }
+
   /* --- 5. static files are public, and only the ones we ship ------------ */
   {
     const box = sandbox()

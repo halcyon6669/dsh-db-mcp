@@ -22,19 +22,32 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **The page could write a client entry the launcher could not honour.** Pressing
+  **Connect** wrote the client file but not `install.json`, which is what the launcher
+  reads to find the package — so from a source checkout the entry failed with `cannot
+  find dsh-db-mcp`, and it happened to work only where a global install could be
+  rediscovered. The page also accepted an npx cache copy, whose path is keyed by a hash
+  and gets collected. `installMode`, `isNpxCache`, `globalModuleDirs`, `samePath` and
+  `writeInstallPointer` now live in `src/host.js` and `src/cli.js` imports them, so
+  `client-config` and the page are one implementation; the server forces the launcher in
+  standalone mode (the page no longer has to ask for it) and refuses an npx cache copy
+  with `400` and `code: "npx_cache"`. `dev/ui-server.test.mjs` drives the page and then
+  RUNS the launcher it wrote, so the entry is proved startable, not merely present.
 - **A bare stdio entry could carry the Python probe's result record as its command.**
   `detectPython` answers with `{ok, command, version, attempts}` — the panel shows why
   each candidate failed — and that record was used where a command string belongs, so a
   client config written without the launcher said `"[object Object]"` and could not
-  start. The record is unwrapped to its `command`, and the entry still falls back to
-  `"python"`.- **The standalone page could rewrite the settings DSH depends on.** It shares one
+  start. The record is unwrapped to its `command` and the entry still falls back to
+  `"python"`.
+- **The standalone page could rewrite the settings DSH depends on.** It shares one
   runtime directory with any DSH that uses it, and `POST /settings` accepted every field:
   the page could switch tools off and move the HTTP port, so a DSH install sharing the
   directory would start behaving differently because someone clicked in a page that runs
   without DSH. Those three fields — `disabledTools`, `httpEnabled`, `httpPort` — are now
   refused with `400` and `code: "dsh_only"` before anything is written, so the file is
   byte-for-byte unchanged; the fields the page does own (`allowWrite`, `auditLog`,
-  `limits`, `textPolicy`, `cost`, `catalog`) still write.- **The bulk "Writable" button handed over a whole selection without a word.** Every other
+  `limits`, `textPolicy`, `cost`, `catalog`) still write.
+- **The bulk "Writable" button handed over a whole selection without a word.** Every other
   widening in the standalone page asks for the confirmation word first — the global switch,
   a single row's read-only flag, the DDL switch, both form switches — but the bulk button
   posted `{action:'readOnly', readOnly:false}` on the click. The doors that grant power are
@@ -42,7 +55,8 @@ report of each version in more detail.
   a kind that is not on that list, and `dev/render.test.mjs` enumerates the list, checks the
   prompt and the button, and fails if a widening ever bypasses the word. Narrowing still
   runs on the click, and a DBeaver import still needs no word because every imported source
-  arrives read-only. (`client.parts/app.js`, `docs/cli.md`, `docs/cli.zh.md`.)- **`client-config --print` no longer writes anything.** It printed the entry it would
+  arrives read-only. (`client.parts/app.js`, `docs/cli.md`, `docs/cli.zh.md`.)
+- **`client-config --print` no longer writes anything.** It printed the entry it would
   install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
   directory and a `secret.key` beside it — so asking to look at a configuration for a
   runtime that did not exist yet left files behind in it. The preview now writes no client

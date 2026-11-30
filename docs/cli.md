@@ -168,7 +168,9 @@ does not even create the runtime directory. Everything it would write is on stdo
 
 The writers are the same ones the panel's **Connect** tab uses, so an existing file
 keeps its other entries, its comments and its formatting; only the `dsh-db-mcp` entry
-is replaced. Writing twice does not duplicate anything.
+is replaced. Writing twice does not duplicate anything. The standalone page goes
+through that same call, so a button there and this command produce the same entry —
+including the `install.json` below, which is written before the entry that needs it.
 
 `--http` writes the shared endpoint (`http://127.0.0.1:8765/dsh-db-mcp`) instead of a
 stdio entry. That endpoint only exists while DSH runs it, so on a machine without DSH
@@ -185,9 +187,9 @@ the stdio form is the useful one.
 ```
 
 Not a Python path, and not `src/cli.js` under a versioned directory: both would be
-frozen at the version that wrote them. (A bare stdio entry without the launcher is still
-available to the DSH panel, and its `command` is a string — the interpreter a probe
-reported — never the probe's own result record.) The launcher is a small script in the runtime
+frozen at the version that wrote them. (A bare stdio entry without the launcher is
+still available to the DSH panel and its `command` is a string — the interpreter path a
+probe reported — never the probe's own result record.) The launcher is a small script in the runtime
 directory that resolves the installed package **at every start** and then hands over to
 `dsh-db-mcp mcp`. It needs `node` on the client's `PATH` — the same Node that ran
 `npm install -g`.
