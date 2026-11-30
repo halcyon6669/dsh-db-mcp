@@ -21,7 +21,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { request } from 'node:http'
-import { createServer } from 'node:net'
+import { connect, createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -1048,8 +1048,77 @@ async function main() {
     }
   }
 
-  /* The browser half of the session is the part no HTTP test can reach: the
-     ticket lives in the URL fragment, the shell trades it for a header token,
+  /* --- 11. a malformed request may not end the process ------------------ */
+  {
+    /* This page listens on 127.0.0.1, which every other program on the machine
+       can reach. A request line that is not a URL used to throw inside the
+       request listener — before the Host check, outside any promise — so one
+       malformed request took the whole tool down. Each case below is a request
+       a real thing sends by accident, or an attacker sends on purpose. */
+    const box = sandbox()
+    let app
+    try {
+      app = await start({ dir: box.runtime })
+      const hostHeader = app.origin.replace(/^http:\/\//, '')
+
+      /** Write raw bytes, because `request()` normalises the path away. */
+      const malformed = (line) =>
+        new Promise((resolve) => {
+          const socket = connect(app.port, '127.0.0.1', () => {
+            socket.write(`${line}\r\nHost: ${hostHeader}\r\nconnection: close\r\n\r\n`)
+          })
+          let text = ''
+          socket.setTimeout(5000)
+          socket.on('data', (chunk) => {
+            text += String(chunk)
+          })
+          socket.on('timeout', () => {
+            socket.destroy()
+            resolve({ status: 0, line: 'timeout' })
+          })
+          socket.on('close', () => resolve({ status: Number((text.match(/^HTTP\/1\.1 (\d{3})/) || [0, 0])[1]), line: (text.split('\r\n')[0] || '').slice(0, 60) }))
+          socket.on('error', (error) => resolve({ status: 0, line: String(error.code) }))
+        })
+
+      const cases = [
+        ['//', 400],
+        ['//evil.example/path', 404],
+        ['http://evil.example/x', 404],
+        ['*', 404],
+        ['/?a=//b', 200],
+        ['/%zz', 404],
+        ['/\\..\\..\\windows', 404],
+        ['/C:/windows/win.ini', 404],
+        ['/plugins/db-mcp/api/../server/main.py', 404],
+      ]
+      for (const [line, expected] of cases) {
+        const answer = await malformed(`GET ${line} HTTP/1.1`)
+        check(
+          `GET ${line} is answered, not fatal`,
+          answer.status === expected,
+          `status=${answer.status} first=${answer.line}`,
+        )
+      }
+
+      /* A method the parser does not know reaches `clientError`, not the
+         handler; and a request line with a control character does too. */
+      const bogus = await malformed('BOGUS / HTTP/1.1')
+      check('an unknown method is answered', bogus.status === 400 || bogus.status === 501, `status=${bogus.status}`)
+
+      /* After all of that the page must still serve its own start URL — the
+         definition of "the process survived", which is the whole point. */
+      const still = await raw(app.port, { path: '/', headers: { host: hostHeader } })
+      check('the page still answers after malformed requests', still.status === 200, `status=${still.status}`)
+      const apiv = await api(app, '/health', { headers: page(app) })
+      check('the API still answers after malformed requests', apiv.status === 200, `status=${apiv.status}`)
+    } finally {
+      if (app) await app.close().catch(() => {})
+      box.remove()
+    }
+  }
+
+  /* The browser half of the session is the part no HTTP test can reach:
+     the ticket lives in the URL fragment, the shell trades it for a header token,
      and every request the panel makes has to carry that token without the panel
      knowing a token exists. `shell.js` is therefore RUN — in a context where
      `window` is the global the way it is in a browser — against a fake DOM and

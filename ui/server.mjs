@@ -302,9 +302,36 @@ export async function start(options = {}) {
     return true
   }
 
-  const server = createServer((request, response) => {
-    state.lastSeen = Date.now()
-    const pathname = new URL(request.url, 'http://127.0.0.1').pathname
+  /**
+   * The path, or null when the request line names something that is not a URL.
+   *
+   * `new URL("//", base)` throws, because `//` is a scheme-relative URL with an
+   * empty host. That throw used to happen straight inside the request listener
+   * — before the Host check, outside any promise — so a single malformed request
+   * took the whole process down. A page on localhost is reachable by every other
+   * program on the machine, so "one bad request kills the tool" is not a corner
+   * case.
+   */
+  function pathnameOf(request) {
+    const raw = typeof request.url === 'string' ? request.url : ''
+    if (!raw) return null
+    try {
+      return new URL(raw, 'http://127.0.0.1').pathname
+    } catch {
+      return null
+    }
+  }
+
+  async function handleRequest(request, response) {
+    const pathname = pathnameOf(request)
+    if (pathname === null) {
+      sendJson(response, 400, {
+        ok: false,
+        error: 'this is not a path this page can serve',
+        code: 'bad_url',
+      })
+      return
+    }
 
     if (!hostHeaderAllowed(request)) {
       sendText(response, 421, 'wrong Host header: this page only answers to 127.0.0.1 on its own port\n')
@@ -396,6 +423,38 @@ export async function start(options = {}) {
     }
 
     sendText(response, 404, `not found: ${pathname}\n`)
+  }
+
+  /**
+   * Nothing a request can do may end this process.
+   *
+   * The handler is async now, so a rejection would be unhandled; and a throw
+   * before the response started would otherwise surface as an uncaught
+   * exception. Both are answered as 500 and logged to stderr, because a page
+   * that dies is worse than a page that says it failed.
+   */
+  const server = createServer((request, response) => {
+    state.lastSeen = Date.now()
+    Promise.resolve(handleRequest(request, response)).catch((error) => {
+      const detail = String((error && error.message) || error)
+      process.stderr.write(`dsh-db-mcp ui: ${request.method} ${request.url} — ${detail}\n`)
+      if (response.headersSent) {
+        response.destroy()
+        return
+      }
+      try {
+        sendJson(response, 500, { ok: false, error: `the panel could not answer: ${detail}` })
+      } catch {
+        /* The socket is already gone; nothing left to tell. */
+      }
+    })
+  })
+
+  /* A request line the HTTP parser itself rejects (a bad method, a control
+     character) arrives here instead of at the handler. Answer, do not crash. */
+  server.on('clientError', (error, socket) => {
+    if (!socket.writable) return
+    socket.end('HTTP/1.1 400 Bad Request\r\nconnection: close\r\n\r\n')
   })
 
   /* A request that never completes must not hold the process open forever. */
