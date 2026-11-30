@@ -376,7 +376,7 @@ function sourceIdentity(kind, config, user) {
  * different place, so it must not be used again — an edit that moves a source to
  * another host would otherwise hand the previous host's password to a new one.
  */
-function credentialTarget(kind, config) {
+export function credentialTarget(kind, config) {
   const cfg = cleanRecord(config);
   if (kind === "sqlite") {
     const file = trimmed(cfg.file);

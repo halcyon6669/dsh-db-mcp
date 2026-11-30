@@ -11,7 +11,7 @@
  * Nothing here listens on a port, and the `mcp` subcommand keeps stdout clean
  * for the protocol — diagnostics always go to stderr.
  */
-import { createHost } from "./host.js";
+import { createHost, credentialTarget } from "./host.js";
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { execSync, spawn } from "node:child_process";
 import { homedir } from "node:os";
@@ -427,9 +427,30 @@ async function commandEdit(flags, positional) {
   if (!existing) fail(`unknown datasource: ${id}`);
   const payload = await collectDatasource(flags, existing);
   payload.id = id;
+
+  /* Moving a source to a different connection means the permissions granted on
+     the old one must not quietly carry over: writes and DDL were authorised for
+     that old host/database, not for the new one. Treat it like a fresh source —
+     read-only, no DDL — and say so on stdout so a script sees the change too. */
+  const targetChanged =
+    credentialTarget(existing.kind, existing.config) !==
+    credentialTarget(payload.kind, payload.config);
+  if (targetChanged) {
+    payload.readOnly = true;
+    payload.allowDdl = false;
+  }
+
   const body = unwrap(await host.cli.addDatasource(payload), "datasource save");
   const saved = body.datasource || body;
   stdout(`updated ${saved.id}`);
+  if (targetChanged) {
+    stdout(
+      "  connection target changed; write access reset (readOnly=true, allowDdl=false)",
+    );
+    stdout(
+      `  if writes are still needed, check the new connection, then: dsh-db-mcp allow-write on; dsh-db-mcp allow-ddl ${saved.id} on`,
+    );
+  }
   // The connection target moved, so the stored password no longer belongs to it.
   // Say so: the next `test` will otherwise fail for a reason that looks unrelated.
   if (body.secret && body.secret.needsPassword === true) {

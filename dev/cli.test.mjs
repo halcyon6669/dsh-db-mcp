@@ -264,6 +264,47 @@ if (existsSync(sqliteFile)) {
   }
 
   {
+    // A write-enabled source is moved onto a different database file. The
+    // permissions belonged to the old connection and must not carry over.
+    const first = path.join(work, 'shop.db')
+    const moved = path.join(work, 'shop-two.db')
+    if (existsSync(sqlitePython || '')) {
+      // The fixture interpreter built the original DB; reuse it for the second.
+      spawnSync(sqlitePython, [
+        '-c',
+        'import sqlite3,sys\nc=sqlite3.connect(sys.argv[1])\nc.execute("create table t(id integer primary key)")\nc.commit()\nc.close()\n',
+        moved,
+      ], { encoding: 'utf8' })
+    }
+    // Open writes directly in the registry: the CLI gate needs a TTY, which the
+    // test harness deliberately does not provide.
+    const registryFile = path.join(work, 'datasources.json')
+    const registry = JSON.parse(readFileSync(registryFile, 'utf8'))
+    const row = (registry.datasources || []).find((item) => item.id === 'shop')
+    if (row) {
+      row.readOnly = false
+      row.allowDdl = true
+      writeFileSync(registryFile, JSON.stringify(registry, null, 2), 'utf8')
+    }
+    const before = run(work, ['list', '--json'])
+    let beforeRow = null
+    try { beforeRow = JSON.parse(before.out).datasources.find((item) => item.id === 'shop') } catch {}
+    check('edit: fixture source is writable before the move', beforeRow && beforeRow.readOnly === false && beforeRow.allowDdl === true)
+
+    const result = run(work, ['edit', 'shop', '--file', moved])
+    equal('edit: moving the target exits 0', result.status, 0)
+    check('edit: reports the permission reset', /write access reset \(readOnly=true, allowDdl=false\)/.test(result.out), result.out)
+    const after = run(work, ['list', '--json'])
+    let afterRow = null
+    try { afterRow = JSON.parse(after.out).datasources.find((item) => item.id === 'shop') } catch {}
+    check('edit: readOnly restored on disk', afterRow && afterRow.readOnly === true)
+    check('edit: allowDdl cleared on disk', afterRow && afterRow.allowDdl === false)
+
+    // Restore the original file path for the tests that follow.
+    run(work, ['edit', 'shop', '--file', sqliteFile])
+  }
+
+  {
     const result = run(work, ['remove', 'shop'])
     equal('remove: exits 0', result.status, 0)
     check('remove: names what went', /removed shop/.test(result.out))
