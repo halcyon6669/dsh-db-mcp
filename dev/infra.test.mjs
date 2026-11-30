@@ -505,35 +505,94 @@ check(
 
 /**
  * The workflows install the packed tarball and then run the installed command.
- * Those lines are the only place in the repository that names a subcommand from
- * outside `src/cli.js`, so retiring a command leaves them behind: the CI job
- * died at "The installed command runs the installed package" with a bare
- * `exit code 2`, and the same stale line sat in the release workflow, where it
- * would have failed a tag push AFTER the version was already spent.
+ * Those lines are the only place in the repository that names a subcommand or a
+ * flag from outside `src/cli.js`, so retiring either one leaves them behind:
+ * the CI job died at "The installed command runs the installed package" with a
+ * bare `exit code 2`, and the same stale line sat in the release workflow, where
+ * it would have failed a tag push AFTER the version was already spent.
  *
- * The command list is read from `src/cli.js` itself rather than repeated here,
- * so this cannot drift from the real dispatch. Only subcommand calls are
- * checked — `--help`, the client name and the flags are not commands.
+ * Both lists are read out of `src/cli.js` — the dispatcher's `case` labels and
+ * the two flag sets — rather than repeated here, so these checks cannot drift
+ * from the real parser. A copy of the list in this file would have the same flaw
+ * as the copy in the workflow.
  */
 const cliSource = await readFile(join(root, 'src', 'cli.js'), 'utf8')
 const dispatch = cliSource.slice(cliSource.indexOf('async function main()'))
 const commands = new Set([...dispatch.matchAll(/case\s+"([^"]+)":/g)].map((m) => m[1]))
-/* `rm` is an alias of `remove`, not a separate word a workflow should use. */
+
+function flagSet(name) {
+  const block = new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`).exec(cliSource)
+  return new Set([...(block ? block[1] : '').matchAll(/"([^"]+)"/g)].map((m) => m[1]))
+}
+const flagsWithValue = flagSet('FLAGS_WITH_VALUE')
+const flagsSwitch = flagSet('FLAGS_SWITCH')
+const knownFlags = new Set([...flagsWithValue, ...flagsSwitch])
+
 check(
   'workflows: the command list came from the dispatcher, not a copy',
   commands.size >= 4 && commands.has('setup') && commands.has('client-config'),
   `found ${commands.size}: ${[...commands].join(', ')}`,
 )
+check(
+  'workflows: the flag lists came from the parser, not a copy',
+  flagsWithValue.has('runtime') && flagsSwitch.has('print') && flagsSwitch.has('help'),
+  `with-value: ${[...flagsWithValue].join(', ')} | switches: ${[...flagsSwitch].join(', ')}`,
+)
+
+/* A workflow line may name a command that no longer exists ON PURPOSE: the
+   retired `list` is invoked precisely so that the step can watch it fail, which
+   is what proves the reader is talking to this package and not an older one. So
+   the deliberate probes are named here, and the reverse is asserted too — a word
+   listed as a probe that is also a real command means the probe has rotted. */
+const DELIBERATE_PROBES = new Set(['list'])
+for (const word of DELIBERATE_PROBES) {
+  check(
+    `workflows: "${word}" is still retired, so probing it still means something`,
+    !commands.has(word),
+    `"${word}" is a real command again — drop it from DELIBERATE_PROBES and stop asserting its failure`,
+  )
+}
+
+/* A bare `dsh-db-mcp <word>` pattern is not enough: these workflows also say
+   `echo "dsh-db-mcp is still on PATH after uninstalling"` and
+   `npm view "dsh-db-mcp@${version}" … --prefer-online`, where the word after the
+   package name is English prose or a flag for npm. So an occurrence only counts
+   when it sits where a command starts — at the beginning of a shell command, or
+   right after `$(`, `|`, `&&` or `;`. Quoted prose never satisfies that. */
+const INVOCATION_LEAD = /(^|[|;]|&&|\$\()\s*$/
+function invocations(text) {
+  const found = []
+  for (const line of text.split('\n')) {
+    for (const match of line.matchAll(/dsh-db-mcp\s+([a-z][a-z-]*)/g)) {
+      if (!INVOCATION_LEAD.test(line.slice(0, match.index))) continue
+      found.push({ command: match[1], tail: line.slice(match.index) })
+    }
+  }
+  return found
+}
+
 for (const file of ['ci.yml', 'publish.yml']) {
   const text = await readFile(join(root, '.github', 'workflows', file), 'utf8')
-  const used = [...text.matchAll(/^\s*(\S*)dsh-db-mcp\s+([a-z][a-z-]*)/gm)]
-    .map((m) => m[2])
-    .filter((word) => !word.startsWith('-'))
-  const stale = used.filter((word) => !commands.has(word))
+  const calls = invocations(text)
+  const stale = calls
+    .map((call) => call.command)
+    .filter((word) => !commands.has(word) && !DELIBERATE_PROBES.has(word))
   check(
     `workflows: ${file} only calls subcommands that exist`,
     stale.length === 0,
     stale.length ? `no such command: ${[...new Set(stale)].join(', ')}` : '',
+  )
+
+  /* Flags are read from the invocation itself, not from the whole line: a grep
+     pattern or a comment on the same line names things the CLI never sees. */
+  const usedFlags = new Set(
+    calls.flatMap((call) => [...call.tail.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])),
+  )
+  const unknown = [...usedFlags].filter((flag) => !knownFlags.has(flag))
+  check(
+    `workflows: ${file} only passes flags the parser accepts`,
+    unknown.length === 0,
+    unknown.length ? `unknown flag: --${unknown.join(', --')}` : '',
   )
 }
 

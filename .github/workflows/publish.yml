@@ -181,11 +181,28 @@ jobs:
           fresh="${RUNNER_TEMP}/release-runtime"
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
-          # `list` was retired with the rest of the source commands. Asking for
-          # it has to fail, and that failure is also the cheapest proof that the
-          # command on PATH is THIS tarball rather than an older npm cache.
-          if dsh-db-mcp list --runtime "$fresh" > /dev/null 2>&1; then
-            echo "the installed package still answers the retired 'list' command"
+          # `list` was retired with the rest of the source commands. The answer
+          # must be the exact one src/cli.js gives from the `default` branch of
+          # `main()`: exit 2 plus that sentence. Anything else — an older package
+          # that still answers `list`, a typo (`unknown command`, also 2), a crash
+          # (1 or 3) — is a different failure and has to say so differently.
+          #
+          # `set +e` around the capture is deliberate: `var=$(cmd)` takes cmd's
+          # status, and under `set -e` a non-zero one would end the step before
+          # the comparison.
+          set +e
+          retired_output="$(dsh-db-mcp list --runtime "$fresh" 2>&1)"
+          retired_code=$?
+          set -e
+          if [ "$retired_code" -ne 2 ]; then
+            echo "the retired 'list' command exited ${retired_code}, expected 2"
+            echo "either PATH holds an older package, or the exit code moved:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
+          if ! printf '%s' "$retired_output" | grep -qF 'is not a command any more'; then
+            echo "the retired 'list' command exited 2 but did not say why:"
+            printf '%s\n' "$retired_output"
             exit 1
           fi
           dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"

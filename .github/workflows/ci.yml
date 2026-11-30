@@ -131,12 +131,30 @@ jobs:
           fresh="${RUNNER_TEMP}/ci-runtime"
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
-          # `list` was retired with the rest of the source commands, so asking
-          # for it now has to fail. That failure is also the cheapest proof that
-          # the shims on PATH reach THIS package rather than an older one npm
-          # left in a cache: the previous release answers it successfully.
-          if dsh-db-mcp list --runtime "$fresh" > /dev/null 2>&1; then
-            echo "the installed package still answers the retired 'list' command"
+          # `list` was retired with the rest of the source commands. Asking for
+          # it has to fail in one exact way: exit 2 and the sentence the program
+          # prints from the `default` branch of `main()` in src/cli.js. That is a
+          # much stronger claim than "it failed" — the previous release answers
+          # `list` successfully, a typo in the command name exits 2 with
+          # `unknown command`, and a crash exits 1 or 3. Only THIS package,
+          # reached through the shims on PATH, produces this pair.
+          #
+          # `set +e` around the capture is deliberate: `var=$(cmd)` takes cmd's
+          # status, and under `set -e` a non-zero one would end the step before
+          # we ever compare it.
+          set +e
+          retired_output="$(dsh-db-mcp list --runtime "$fresh" 2>&1)"
+          retired_code=$?
+          set -e
+          if [ "$retired_code" -ne 2 ]; then
+            echo "the retired 'list' command exited ${retired_code}, expected 2"
+            echo "either PATH holds an older package, or the exit code moved:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
+          if ! printf '%s' "$retired_output" | grep -qF 'is not a command any more'; then
+            echo "the retired 'list' command exited 2 but did not say why:"
+            printf '%s\n' "$retired_output"
             exit 1
           fi
           # The launcher the client config writes must find the package npm just
