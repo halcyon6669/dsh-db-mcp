@@ -341,8 +341,9 @@ Sources are added, tested and changed on the page: "ui" lists them with a Test
 button per row, so a connection can be checked before a client is pointed at
 it. Passwords are typed into the page, never onto a command line.
 
-Turning write access ON, taking a read-only lock off, or allowing DDL always
-asks for a confirmation word typed back. There is no flag that skips it.
+Turning write access ON, taking a read-only lock off, or allowing DDL happens on
+that page too, and each of those asks for a confirmation word typed back. No
+flag, option or subcommand here can do it without that word.
 
 "ui" needs no flags: it prints a one-time start link that is good for one page
 load, and stays in the foreground until Ctrl+C or 30 idle minutes.`;
