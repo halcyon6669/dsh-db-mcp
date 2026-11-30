@@ -55,6 +55,11 @@ Everything is stored under `--runtime <dir>` when you pass it, otherwise
 uses, so the file names and permissions in
 [runtime.md](runtime.md#runtime-layout) apply unchanged.
 
+Each command takes exactly the words the table shows. One too many is a usage error:
+it exits with code 2 before the runtime is opened, so nothing is created, changed or
+deleted, and the message tells you how many words the command takes. The surplus word
+itself is never printed back, because a word in the wrong place may be a password.
+
 ## Adding a source
 
 `add` asks only for what the flags do not already say, so both of these work:
@@ -95,6 +100,13 @@ target first, and when you change the engine, host, port, database or user it dr
 the stored password and tells you to enter it again; pressing Enter in that situation
 saves the new target without a password rather than sending the old one to a new
 server. A password you type during the same `edit` is the one that gets stored.
+
+A target change also resets the permissions, because they were granted for the old
+connection: the source becomes `readOnly=true` with `allowDdl=false`, and the command
+prints that reset. Getting writes back takes **two** steps on the new connection —
+`allow-write on` and `read-only <id> off` — since the global switch alone still leaves
+a read-only source refusing every write. `allow-ddl <id> on` is separate and optional:
+turn it on only if you actually need schema changes. The command prints exactly that.
 
 ## Testing
 

@@ -11,7 +11,12 @@
  * Nothing here listens on a port, and the `mcp` subcommand keeps stdout clean
  * for the protocol — diagnostics always go to stderr.
  */
-import { createHost, isNpxCache, writeInstallPointer } from "./host.js";
+import {
+  createHost,
+  credentialTarget,
+  isNpxCache,
+  writeInstallPointer,
+} from "./host.js";
 import { existsSync, realpathSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { homedir } from "node:os";
@@ -171,6 +176,16 @@ const FLAGS_WITH_VALUE = new Set([
   "dbeaver",
 ]);
 
+/** Switches that take no value. Anything else is a usage error. */
+const FLAGS_SWITCH = new Set([
+  "help",
+  "http",
+  "json",
+  "print",
+  "password-stdin",
+  "ids",
+]);
+
 /** Minimal parser: positional words, `--flag value`, and `--flag` booleans. */
 function parseArgs(argv) {
   const positional = [];
@@ -183,19 +198,27 @@ function parseArgs(argv) {
     }
     const body = token.slice(2);
     const equals = body.indexOf("=");
+    const name = equals >= 0 ? body.slice(0, equals) : body;
+    if (!FLAGS_WITH_VALUE.has(name) && !FLAGS_SWITCH.has(name)) {
+      /* Only the name goes into the error: a mistyped `--password SECRET`
+         must never echo the value it was given. */
+      fail(`unknown flag: --${name}`, 2);
+    }
     if (equals >= 0) {
-      flags[body.slice(0, equals)] = body.slice(equals + 1);
+      if (FLAGS_SWITCH.has(name))
+        fail(`--${name} does not take a value`, 2);
+      flags[name] = body.slice(equals + 1);
       continue;
     }
-    if (FLAGS_WITH_VALUE.has(body)) {
+    if (FLAGS_WITH_VALUE.has(name)) {
       const next = argv[index + 1];
       if (next !== undefined && !next.startsWith("--")) {
-        flags[body] = next;
+        flags[name] = next;
         index += 1;
         continue;
       }
     }
-    flags[body] = true;
+    flags[name] = true;
   }
   return { positional, flags };
 }
@@ -413,6 +436,19 @@ async function collectDatasource(flags, existing = null) {
 async function commandAdd(flags) {
   const host = openHost(flags);
   const payload = await collectDatasource(flags);
+  /* `add` is for new sources. The host save would happily overwrite an existing
+     row with the same id, which is exactly what `edit` is for — and is easy to
+     do by accident when copying a command. Refuse it explicitly instead. */
+  const wantedId = String(payload.id || "").trim();
+  if (wantedId) {
+    const listing = await host.cli.listDatasources();
+    if ((listing.datasources || []).some((row) => row.id === wantedId)) {
+      fail(
+        `${wantedId} already exists; use "dsh-db-mcp edit ${wantedId}" to change it.`,
+        2,
+      );
+    }
+  }
   const body = unwrap(await host.cli.addDatasource(payload), "datasource save");
   const saved = body.datasource || body;
   stdout(`added ${saved.id} (${saved.kind}: ${saved.target || ""})`.trim());
@@ -430,9 +466,36 @@ async function commandEdit(flags, positional) {
   if (!existing) fail(`unknown datasource: ${id}`);
   const payload = await collectDatasource(flags, existing);
   payload.id = id;
+
+  /* Moving a source to a different connection means the permissions granted on
+     the old one must not quietly carry over: writes and DDL were authorised for
+     that old host/database, not for the new one. Treat it like a fresh source —
+     read-only, no DDL — and say so on stdout so a script sees the change too. */
+  const targetChanged =
+    credentialTarget(existing.kind, existing.config) !==
+    credentialTarget(payload.kind, payload.config);
+  if (targetChanged) {
+    payload.readOnly = true;
+    payload.allowDdl = false;
+  }
+
   const body = unwrap(await host.cli.addDatasource(payload), "datasource save");
   const saved = body.datasource || body;
   stdout(`updated ${saved.id}`);
+  if (targetChanged) {
+    stdout(
+      "  connection target changed; write access reset (readOnly=true, allowDdl=false)",
+    );
+    // A source is read-only until readOnly itself is turned off, so the global
+    // switch alone would leave every write refused. Name both steps, and keep
+    // DDL apart from them: it is a second decision, not part of "enable writes".
+    stdout("  after checking the new connection, allow writes with:");
+    stdout("    dsh-db-mcp allow-write on");
+    stdout(`    dsh-db-mcp read-only ${saved.id} off`);
+    stdout(
+      `  schema changes are a separate, optional step: dsh-db-mcp allow-ddl ${saved.id} on (only if you need them)`,
+    );
+  }
   // The connection target moved, so the stored password no longer belongs to it.
   // Say so: the next `test` will otherwise fail for a reason that looks unrelated.
   if (body.secret && body.secret.needsPassword === true) {
@@ -638,8 +701,8 @@ async function commandPermission(flags, positional, field) {
           ]
         : [
             `${id} currently refuses schema changes.`,
-            "DDL does not need the global write switch, but the source must",
-            "not be read-only.",
+            "DDL needs the global write switch on, and the source must not",
+            "be read-only. Both are checked before any statement runs.",
           ],
       word: id,
     });
@@ -914,10 +977,45 @@ terminal. There is no flag that skips it.
 "ui" needs no flags: it prints a one-time start link that is good for one page
 load, and stays in the foreground until Ctrl+C or 30 idle minutes.`;
 
+/* How many positional words each command actually reads. A surplus one used to
+   be ignored outright: `list extra-junk` exited 0 and `test a b` only complained
+   about `a`, so a mistyped command looked like it worked. Anything beyond the
+   limit is now a usage error. Only the count goes into the message — a word in
+   the wrong place may be a password, and this program never echoes one. */
+const MAX_POSITIONAL = {
+  setup: 0,
+  list: 0,
+  add: 0,
+  edit: 1,
+  remove: 1,
+  rm: 1,
+  import: 1,
+  test: 1,
+  "allow-write": 1,
+  "read-only": 2,
+  "allow-ddl": 2,
+  audit: 0,
+  mcp: 0,
+  "client-config": 1,
+  help: 0,
+};
+
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
   const command = positional[0] || (flags.help ? "help" : "");
   const rest = positional.slice(1);
+
+  const allowed = MAX_POSITIONAL[command];
+  if (allowed !== undefined && rest.length > allowed) {
+    const expected =
+      allowed === 0
+        ? "no positional arguments"
+        : `at most ${allowed} positional argument${allowed === 1 ? "" : "s"}`;
+    fail(
+      `${command} takes ${expected} but ${rest.length} were given; nothing was run`,
+      2,
+    );
+  }
 
   if (!command || command === "help" || command === "--help" || command === "-h") {
     stdout(HELP);

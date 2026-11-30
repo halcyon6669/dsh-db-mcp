@@ -924,19 +924,23 @@ class ResourceLimits(unittest.TestCase):
         self.assertIsNone(connection.handlers[1][0])
 
     def test_the_progress_handler_stops_a_slow_statement(self):
-        engines.STATEMENT_TIMEOUT_MS = 1
+        # A wide limit, not a 1 ms one: the "fresh deadline must not interrupt"
+        # assertion compares against wall-clock time, and a loaded runner can
+        # spend more than a millisecond between arming the handler and calling
+        # it. At 1 ms this test failed on windows/node 24 while the same commit
+        # passed on the other five cells — a flake in the test, not in the code.
+        engines.STATEMENT_TIMEOUT_MS = 60_000
         cursor = FakeCursor(description=[("n",)], rows=[(1,)])
         connection = FakeSqliteConnection(cursor)
         engines.execute_sql(profile("sqlite"), connection, "select 1 as n", 200)
         handler = connection.handlers[0][0]
         self.assertEqual(handler(), 0, "a fresh deadline must not interrupt")
-        # Rewind the deadline instead of sleeping for it.
-        engines.STATEMENT_TIMEOUT_MS = 1
+        # Rewind the clock past the deadline instead of sleeping for it.
         import time as _time
 
         original = _time.monotonic
         try:
-            _time.monotonic = lambda: original() + 10
+            _time.monotonic = lambda: original() + 120
             self.assertEqual(handler(), 1)
         finally:
             _time.monotonic = original

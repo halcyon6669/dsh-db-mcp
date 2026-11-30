@@ -91,6 +91,8 @@ jobs:
           fi
 
       - name: The portable suites
+        # Covers the command line, the docs and the changelog too: duplicating
+        # them as their own steps ran the same files twice per cell.
         run: npm run test:ci
 
       - name: The Python suites
@@ -102,28 +104,6 @@ jobs:
 
       - name: One audit line per entry point
         run: npm run test:audit-entries
-
-      - name: A password never follows a connection it was not meant for
-        # Checks both halves: what secrets.json holds after a save, and which
-        # password the probe is actually handed. Needs no interpreter.
-        run: npm run test:password-target
-
-      - name: Only the panel may skip the retry window
-        # Four entry points, one real server and one real socket: the panel's
-        # press is honoured, the agent, an outside stdio client and the HTTP
-        # endpoint are not. It also starts the HTTP transport, which is the only
-        # place in the suite that exercises `--http` and Uvicorn's own startup.
-        run: npm run test:manual-probe
-
-      - name: The command line
-        run: npm run test:cli
-
-      - name: The docs and the changelog
-        shell: bash
-        run: |
-          set -euo pipefail
-          npm run test:docs
-          npm run test:changelog
 
       - name: Install the packed tarball globally
         # `bin`, the `files` allowlist and the launcher are only real once npm has

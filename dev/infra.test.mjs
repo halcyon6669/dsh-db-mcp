@@ -18,10 +18,10 @@
  *
  * Run through `npm test`.
  */
-import { execFile } from 'node:child_process'
-import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { execFile, execFileSync } from 'node:child_process'
+import { mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
@@ -251,6 +251,224 @@ check(
   /windowsHide:\s*false/.test(revealBody) && !/windowsHide:\s*true/.test(revealBody),
   revealBody ? 'revealDir spawns with windowsHide: false' : 'no revealDir body found',
 )
+
+/* The trusted publisher recorded on npmjs.org for this package leaves its
+   Environment field blank, and npm compares the `environment` claim inside the
+   OIDC token against that record. A job that declares `environment:` therefore
+   fails at the token exchange with a bare 404 — an error that reads like a
+   permissions problem and sends you looking in the wrong file entirely. The
+   workflow declared `environment: npm-publish` once; nobody noticed because
+   that line only fails on a real publish. This check is the alarm: declaring an
+   environment is a two-sided change, so it has to be deliberate, and the comment
+   beside the record has to say so. */
+const publishYml = await readFile(join(root, '.github', 'workflows', 'publish.yml'), 'utf8')
+const publishJob = publishYml.slice(publishYml.indexOf('\njobs:'))
+const declaredEnvironment = /^\s+environment:\s*(\S.*)$/m.exec(publishJob)
+check(
+  'publish: the job declares no environment the npm trust record does not have',
+  publishYml.includes('\njobs:') && !declaredEnvironment,
+  declaredEnvironment
+    ? `publish.yml declares "${declaredEnvironment[1].trim()}" — change the trusted publisher on npmjs.org in the same breath`
+    : '',
+)
+check(
+  'publish: the header still says the Environment field is blank',
+  /^#\s+Environment:\s*\(leave blank\)$/m.test(publishYml),
+  publishYml.includes('Environment:') ? 'header names an environment' : 'no Environment line in the header',
+)
+
+/* A tag can name any commit — a side branch, a squash that was never merged,
+   one that was force-pushed away. Publishing from such a commit spends the
+   version on a tarball no commit on `main` can reproduce, and the only repair
+   is another release. The workflow blocks that with `merge-base --is-ancestor`,
+   which is worth nothing if the step is quietly edited out, if the checkout
+   goes back to a shallow clone (then every tag looks unmerged), or if the
+   step is moved after the suites (then it fails late, after a long run).
+   Comparing byte offsets in the file text is enough to pin the ordering: the
+   ancestry step must appear before the first `npm run test:` in the file. */
+const ancestryStep = /- name: The tagged commit is on main\b/.exec(publishYml)
+const ancestryBody = ancestryStep
+  ? publishYml.slice(ancestryStep.index, publishYml.indexOf('- name:', ancestryStep.index + 10))
+  : ''
+check(
+  'publish: the tag has to name a commit on main',
+  Boolean(ancestryStep) && /git merge-base --is-ancestor/.test(ancestryBody),
+  ancestryStep ? 'step exists but does not call merge-base --is-ancestor' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the ancestry check runs before any test suite',
+  Boolean(ancestryStep) && ancestryStep.index < publishYml.search(/npm run test:/),
+  ancestryStep ? `step at byte ${ancestryStep.index}` : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the checkout fetches enough history to answer the ancestry check',
+  /uses: actions\/checkout@v\d+[\s\S]{0,400}?fetch-depth:\s*0/.test(publishYml),
+  'the default shallow clone would make every tag look unmerged',
+)
+
+/* A `workflow_dispatch` run is a rehearsal, not a release. It shares every
+   step with the tag push — including `npm publish` — so the two steps that
+   touch the registry must carry an `if` that is false for a manual run.
+   Checking the exact expression matters: `github.ref_type == 'tag'` alone is
+   true when someone chooses an old tag in the manual UI, and deleting the
+   guard would silently publish from a manual run. The ancestry check above is
+   deliberately exempt: it must still run on every trigger (it answers "not a
+   tag, nothing to compare" on a manual run), so no condition is added to it. */
+const publishGuard = "github.event_name == 'push' && github.ref_type == 'tag'"
+function stepBody(name) {
+  const match = new RegExp(`- name: ${name}\\b`).exec(publishYml)
+  if (!match) return ''
+  const next = publishYml.indexOf('- name:', match.index + 10)
+  return publishYml.slice(match.index, next < 0 ? publishYml.length : next)
+}
+const releaseOnly = ['Publish', 'Verify the release landed']
+for (const name of releaseOnly) {
+  const body = stepBody(name)
+  check(
+    `publish: ${name} runs only on a pushed tag`,
+    Boolean(body) && new RegExp(`^\\s+if:\\s*${publishGuard.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(body),
+    body ? 'the step is present but its `if` guard is missing or different' : `no step named ${name} in publish.yml`,
+  )
+}
+check(
+  'publish: the ancestry check has no condition of its own',
+  Boolean(ancestryBody) && !/^\s+if:\s/m.test(ancestryBody),
+  ancestryBody ? 'the ancestry step carries an `if` — it must run on every trigger' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the rehearsal still runs through npm pack --dry-run',
+  /npm pack --dry-run/.test(publishYml) &&
+    publishYml.search(/npm pack --dry-run/) < publishYml.search(/- name: Publish\b/),
+  'the dry run must come before the guarded publish step',
+)
+
+/* Reading the version-check step's YAML is not enough: the fix for a manual
+   run dying at this step lives INSIDE the script (`GITHUB_REF_TYPE != tag`
+   → print why and continue). So actually execute the script three times —
+   a matching tag, a mismatching tag and a non-tag run — with a disposable
+   package.json, and assert the three outcomes. A step with no `if` that still
+   compares on a manual run would fail the third case; a script that skips on
+   a real tag would fail the first two. */
+
+function stepScript(name) {
+  const lines = stepBody(name).split('\n')
+  const idx = lines.findIndex((line) => /^\s+run:\s*\|\s*$/.test(line))
+  if (idx < 0) return ''
+  const indent = (lines[idx].match(/^(\s*)/) || ['', ''])[1].length
+  const body = []
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i]
+    if (!line.trim()) {
+      body.push('')
+      continue
+    }
+    const lead = (line.match(/^(\s*)/) || ['', ''])[1].length
+    if (lead <= indent) break
+    body.push(line.slice(indent + 2))
+  }
+  return body.join('\n')
+}
+const versionScript = stepScript('Check the tag matches package.json')
+check(
+  'publish: the version-check step has no step-level `if`',
+  Boolean(versionScript),
+  versionScript ? '' : 'no runnable script found in the version-check step',
+)
+check(
+  'publish: the version-check step has no condition of its own',
+  !/^\s+if:\s/m.test(stepBody('Check the tag matches package.json')),
+  'a step-level `if` here would skip the check on a tag or run it wrongly on a manual trigger',
+)
+
+function findBash() {
+  /* `where.exe bash` on Windows finds System32's WSL shim first: it exists,
+     echoes nothing useful and always exits 1 because WSL is not installed.
+     Probe the known Git Bash locations before trusting anything on PATH, and
+     drop any candidate that cannot echo a sentinel. */
+  const candidates = [
+    'C:\\Program Files\\Git\\bin\\bash.exe',
+    'C:\\Program Files\\Git\\usr\\bin\\bash.exe',
+    'D:\\software\\Git\\bin\\bash.exe',
+  ]
+  try {
+    const where = process.platform === 'win32' ? 'where.exe' : 'which'
+    const located = execFileSync(where, ['bash'], { encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    for (const hit of located) {
+      if (process.platform === 'win32') {
+        const lower = hit.toLowerCase()
+        /* System32's bash.exe is the WSL shim, and WindowsApps' is a store
+           alias; neither runs a shell here. */
+        if (lower.includes('system32\\bash.exe') || lower.includes('windowsapps\\bash.exe')) continue
+      }
+      candidates.push(hit)
+    }
+  } catch {
+    /* fall through to the known locations */
+  }
+  if (process.platform !== 'win32') {
+    candidates.push('/bin/bash', '/usr/bin/bash')
+  }
+  for (const candidate of candidates) {
+    try {
+      const out = execFileSync(candidate, ['-c', 'echo dbmcp-bash-ok'], {
+        encoding: 'utf8',
+        timeout: 10_000,
+        windowsHide: true,
+      })
+      if (out.includes('dbmcp-bash-ok')) return candidate
+    } catch {
+      /* try the next one */
+    }
+  }
+  return null
+}
+const bash = findBash()
+if (!bash) {
+  check('publish: a bash interpreter is available to run the version-check script', false,
+    'CI (ubuntu/macOS/windows) has bash on PATH; a local checkout needs Git Bash')
+} else {
+  const versionScratch = await mkdtemp(join(tmpdir(), 'dbmcp-version-'))
+  try {
+    await writeFile(join(versionScratch, 'package.json'), `${JSON.stringify({ version: '1.2.3' })}\n`)
+    const runVersion = (refType, refName) => {
+      try {
+        const out = execFileSync(bash, ['-c', versionScript], {
+          cwd: versionScratch,
+          env: { ...process.env, GITHUB_REF_TYPE: refType, GITHUB_REF_NAME: refName },
+          encoding: 'utf8',
+          timeout: 20_000,
+          windowsHide: true,
+        })
+        return { code: 0, out: `${out}`.trim() }
+      } catch (error) {
+        return {
+          code: error.status,
+          out: `${error.stdout || ''}${error.stderr || ''}`.trim(),
+        }
+      }
+    }
+    const match = runVersion('tag', 'v1.2.3')
+    check('publish: a tag whose version matches package.json passes', match.code === 0,
+      `exit ${match.code}: ${match.out}`)
+    check('publish: a matching tag still prints the publishing line', /publishing 1\.2\.3/.test(match.out),
+      match.out)
+
+    const wrong = runVersion('tag', 'v9.9.9')
+    check('publish: a tag whose version differs fails with exit 1', wrong.code === 1,
+      `exit ${wrong.code}: ${wrong.out}`)
+    check('publish: the mismatch names the tag and the package version',
+      /v9\.9\.9/.test(wrong.out) && /1\.2\.3/.test(wrong.out), wrong.out)
+
+    const branch = runVersion('branch', 'main')
+    check('publish: a non-tag run passes the version check and says why', branch.code === 0 &&
+      /skipping/i.test(branch.out), `exit ${branch.code}: ${branch.out}`)
+  } finally {
+    await rm(versionScratch, { recursive: true, force: true })
+  }
+}
 
 /**
  * The panel's Test button and an agent's `test_connection` call reach the same

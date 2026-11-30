@@ -135,7 +135,12 @@ def main() -> int:
     parser.add_argument("--no-create", action="store_true", help="use the tables already there instead of creating them")
     parser.add_argument("--timeout-ms", type=int, default=0, help="total budget to pass to refresh (0 = none)")
     parser.add_argument("--json", action="store_true", help="print the numbers as JSON, for a log")
+    parser.add_argument("--self-check", action="store_true",
+                        help="check the exit-code rule against recorded summaries, no database")
     args = parser.parse_args()
+
+    if args.self_check:
+        return self_check()
 
     if args.password:
         os.environ["SMOKE_PASSWORD"] = args.password
@@ -171,11 +176,16 @@ def main() -> int:
     timings: list[tuple[str, float, str]] = []
     original = engines.describe_table
 
-    def timed(profile_arg, connection, table, schema=None):
+    # The signature has to match `engines.describe_table` member for member,
+    # `timeout_ms` included: `refresh` passes the per-table limit down on every
+    # call, and a wrapper that does not accept it turns every table into a
+    # `TypeError` counted as a failed read — the run then reports `checked 0`
+    # and says nothing about why.
+    def timed(profile_arg, connection, table, schema=None, timeout_ms=None):
         started = time.perf_counter()
         outcome = "ok"
         try:
-            return original(profile_arg, connection, table, schema)
+            return original(profile_arg, connection, table, schema, timeout_ms=timeout_ms)
         except Exception as error:  # noqa: BLE001 - the point of the run is to see failures
             outcome = engines._is_timeout(error) and "timeout" or f"{type(error).__name__}"
             raise
@@ -267,7 +277,76 @@ def main() -> int:
             print("  not enough successful reads to suggest anything")
 
     print(f"\nruntime dir (throwaway): {temp_runtime}")
-    return 0 if not failed else 1
+
+    problems = verdict(summary, args.tables, failed)
+    if problems:
+        print("\nSMOKE FAILED:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        if failed and all(outcome == "TypeError" for _, outcome in failed):
+            print("  every failure was a TypeError: the describe_table wrapper no longer"
+                  " matches engines.describe_table — check its signature", file=sys.stderr)
+        return 1
+    return 0
+
+
+def verdict(summary: dict, asked_tables: int, failed: list[tuple[str, str]]) -> list[str]:
+    """Why this run is not evidence, or an empty list when it is.
+
+    A run is evidence only if it read the tables it was asked for. Before this
+    check, a broken `describe_table` wrapper turned every table into a
+    `TypeError`, `checked` came back 0, the summary ended with "not enough
+    successful reads to suggest anything" — true, silent about the cause, and
+    exit code 0, so a log line looked like a pass.
+    """
+    problems: list[str] = []
+    if summary["checked"] == 0:
+        problems.append(f"no table was read at all (asked for {asked_tables})")
+    elif summary["checked"] != asked_tables:
+        problems.append(
+            f"read {summary['checked']} table(s), asked for {asked_tables}"
+            f" ({summary['asked']} went into the bundle)"
+            f" — pass --tables {summary['checked']} if that is the whole catalog"
+        )
+    if failed:
+        problems.append(
+            f"{len(failed)} table(s) failed to read, first was {failed[0][0]} ({failed[0][1]})"
+        )
+    return problems
+
+
+def self_check() -> int:
+    """The exit-code rule, on summaries that were written down once and kept.
+
+    No database: these are the shapes a real run printed. The first is the one
+    that used to exit 0 with `checked 0`.
+    """
+    cases = [
+        (
+            "the wrapper raised, so nothing was read",
+            {"checked": 0, "asked": 60}, 60, [("smoke_t0000", "TypeError")], 1,
+        ),
+        (
+            "only part of what was asked came back",
+            {"checked": 60, "asked": 60}, 600, [], 1,
+        ),
+        (
+            "the tables were read but one failed",
+            {"checked": 60, "asked": 60}, 60, [("smoke_t0007", "timeout")], 1,
+        ),
+        (
+            "every table asked for was read",
+            {"checked": 60, "asked": 60}, 60, [], 0,
+        ),
+    ]
+    failures = 0
+    for label, summary, asked, failed, wanted in cases:
+        count = 1 if verdict(summary, asked, failed) else 0
+        ok = count == wanted
+        failures += 0 if ok else 1
+        print(f"  {'ok  ' if ok else 'FAIL'} {label}: exit {count}")
+    print(f"self-check: {len(cases) - failures}/{len(cases)} verdicts as expected")
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
