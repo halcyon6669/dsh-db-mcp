@@ -990,10 +990,45 @@ Passwords are never taken from the command line: pipe one in with
 Turning write access ON always asks you to type a confirmation word at a
 terminal. There is no flag that skips it.`;
 
+/* How many positional words each command actually reads. A surplus one used to
+   be ignored outright: `list extra-junk` exited 0 and `test a b` only complained
+   about `a`, so a mistyped command looked like it worked. Anything beyond the
+   limit is now a usage error. Only the count goes into the message — a word in
+   the wrong place may be a password, and this program never echoes one. */
+const MAX_POSITIONAL = {
+  setup: 0,
+  list: 0,
+  add: 0,
+  edit: 1,
+  remove: 1,
+  rm: 1,
+  import: 1,
+  test: 1,
+  "allow-write": 1,
+  "read-only": 2,
+  "allow-ddl": 2,
+  audit: 0,
+  mcp: 0,
+  "client-config": 1,
+  help: 0,
+};
+
 async function main() {
   const { positional, flags } = parseArgs(process.argv.slice(2));
   const command = positional[0] || (flags.help ? "help" : "");
   const rest = positional.slice(1);
+
+  const allowed = MAX_POSITIONAL[command];
+  if (allowed !== undefined && rest.length > allowed) {
+    const expected =
+      allowed === 0
+        ? "no positional arguments"
+        : `at most ${allowed} positional argument${allowed === 1 ? "" : "s"}`;
+    fail(
+      `${command} takes ${expected} but ${rest.length} were given; nothing was run`,
+      2,
+    );
+  }
 
   if (!command || command === "help" || command === "--help" || command === "-h") {
     stdout(HELP);

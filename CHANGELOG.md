@@ -42,6 +42,15 @@ report of each version in more detail.
   exit with code 2 and the error names only the flag, never the value that
   followed it. Passwords still come only from a hidden prompt or
   `--password-stdin`.
+- **A surplus word where the command takes none is a usage error.** `list`, `audit`,
+  `help` and the other no-argument subcommands used to ignore whatever followed them,
+  and `edit`, `test`, `remove`, `allow-write`, `read-only`, `allow-ddl` and
+  `import dbeaver` read their first word and dropped the rest — so `list extra-junk`
+  exited 0 and `test a b` complained only about `a`, and a mistyped command looked
+  like it had worked. Every subcommand now knows how many positional words it reads;
+  one too many exits with code 2 before anything is opened, creates or deletes
+  nothing, and the message says how many words the command takes — never the value
+  that was given, because a word in the wrong place may be a password.
 - **The `allow-ddl` confirmation no longer says DDL skips the global write switch.**
   `server/engines.py` checks `allow_write()` before `readOnly`, so the old hint
   ("DDL does not need the global write switch") led people to enable DDL and then

@@ -148,6 +148,66 @@ if (!sqlitePython) {
   check('allow-write: reports off by default', /write switch: off/.test(result.out))
 }
 
+/* ------------------------------------------- surplus positional arguments */
+
+// A word in the wrong place used to be ignored outright — `list extra-junk`
+// exited 0 and `test a b` complained only about `a` — so a mistyped command
+// looked like it had worked. Each command now knows how many words it reads.
+// The value is never echoed: it may be a password.
+{
+  const secret = 'POSITIONAL-LEAK-CANARY'
+  const cases = [
+    ['list', 0],
+    ['setup', 0],
+    ['audit', 0],
+    ['help', 0],
+    ['mcp', 0],
+    ['edit', 1],
+    ['remove', 1],
+    ['test', 1],
+    ['allow-write', 1],
+    ['read-only', 2],
+    ['allow-ddl', 2],
+    ['client-config', 1],
+  ]
+  for (const [command, allowed] of cases) {
+    const args = [command, ...Array.from({ length: allowed }, (_, i) => `word${i}`), secret]
+    const result = run(work, args)
+    equal(`${command}: a surplus word is a usage error`, result.status, 2)
+    const said = result.out + result.err
+    check(`${command}: says how many it takes`, /positional argument/.test(said), said)
+    check(`${command}: does not run the command`, /nothing was run/.test(said), said)
+    check(`${command}: never echoes the surplus value`, !said.includes(secret), said)
+  }
+}
+
+{
+  // The rejection happens before any work: a surplus word on `add` must not
+  // create a data source, and on `remove` must not delete one.
+  const before = existsSync(path.join(work, 'datasources.json'))
+    ? readFileSync(path.join(work, 'datasources.json'), 'utf8')
+    : null
+  const added = run(work, ['add', '--kind', 'sqlite', '--file', 'nope.db', 'surplus'])
+  equal('add: surplus word is refused before anything is written', added.status, 2)
+  const after = existsSync(path.join(work, 'datasources.json'))
+    ? readFileSync(path.join(work, 'datasources.json'), 'utf8')
+    : null
+  check('add: registry untouched by the refused run', before === after)
+}
+
+{
+  // The exact counts each command does accept still work.
+  const listed = run(work, ['list'])
+  equal('list: still accepts no arguments', listed.status, 0)
+  const reported = run(work, ['allow-write'])
+  equal('allow-write: still accepts no argument', reported.status, 0)
+  const configs = run(work, ['client-config'])
+  equal('client-config: still prints the list with no argument', configs.status, 0)
+  const unknown = run(work, ['read-only', 'nope', 'off'])
+  equal('read-only: two words still reach the command', unknown.status, 1)
+  check('read-only: reached the datasource lookup', /unknown datasource: nope/.test(unknown.err))
+}
+
 {
   // Unknown options are a usage error, and the error names only the flag —
   // never the value that followed it (it could be a password).
