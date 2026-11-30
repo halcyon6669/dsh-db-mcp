@@ -22,7 +22,14 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
-- **The bulk "Writable" button handed over a whole selection without a word.** Every other
+- **The standalone page could rewrite the settings DSH depends on.** It shares one
+  runtime directory with any DSH that uses it, and `POST /settings` accepted every field:
+  the page could switch tools off and move the HTTP port, so a DSH install sharing the
+  directory would start behaving differently because someone clicked in a page that runs
+  without DSH. Those three fields — `disabledTools`, `httpEnabled`, `httpPort` — are now
+  refused with `400` and `code: "dsh_only"` before anything is written, so the file is
+  byte-for-byte unchanged; the fields the page does own (`allowWrite`, `auditLog`,
+  `limits`, `textPolicy`, `cost`, `catalog`) still write.- **The bulk "Writable" button handed over a whole selection without a word.** Every other
   widening in the standalone page asks for the confirmation word first — the global switch,
   a single row's read-only flag, the DDL switch, both form switches — but the bulk button
   posted `{action:'readOnly', readOnly:false}` on the click. The doors that grant power are

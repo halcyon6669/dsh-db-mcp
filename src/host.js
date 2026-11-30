@@ -4272,6 +4272,25 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/settings") {
+        /* Three of these fields only mean anything where DSH runs: the tool
+           switch is read by an agent that does not exist here, and the HTTP
+           endpoint is the one DSH's own stdio child would otherwise provide.
+           The runtime directory is shared, so writing them anyway would change
+           the behaviour of the DSH install sharing this directory — a page that
+           runs without DSH must not be able to reconfigure it. Refused before
+           `writeSettings` is called, so nothing reaches the file. */
+        const dshOnly = [
+          ["disabledTools", payload.disabledTools],
+          ["httpEnabled", payload.httpEnabled],
+          ["httpPort", payload.httpPort],
+        ].filter(([, value]) => value !== undefined).map(([field]) => field);
+        if (standalone && dshOnly.length > 0) {
+          return sendJson(response, 400, {
+            ok: false,
+            error: `this panel runs without DSH, so it cannot change ${dshOnly.join(", ")}`,
+            code: "dsh_only",
+          });
+        }
         const settings = await writeSettings({
           allowWrite: payload.allowWrite,
           auditLog: payload.auditLog,

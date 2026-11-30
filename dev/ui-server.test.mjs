@@ -695,6 +695,59 @@ async function main() {
       const tools = await api(app, '/tools', { headers: page(app) })
       check('the tool list still answers', tools.status === 200 && Array.isArray(tools.json.tools), `status=${tools.status}`)
       check('the tool list is not empty', Boolean(tools.json && tools.json.tools && tools.json.tools.length), `${tools.json && tools.json.tools && tools.json.tools.length}`)
+
+      /* The runtime directory is shared with any DSH sharing it. Three fields in
+         /settings only mean something where DSH runs — the tool switch is read by
+         an agent that does not exist here, and the HTTP endpoint is what DSH's own
+         stdio child provides — so the page must be refused and, more importantly,
+         the file must not change. A refusal that still wrote would be worse than
+         no refusal at all, because the page would look like it had failed. */
+      const settingsFile = join(box.runtime, 'settings.json')
+      /* Written first through the fields the page does own, so this compares
+         against a real file rather than against its absence. */
+      const seed = await api(app, '/settings', { method: 'POST', headers: page(app), body: { auditLog: true, allowWrite: false } })
+      check('settings: the fields it does own still write', seed.status === 200 && seed.json.ok === true, `status=${seed.status}`)
+      const before = existsSync(settingsFile) ? readFileSync(settingsFile, 'utf8') : null
+      check('settings: the file exists before the DSH-only attempt', before !== null)
+      for (const field of ['disabledTools', 'httpEnabled', 'httpPort']) {
+        const body = field === 'disabledTools' ? { disabledTools: ['query'] } : field === 'httpEnabled' ? { httpEnabled: false } : { httpPort: 9999 }
+        const answer = await api(app, '/settings', { method: 'POST', headers: page(app), body })
+        check(
+          `settings: ${field} is refused as DSH-only`,
+          answer.status === 400 && answer.json && answer.json.code === 'dsh_only',
+          `status=${answer.status} body=${answer.text.slice(0, 120)}`,
+        )
+      }
+      const mixed = await api(app, '/settings', {
+        method: 'POST',
+        headers: page(app),
+        body: { auditLog: true, disabledTools: [], httpPort: 8765 },
+      })
+      check(
+        'settings: one DSH-only field refuses the whole request',
+        mixed.status === 400 && mixed.json.code === 'dsh_only',
+        `status=${mixed.status} body=${mixed.text.slice(0, 140)}`,
+      )
+      const after = existsSync(settingsFile) ? readFileSync(settingsFile, 'utf8') : null
+      check('settings: the file is byte-for-byte unchanged', after === before, `${String(before).slice(0, 120)} -> ${String(after).slice(0, 120)}`)
+      /* `writeSettings` fills every known field, so the honest comparison is
+         "what the seed wrote" against "what is there now", not a guess about
+         which keys exist. */
+      const beforeJson = JSON.parse(before)
+      const afterJson = JSON.parse(after)
+      check(
+        'settings: the tool switch is untouched on disk',
+        JSON.stringify(afterJson.disabledTools) === JSON.stringify(beforeJson.disabledTools),
+        `${JSON.stringify(beforeJson.disabledTools)} -> ${JSON.stringify(afterJson.disabledTools)}`,
+      )
+      check('settings: the HTTP port is untouched on disk', afterJson.httpPort === beforeJson.httpPort, `${beforeJson.httpPort} -> ${afterJson.httpPort}`)
+      check('settings: the HTTP switch is untouched on disk', afterJson.httpEnabled === beforeJson.httpEnabled, `${beforeJson.httpEnabled} -> ${afterJson.httpEnabled}`)
+
+      /* After the refusals, the same field still works — the refusal is about
+         the DSH-only fields, not about refusing the route. */
+      const shared = await api(app, '/settings', { method: 'POST', headers: page(app), body: { auditLog: false } })
+      check('settings: the route still works after a refusal', shared.status === 200 && shared.json.ok === true, `status=${shared.status}`)
+      check('settings: that write reached the file', JSON.parse(readFileSync(settingsFile, 'utf8')).auditLog === false)
     } finally {
       if (app) await app.close()
       box.remove()

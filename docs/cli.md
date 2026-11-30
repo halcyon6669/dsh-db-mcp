@@ -293,9 +293,12 @@ is not the only thing standing in the way:
 | the session **scope** card | it keys off a DSH conversation id |
 | starting the shared HTTP endpoint | the plugin starts that for its own agent; standalone there is no long-lived process to host it |
 | writing an **http** client entry | same reason — only the launcher-based stdio entry is written |
+| setting `disabledTools`, `httpEnabled` or `httpPort` | those are read by DSH, and the runtime directory is shared with it |
 
 Asking for any of them directly gets `404` with `code: "dsh_only"` (or `400` for the
-http client entry), which is what a page that still had the button would have got.
+http client entry and for those three settings fields), which is what a page that still
+had the button would have got. The settings refusal happens before anything is written,
+so a DSH install sharing the directory finds its file untouched.
 
 ### Testing a source
 
