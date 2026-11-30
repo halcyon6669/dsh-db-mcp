@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-11-30
+
 ### Fixed
 - **A manual `publish.yml` run can no longer publish to npm.** The workflow is also
   `workflow_dispatch`-able, and that run shares every step with the tag push — including
@@ -1424,7 +1426,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...HEAD
+[2.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.10...v1.0.0
 [0.9.10]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.9...v0.9.10
 [0.9.9]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.8...v0.9.9
