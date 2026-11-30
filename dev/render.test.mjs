@@ -163,6 +163,61 @@ function render(name, factory, options) {
 
 const noop = () => {}
 
+/* Every door that hands a database over has to be listed, and every listed door
+   has to be reachable. The list lives in the source as data for exactly this
+   reason: the bulk "make writable" button once cleared read-only on a whole
+   selection with no word while the single-row switch beside it asked. */
+{
+  const { POWER_DOORS, powerDoor } = mod.__test
+  check('power doors: the list is exported', Array.isArray(POWER_DOORS))
+  check('power doors: six doors', POWER_DOORS.length === 6, `got ${POWER_DOORS.length}`)
+  check(
+    'power doors: ids are unique',
+    new Set(POWER_DOORS.map((door) => door.id)).size === POWER_DOORS.length,
+  )
+  check(
+    'power doors: every door says what it grants and what to type',
+    POWER_DOORS.every((door) => door.grants && door.word),
+  )
+  let refused = null
+  try {
+    powerDoor('not-a-door')
+  } catch (error) {
+    refused = String((error && error.message) || error)
+  }
+  check('power doors: an unlisted door refuses to ask', refused === 'unlisted power door: not-a-door', String(refused))
+  check('power doors: a listed door is returned', powerDoor('bulk-read-only').word === 'writable')
+
+  /* The guards in the source must all name a listed door — a typo or a new door
+     added in a hurry shows up here rather than in a widening nobody asked for. */
+  const unlisted = [...source.matchAll(/\b(?:setPendingDanger|askDanger)\(\{\s*kind: '([a-z-]+)'/g)]
+    .map((match) => match[1])
+    .filter((kind) => !POWER_DOORS.some((door) => door.id === kind))
+  check('power doors: no prompt uses an unlisted kind', unlisted.length === 0, unlisted.join(', '))
+  check(
+    'power doors: every listed kind is raised somewhere',
+    POWER_DOORS.every((door) => source.includes(`kind: '${door.id}'`)),
+  )
+}
+
+/* The bulk button is the door that was missing its word. It must hand the work
+   to bulkWritable(), which asks, rather than posting the widening itself. */
+{
+  const bulkBlock = source.slice(source.indexOf('const bulkWritable'), source.indexOf('const probe ='))
+  check('bulk writable: the widening is asked about', /askDanger\(\{/.test(bulkBlock))
+  check('bulk writable: the word is writable', /word: 'writable'/.test(bulkBlock))
+  check(
+    'bulk writable: the widening only runs after the word',
+    /run: \(\) => runBulk\('readOnly', \{ readOnly: false \}\)/.test(bulkBlock),
+  )
+  const callsInRenderBulk = source.slice(source.indexOf('const renderBulk'), source.indexOf('const renderSourceRow'))
+  check(
+    'bulk writable: the button no longer posts directly',
+    /onClick: \(\) => void bulkWritable\(\)/.test(callsInRenderBulk) &&
+      !/runBulk\('readOnly', \{ readOnly: false \}\)/.test(callsInRenderBulk),
+  )
+}
+
 const sqliteTree = render(
   'create form (sqlite)',
   () => SourceForm({ t, draft: emptyDraft(), editing: null, takenIds: [], onSaved: noop, onCancel: noop }),

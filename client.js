@@ -110,7 +110,10 @@ window.__ModuleLoader__.load({
         'danger.writableTitle': 'Make {name} writable',
         'danger.writableBody':
           '{name} will accept writes from the model on every schema it can see. Its stored password and stored flags do not change.',
-        'danger.ddlTitle': 'Allow DDL on {name}',
+        'danger.bulkTitle': 'Make {n} data sources writable',
+  'danger.bulkBody':
+    'Every selected source stops being read-only at once. The model may then write to all of them, not just one.',
+  'danger.ddlTitle': 'Allow DDL on {name}',
         'danger.ddlBody':
           '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
         'action.importSelected': 'Import selected',
@@ -791,7 +794,9 @@ window.__ModuleLoader__.load({
         'danger.writableTitle': '让 {name} 变为可写',
         'danger.writableBody':
           '{name} 将接受来自模型的写入，范围是它能看到的所有 schema。已存的口令和权限标记不变。',
-        'danger.ddlTitle': '允许 {name} 执行 DDL',
+        'danger.bulkTitle': '让 {n} 个数据源变为可写',
+  'danger.bulkBody': '选中的所有数据源会一次性解除只读。模型之后可以对它们全部写入，而不只是其中一个。',
+  'danger.ddlTitle': '允许 {name} 执行 DDL',
         'danger.ddlBody':
           '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
         'action.importSelected': '导入所选',
@@ -5081,6 +5086,45 @@ window.__ModuleLoader__.load({
       return source.readOnly === false
     }
 
+    /**
+     * Every door this page has that hands a database over.
+     *
+     * Written as data, not as a comment, because a comment cannot be tested and
+     * this list has already been wrong once: the bulk "make writable" button
+     * cleared read-only on a whole selection with no word, while the single-row
+     * switch right next to it asked. Each entry names the door, what it grants,
+     * and the word the operator has to type. `askDanger` refuses any kind that
+     * is not in here, so a new door cannot appear without being listed — and the
+     * offline tests enumerate this array instead of trusting the wording.
+     *
+     * Doors that NARROW power (read-only on, DDL off, deleting a source) are
+     * deliberately absent: they run on the click, because the safe direction
+     * does not need an accident guard.
+     */
+    const POWER_DOORS = Object.freeze([
+      { id: 'write', grants: 'every source becomes writable', word: 'allow-write' },
+      { id: 'read-only', grants: 'one source becomes writable', word: 'the source id' },
+      { id: 'allow-ddl', grants: 'one source may run DDL', word: 'the source id' },
+      { id: 'form-read-only', grants: 'a saved source becomes writable', word: 'the source id' },
+      { id: 'form-ddl', grants: 'a saved source may run DDL', word: 'the source id' },
+      { id: 'bulk-read-only', grants: 'a whole selection becomes writable', word: 'writable' },
+    ])
+
+    /**
+     * Look a door up, or refuse to ask at all.
+     *
+     * A door that is not in POWER_DOORS cannot raise a prompt, so forgetting to
+     * list one is a visible failure rather than a silent widening. The check
+     * throws instead of warning because a missing entry means the guard and the
+     * list disagree about how many doors this page has, and there is no safe
+     * guess about which one is right.
+     */
+    function powerDoor(id) {
+      const door = POWER_DOORS.find((item) => item.id === id)
+      if (!door) throw new Error(`unlisted power door: ${String(id)}`)
+      return door
+    }
+
     function TextInput(props) {
       return h('input', {
         className: 'dbmcp-input' + (props.invalid ? ' is-invalid' : ''),
@@ -5642,8 +5686,9 @@ window.__ModuleLoader__.load({
         const wasReadOnly = editing ? editing.readOnly !== false : true
         const willWiden = standalone && draft.readOnly !== true && wasReadOnly
         if (willWiden) {
+          powerDoor('form-read-only')
           setPendingDanger({
-            kind: 'writable',
+            kind: 'form-read-only',
             word,
             title: fmt(t('danger.writableTitle'), { name: draft.name || draft.id || draft.kind }),
             lines: [
@@ -5670,8 +5715,9 @@ window.__ModuleLoader__.load({
           return
         }
         const word = String(draft.id || '').trim() || 'allow-ddl'
+        powerDoor('form-ddl')
         setPendingDanger({
-          kind: 'allow-ddl',
+          kind: 'form-ddl',
           word,
           title: fmt(t('danger.ddlTitle'), { name: draft.name || draft.id || draft.kind }),
           lines: [
@@ -7474,6 +7520,26 @@ function groupTables(tables) {
         await runBulk('delete')
       }
 
+      /**
+       * The bulk button that hands several databases over at once.
+       *
+       * Narrowing the selection to read-only is one click; clearing read-only on
+       * a whole selection is the same widening the row switch asks about, only
+       * bigger, so it is asked the same way. Standalone only — `askDanger` runs
+       * the request straight through inside DSH, where the click stays a click.
+       */
+      const bulkWritable = () => {
+        if (selected.length === 0) return
+        const count = selected.length
+        askDanger({
+          kind: 'bulk-read-only',
+          word: 'writable',
+          title: fmt(t('danger.bulkTitle'), { n: count }),
+          lines: [fmt(t('danger.bulkBody'), { n: count }), t('danger.notABoundary')],
+          run: () => runBulk('readOnly', { readOnly: false }),
+        })
+      }
+
       const probe = async (source) => {        setProbing(source.id)
         try {
           const result = await apiPost('/datasources/test', { id: source.id })
@@ -7543,11 +7609,13 @@ function groupTables(tables) {
         }
       }
 
-      /* One place for the three widenings: the word to type, the lines that say
-         what it will do, and the action to run once the word matches. Standalone
-         only — inside DSH these three stay one click, because that panel is
-         already behind a window the user opened deliberately. */
+      /* One place for the widenings: the word to type, the lines that say what it
+         will do, and the action to run once the word matches. Standalone only —
+         inside DSH these stay one click, because that panel is already behind a
+         window the user opened deliberately. `powerDoor` refuses an unlisted
+         kind, so the list and the guards cannot drift apart. */
       const askDanger = (request) => {
+        powerDoor(request.kind)
         if (!standalone) {
           request.run()
           return
@@ -9434,7 +9502,7 @@ function groupTables(tables) {
               type: 'button',
               className: 'dbmcp-btn is-small',
               disabled: busy,
-              onClick: () => void runBulk('readOnly', { readOnly: false }),
+              onClick: () => void bulkWritable(),
             },
             t('bulk.readwrite'),
           ),
@@ -13354,6 +13422,10 @@ function groupTables(tables) {
            stray click and a writable database, so the offline tests drive it. */
         DangerConfirm,
         nextReadOnly,
+        /* Every way this page can hand a database over, in one place, so a test
+           can enumerate them instead of trusting a list in a comment. */
+        POWER_DOORS,
+        powerDoor,
         Card,
         Breadcrumbs,
         MainPanel,

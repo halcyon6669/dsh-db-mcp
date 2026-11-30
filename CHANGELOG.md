@@ -22,7 +22,15 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
-- **`client-config --print` no longer writes anything.** It printed the entry it would
+- **The bulk "Writable" button handed over a whole selection without a word.** Every other
+  widening in the standalone page asks for the confirmation word first — the global switch,
+  a single row's read-only flag, the DDL switch, both form switches — but the bulk button
+  posted `{action:'readOnly', readOnly:false}` on the click. The doors that grant power are
+  now listed as data in the page (`POWER_DOORS`), `askDanger` refuses to raise a prompt for
+  a kind that is not on that list, and `dev/render.test.mjs` enumerates the list, checks the
+  prompt and the button, and fails if a widening ever bypasses the word. Narrowing still
+  runs on the click, and a DBeaver import still needs no word because every imported source
+  arrives read-only. (`client.parts/app.js`, `docs/cli.md`, `docs/cli.zh.md`.)- **`client-config --print` no longer writes anything.** It printed the entry it would
   install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
   directory and a `secret.key` beside it — so asking to look at a configuration for a
   runtime that did not exist yet left files behind in it. The preview now writes no client

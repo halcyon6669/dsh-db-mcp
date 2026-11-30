@@ -33,7 +33,10 @@
         'danger.writableTitle': 'Make {name} writable',
         'danger.writableBody':
           '{name} will accept writes from the model on every schema it can see. Its stored password and stored flags do not change.',
-        'danger.ddlTitle': 'Allow DDL on {name}',
+        'danger.bulkTitle': 'Make {n} data sources writable',
+  'danger.bulkBody':
+    'Every selected source stops being read-only at once. The model may then write to all of them, not just one.',
+  'danger.ddlTitle': 'Allow DDL on {name}',
         'danger.ddlBody':
           '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
         'action.importSelected': 'Import selected',
@@ -714,7 +717,9 @@
         'danger.writableTitle': '让 {name} 变为可写',
         'danger.writableBody':
           '{name} 将接受来自模型的写入，范围是它能看到的所有 schema。已存的口令和权限标记不变。',
-        'danger.ddlTitle': '允许 {name} 执行 DDL',
+        'danger.bulkTitle': '让 {n} 个数据源变为可写',
+  'danger.bulkBody': '选中的所有数据源会一次性解除只读。模型之后可以对它们全部写入，而不只是其中一个。',
+  'danger.ddlTitle': '允许 {name} 执行 DDL',
         'danger.ddlBody':
           '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
         'action.importSelected': '导入所选',

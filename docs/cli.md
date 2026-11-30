@@ -308,11 +308,19 @@ attempts, not to stop a person — and in this mode it travels the same way, as 
 
 ### Typed words
 
-Three actions widen what the server may do, and in this page each of them asks for a
+Five actions widen what the server may do, and in this page each of them asks for a
 word to be typed first: turning **global writes** on (`allow-write`), clearing one
-source's **read-only** flag (its id), and allowing **DDL** on it (its id). The same
-words are what `allow-write on`, `read-only <id> off` and `allow-ddl <id> on` ask for,
-so the two front ends agree on what is being asked.
+source's **read-only** flag (its id), allowing **DDL** on it (its id), doing either of
+those from the create/edit form (the same id), and the bulk **Writable** button, which
+clears read-only on a whole selection at once (`writable`). The same words are what
+`allow-write on`, `read-only <id> off` and `allow-ddl <id> on` ask for, so the two front
+ends agree on what is being asked.
+
+The doors are listed as data in the page source (`POWER_DOORS`), and a prompt whose kind
+is not on that list refuses to appear at all, so a new way to hand a database over cannot
+be added without being listed — and tested. Narrowing — read-only back on, DDL off,
+deleting a source — never asks, because the safe direction needs no accident guard.
+Importing from DBeaver does not ask either: every imported source arrives read-only.
 
 This raises the bar against a stray click. It is **not** a security boundary: the page
 and the server run as the same user, and anything that user can run can post the same
