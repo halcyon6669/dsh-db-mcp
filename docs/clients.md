@@ -70,6 +70,15 @@ upgrade, an uninstall and a Node switch — there is no DSH there to re-write it
 [cli.md](cli.md#what-the-written-entry-starts) explains what it resolves and why an npx
 cache path is refused.
 
+**On a machine with no DSH, use the page instead of this tab.**
+[`dsh-db-mcp ui`](cli.md#the-management-page) serves the same panel from the package,
+with no plugin behind it: it writes the same files, it offers only the launcher-based
+stdio entry (there is no long-lived process here to host the endpoint above), and it
+refuses the three settings fields the plugin owns. Add and test the sources there first —
+a client entry pointing at a source nobody has opened is the usual way this goes wrong.
+
+![The Connect tab without DSH](../asset/ui-clients.png)
+
 The panel only lists a client when this platform has a configuration file for it,
 so on Linux Claude Desktop is absent.
 

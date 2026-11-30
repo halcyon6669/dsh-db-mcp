@@ -59,13 +59,11 @@ JetBrains Air 或任何支持 MCP 的客户端，把这个地址填进去同样�
 ```sh
 npm install -g dsh-db-mcp
 dsh-db-mcp setup                       # 找 Python、建 venv、装驱动
-dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
-dsh-db-mcp test demo
-dsh-db-mcp client-config cursor        # 写 ~/.cursor/mcp.json，保留它原有的其他条目
 dsh-db-mcp ui                          # 面板，开在浏览器里，监听回环端口
+dsh-db-mcp client-config cursor        # 写 ~/.cursor/mcp.json，保留它原有的其他条目
 ```
 
-`setup`、`add`/`list`/`edit`/`remove`、`import dbeaver`、`test`、`allow-write`、`read-only`、`allow-ddl`、`audit`、`mcp`、`ui`、`client-config` 动的是面板用的同一份 `~/.dsh/db-mcp` 文件，所以一台机器上想用面板、命令行或两者都用都行，不需要迁移任何东西。密码从不作为命令行参数——只来自隐藏输入或标准输入。开启写入需要交互终端并手输确认词，没有跳过它的参数。`ui` 就是把同一个面板从包里起来、后面没有 DSH：它打印一个一次性的链接，而只有 DSH 智能体在场才有意义的那些控件，页面里没有，服务端也会拒绝。[docs/cli.zh.md](docs/cli.zh.md) 是完整的一页，包括升级或卸载之后启动器去哪里找这个包。
+打开 `ui` 打印的链接，在页面里新增或导入数据源、点一下 **测试**，再回来跑 `client-config`。数据源的所有事情——新增、导入、编辑、删除、测试、以及每一次权限变更——都在那个页面里做，这样规则只有一份；过去和它们重叠的那几个命令已经去掉，现在会以用法错误退出并指向 `ui`。剩下的是 `setup`、`ui`、`mcp`、`client-config` 和 `help`，动的是面板用的同一份 `~/.dsh/db-mcp` 文件，所以一台机器上想用面板、命令行或两者都用都行，不需要迁移任何东西。密码在页面里输入，从不作为命令行参数；页面里每一次放宽权限都要手输确认词。`ui` 就是把同一个面板从包里起来、后面没有 DSH：它打印一个一次性的链接，而只有 DSH 智能体在场才有意义的那些控件，页面里没有，服务端也会拒绝。[docs/cli.zh.md](docs/cli.zh.md) 是完整的一页，包括升级或卸载之后启动器去哪里找这个包。
 
 ## 运行要求
 
@@ -157,7 +155,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | [docs/guide.zh.md](docs/guide.zh.md) | 面板操作：安装、连接串、导入、分组、结构浏览（中文） |
 | [docs/safety.zh.md](docs/safety.zh.md) | 三道闸门、DDL 开关，以及外部客户端仍受哪些约束（中文） |
 | [docs/clients.zh.md](docs/clients.zh.md) | HTTP 端点、接入其它客户端、工具清单（中文） |
-| [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行：setup、增删改查、导入、测试、权限、审计、`mcp`、`ui`、`client-config` —— 不用 DSH 的那条路（中文） |
+| [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行——`setup`、`ui`、`mcp`、`client-config`——以及 `ui` 打开的那张管理页，数据源都在那里管（中文） |
 | [docs/runtime.zh.md](docs/runtime.zh.md) | 运行时目录、Python 依赖、Docker 测试库、排错（中文） |
 | [docs/reference.md](docs/reference.md) | HTTP 接口、工具契约、注册表与设置文件、插件配置（英文） |
 | [docs/development.md](docs/development.md) | 目录结构、热重载、测试套件、发布流程（英文） |

@@ -173,6 +173,15 @@ report of each version in more detail.
   `dev/ui-server.test.mjs`, which drive the same rules through `/datasources/save`.
   (`src/cli.js`, `src/host.js`, `dev/cli.test.mjs`.)
 
+### Changed
+- **`cli.md` explains a page, not a command set.** Both language versions now open with
+  the five commands and spend the rest of the page on what the page does: adding and
+  importing a source, the Test button and the retry window, the three gates and the typed
+  words, and the audit log reached through the **Audit log** tab or the JSON-lines file
+  itself. The README quickstart has the same shape — `setup`, `ui`, then `client-config` —
+  because a quickstart that adds a source with a command would teach a command that no
+  longer exists. (`docs/cli.md`, `docs/cli.zh.md`, `README.md`, `README.zh.md`.)
+
 ## [2.0.1] - 2026-11-30
 
 ### Fixed
