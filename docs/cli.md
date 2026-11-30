@@ -71,7 +71,9 @@ steps meant a second copy of the permission rules, a second place to get the
 confirmation gate wrong, and tests that could not prove what the page does — so
 the page is the one place they happen, and the commands that used to shadow it
 (`add`, `list`, `edit`, `remove`, `test`, `import`, `allow-write`, `read-only`,
-`allow-ddl`, `audit`) answer with a usage error that points here.
+`allow-ddl`, `audit`) are no longer commands at all: the terminal answers them the
+way it answers any unknown word — `unknown command: <word>`, then this list, exit
+code 2.
 
 On Windows the executable is `dsh-db-mcp` under the npm prefix; in a shell that
 cannot see the global bin directory, `npx dsh-db-mcp --help` also works for a

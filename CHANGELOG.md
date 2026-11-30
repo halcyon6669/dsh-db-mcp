@@ -24,10 +24,12 @@ report of each version in more detail.
 ### Breaking
 - **Ten command-line commands are gone, and no flag can bring them back.** If a script,
   a Makefile or a shell history still calls `add`, `list`, `edit`, `remove`, `test`,
-  `import`, `allow-write`, `read-only`, `allow-ddl` or `audit`, this version answers with
-  exit code 2 and one sentence pointing at `dsh-db-mcp ui`. Nothing is written, no runtime
-  directory is created, and the word is never echoed back — an old line may carry a
-  password. The replacement for each one:
+  `import`, `allow-write`, `read-only`, `allow-ddl` or `audit`, this version answers
+  `dsh-db-mcp: unknown command: <word>`, prints the command list and exits 2. Nothing is
+  written, no runtime directory is created, and the rest of the line is never echoed back
+  — an old line may carry a password. The word is read before argument parsing, so
+  `add --kind postgres …` is answered about `add` rather than about `--kind`. The
+  replacement for each one:
 
   | 2.0.1 | now |
   | --- | --- |
@@ -47,8 +49,8 @@ report of each version in more detail.
   token the running `ui` handed to the browser, so it is not a drop-in replacement for a
   script that used `list --json`. A script that needs the list without the page should
   read `datasources.json` from the runtime directory, whose shape this version did not
-  change. Every retired word is caught before argument parsing, so `add --kind postgres …`
-  explains the move instead of complaining about `--kind`.
+  change. Nothing names the page in that message: an unknown word is answered the way any
+  other unknown word is, and `help` right below it lists the five commands that exist.
 - **A flag belongs to one command.** `--port` meant the database port for `add`/`test`
   in 2.0.1 and the page port for `ui`, so `client-config cursor --port 5432` exited 0 and
   did nothing at all. `--port` and `--dbeaver` now belong to `ui`, `--client`, `--http` and
@@ -197,12 +199,12 @@ report of each version in more detail.
   `readSettings` code through the web routes it always used. Keeping a second front end
   meant the permission rules existed twice — and they had already drifted once, when
   `edit` reset `readOnly`/`allowDdl` on a target change three releases before the panel
-  learned to. Every retired word exits with code 2 and one sentence pointing at
-  `ui`, rather than "unknown command", so a shell history from 2.0.1 gets an answer.
+  learned to. Every retired word is now simply an unknown command: exit 2, the name, and
+  the help text with the five commands that remain.
   The `host.cli` facade shrank to the six entries the remaining commands and the page
   need; `matchesConfirmWord` went with the commands, because the typed word is now only
   asked for in the page, where `POWER_DOORS` already lists every widening. `dev/cli.test.mjs`
-  keeps the argument parsing, the surplus-word rule, the retired-command answers, the
+  keeps the argument parsing, the surplus-word rule, the unknown-command answers, the
   whole launcher lab, the MCP handoff, the `client-config` writers and the `install.json`
   assertions; the data-source cases moved to `dev/target-change-permissions.test.mjs` and
   `dev/ui-server.test.mjs`, which drive the same rules through `/datasources/save`.

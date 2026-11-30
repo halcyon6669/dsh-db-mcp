@@ -60,7 +60,8 @@ dsh-db-mcp setup
 打开的**页面**里做，走的是这个包本来就有的同一批代码。过去为这些步骤再做一套终端前端，
 等于把权限规则抄两份、把确认闸门写错两次，再加上一堆证明不了页面行为的测试——所以现在
 页面是唯一入口，那几个和它重叠的命令（`add`、`list`、`edit`、`remove`、`test`、
-`import`、`allow-write`、`read-only`、`allow-ddl`、`audit`）会以用法错误退出，并指向这里。
+`import`、`allow-write`、`read-only`、`allow-ddl`、`audit`）现在根本不是命令：终端会像
+对待任何不认识的词一样回答 `unknown command: <词>`，接着打印这份列表，退出码 2。
 
 Windows 上可执行文件是 npm 前缀下的 `dsh-db-mcp`；如果 shell 看不到全局 bin 目录，
 `npx dsh-db-mcp --help` 也能看一眼，但请注意下面关于 npx 的警告。

@@ -96,8 +96,8 @@ dsh-db-mcp client-config cursor        # writes ~/.cursor/mcp.json, keeps its ot
 Open the link `ui` prints, add or import a source there, press **Test** on it, then come
 back for `client-config`. Sources are managed in the page — adding, importing, editing,
 deleting, testing and every permission change — because that way the rules live in one
-place; the commands that used to shadow those steps are gone and answer with a usage
-error pointing at `ui`. What is left is `setup`, `ui`, `mcp`, `client-config` and
+place; the commands that used to shadow those steps are gone, and the terminal answers
+them like any other unknown word. What is left is `setup`, `ui`, `mcp`, `client-config` and
 `help`, all driving the same `~/.dsh/db-mcp` files the panel does, so a machine can use
 either or both and nothing needs converting. Passwords are typed into the page, never
 onto a command line, and every widening of permission there asks for a word to be typed
