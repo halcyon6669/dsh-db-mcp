@@ -385,22 +385,11 @@ const MAX_POSITIONAL = {
   help: 0,
 };
 
-/* Commands that used to live here. Someone with an old script should learn
-   where the work went instead of reading a command table that no longer lists
-   it. Names only, never a value. */
-const MOVED_TO_THE_PAGE = new Set([
-  "add",
-  "list",
-  "edit",
-  "remove",
-  "rm",
-  "import",
-  "test",
-  "allow-write",
-  "read-only",
-  "allow-ddl",
-  "audit",
-]);
+/* The commands this program has. Anything else is answered as an unknown
+   command before the parser runs, so an old line like `add --kind postgres …`
+   reads as `unknown command: add` rather than as a complaint about `--kind`.
+   Only the word goes into the message: the rest of a line may hold a password. */
+const COMMANDS = new Set(["setup", "ui", "mcp", "client-config", "help"]);
 
 /** The command word, found before the parser runs. */
 function commandWord(argv) {
@@ -426,17 +415,16 @@ const FLAG_OWNER = {
 async function main() {
   const argv = process.argv.slice(2);
 
-  /* Deciding this before the parser is what makes `add --kind postgres …` read
-     the same as a bare `add`. Parsing first rejected `--kind` as unknown, so the
-     one line that explains the whole change never ran and the person got a flag
-     complaint about a command that no longer exists. Only the word goes into the
-     message — the rest of an old line may hold a password. */
+  /* `add`, `list` and the rest are not special any more: they are simply not
+     commands, so they take the same path as any other word this program does not
+     know. The decision is still made before the parser, because `add --kind
+     postgres …` should be answered about `add`, not about `--kind`. */
   const named = commandWord(argv);
-  if (MOVED_TO_THE_PAGE.has(named)) {
-    fail(
-      `${named} is not a command any more: sources are added, tested and changed on the page. Run "dsh-db-mcp ui" and use the buttons there.`,
-      2,
-    );
+  if (named && !COMMANDS.has(named)) {
+    stderr(`dsh-db-mcp: unknown command: ${named}`);
+    stderr("");
+    stderr(HELP);
+    process.exit(2);
   }
 
   const { positional, flags } = parseArgs(argv);
@@ -484,8 +472,9 @@ async function main() {
     case "client-config":
       return commandClientConfig(flags, rest);
     default:
-      /* The retired words were answered above, before the parser ran. Reaching
-         this branch means the word was never a command at all. */
+      /* Unreachable: an unknown word is answered before the parser runs. Kept as
+         a backstop so a future command added to COMMANDS without a case here
+         still fails instead of silently succeeding. */
       stderr(`dsh-db-mcp: unknown command: ${command}`);
       stderr("");
       stderr(HELP);

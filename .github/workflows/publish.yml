@@ -182,10 +182,11 @@ jobs:
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
           # `list` was retired with the rest of the source commands. The answer
-          # must be the exact one src/cli.js gives from the `default` branch of
-          # `main()`: exit 2 plus that sentence. Anything else — an older package
-          # that still answers `list`, a typo (`unknown command`, also 2), a crash
-          # (1 or 3) — is a different failure and has to say so differently.
+          # must be the exact one src/cli.js gives for any word it does not
+          # know: exit 2, `unknown command: list`, then the help text. Anything
+          # else — an older package that still answers `list`, a crash (1 or 3),
+          # or a page-pointing sentence this version no longer prints — is a
+          # different failure and has to say so differently.
           #
           # `set +e` around the capture is deliberate: `var=$(cmd)` takes cmd's
           # status, and under `set -e` a non-zero one would end the step before
@@ -200,8 +201,13 @@ jobs:
             printf '%s\n' "$retired_output"
             exit 1
           fi
-          if ! printf '%s' "$retired_output" | grep -qF 'is not a command any more'; then
-            echo "the retired 'list' command exited 2 but did not say why:"
+          if ! printf '%s' "$retired_output" | grep -qF 'unknown command: list'; then
+            echo "the retired 'list' command exited 2 but was not answered as an unknown command:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
+          if ! printf '%s' "$retired_output" | grep -qF 'Usage: dsh-db-mcp'; then
+            echo "the retired 'list' command exited 2 without printing the command list:"
             printf '%s\n' "$retired_output"
             exit 1
           fi

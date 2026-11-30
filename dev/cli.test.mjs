@@ -160,17 +160,20 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
 
 /* ------------------------------------------------------- retired commands */
 
-// Sources are managed on the page now. A person who has the old commands in
-// their shell history must be told what happened, not shown "unknown command",
-// and the answer must be a usage error rather than a partial run.
+// Sources are managed on the page now, so the old words are simply not commands.
+// They take the same path as any other unknown word — "unknown command" plus the
+// help text, exit 2 — because carrying a list of ten names to explain each one
+// only pays off for someone who upgrades while a script still holds them, and
+// this program has few enough of those to spend a message on. What still has to
+// hold: the answer is a usage error, nothing is run, and the word is the one
+// named rather than a flag inside the same line.
 {
   const retired = ['add', 'list', 'edit', 'remove', 'rm', 'import', 'test', 'allow-write', 'read-only', 'allow-ddl', 'audit']
   for (const command of retired) {
     const result = run(work, [command])
     equal(`${command}: is a usage error`, result.status, 2)
-    check(`${command}: says it is not a command any more`, /is not a command any more/.test(result.err), result.err)
-    check(`${command}: points at the page`, /dsh-db-mcp ui/.test(result.err), result.err)
-    check(`${command}: does not answer with "unknown command"`, !/unknown command/.test(result.err), result.err)
+    check(`${command}: says it is an unknown command`, result.err.includes(`unknown command: ${command}`), result.err)
+    check(`${command}: prints the command list`, /Usage: dsh-db-mcp/.test(result.err), result.err)
   }
 }
 
@@ -199,8 +202,7 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
     const result = run(work, args)
     const label = `${command} ${flags.join(' ')}`.slice(0, 40)
     equal(`${label}: still a usage error`, result.status, 2)
-    check(`${label}: names the command, not a flag`, /is not a command any more/.test(result.err), result.err)
-    check(`${label}: points at the page`, /dsh-db-mcp ui/.test(result.err), result.err)
+    check(`${label}: names the command, not a flag`, result.err.includes(`unknown command: ${command}`), result.err)
     check(`${label}: does not complain about a flag instead`, !/unknown flag/.test(result.err), result.err)
     check(`${label}: never echoes a value`, !(result.out + result.err).includes(secret))
   }
@@ -238,10 +240,17 @@ const work = mkdtempSync(path.join(tmpdir(), 'dbmcp-cli-test-'))
 }
 
 {
-  // An unknown word that was never a command still gets the plain answer.
+  // An unknown word that was never a command gets the same answer, and so does
+  // a word that only looks like one (`--port` before the command must not be
+  // mistaken for it).
   const result = run(work, ['frobnicate'])
   equal('unknown command: is a usage error', result.status, 2)
   check('unknown command: says so', /unknown command: frobnicate/.test(result.err), result.err)
+
+  const flagFirst = run(work, ['--runtime', work, 'frobnicate'])
+  equal('unknown command after a value flag: is a usage error', flagFirst.status, 2)
+  check('unknown command after a value flag: says so', /unknown command: frobnicate/.test(flagFirst.err), flagFirst.err)
+  check('unknown command after a value flag: the value is not the word', !/unknown command: .*dbmcp-cli-test/.test(flagFirst.err), flagFirst.err)
 }
 
 /* ---------------------------------------------------------- client config */
