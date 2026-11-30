@@ -131,7 +131,14 @@ jobs:
           fresh="${RUNNER_TEMP}/ci-runtime"
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
-          dsh-db-mcp list --runtime "$fresh"
+          # `list` was retired with the rest of the source commands, so asking
+          # for it now has to fail. That failure is also the cheapest proof that
+          # the shims on PATH reach THIS package rather than an older one npm
+          # left in a cache: the previous release answers it successfully.
+          if dsh-db-mcp list --runtime "$fresh" > /dev/null 2>&1; then
+            echo "the installed package still answers the retired 'list' command"
+            exit 1
+          fi
           # The launcher the client config writes must find the package npm just
           # installed, with no path baked in that a later upgrade would strand.
           dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"

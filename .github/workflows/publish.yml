@@ -181,7 +181,13 @@ jobs:
           fresh="${RUNNER_TEMP}/release-runtime"
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
-          dsh-db-mcp list --runtime "$fresh"
+          # `list` was retired with the rest of the source commands. Asking for
+          # it has to fail, and that failure is also the cheapest proof that the
+          # command on PATH is THIS tarball rather than an older npm cache.
+          if dsh-db-mcp list --runtime "$fresh" > /dev/null 2>&1; then
+            echo "the installed package still answers the retired 'list' command"
+            exit 1
+          fi
           dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"
           cat "${RUNNER_TEMP}/entry.txt"
           grep -q 'dsh-db-mcp-launcher.mjs' "${RUNNER_TEMP}/entry.txt"
