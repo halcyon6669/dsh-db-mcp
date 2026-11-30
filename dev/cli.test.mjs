@@ -387,6 +387,13 @@ if (existsSync(sqliteFile)) {
     const result = run(work, ['edit', 'shop', '--file', moved])
     equal('edit: moving the target exits 0', result.status, 0)
     check('edit: reports the permission reset', /write access reset \(readOnly=true, allowDdl=false\)/.test(result.out), result.out)
+    // The advice must name both steps that writes need. Naming only the global
+    // switch left the source read-only, so following it changed nothing.
+    check('edit: the way back names read-only shop off', /read-only shop off/.test(result.out), result.out)
+    check('edit: the way back names the global switch', /allow-write on/.test(result.out), result.out)
+    const writeLines = result.out.split('\n').filter((line) => /allow-write on/.test(line))
+    check('edit: the global switch is not offered as the whole answer', writeLines.every((line) => !/allow-ddl/.test(line)), writeLines.join(' | '))
+    check('edit: DDL is described as optional', /optional/.test(result.out) && /only if you need/.test(result.out), result.out)
     const after = run(work, ['list', '--json'])
     let afterRow = null
     try { afterRow = JSON.parse(after.out).datasources.find((item) => item.id === 'shop') } catch {}

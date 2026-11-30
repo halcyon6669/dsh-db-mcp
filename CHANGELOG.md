@@ -29,9 +29,11 @@ report of each version in more detail.
   `readOnly: false` and `allowDdl: true` from the old target, so the new database
   inherited permissions that were only granted for the previous one. `edit` now
   resets both to the safe defaults (`readOnly=true`, `allowDdl=false`), prints the
-  reset on stdout, and tells you to check the new connection before re-enabling
-  writes or DDL. Renaming a source or changing only its credentials is not a target
-  change and keeps its current permissions.
+  reset on stdout, and names the way back on the new connection: `allow-write on`
+  **and** `read-only <id> off`, both needed because the global switch alone leaves a
+  read-only source refusing every write. DDL is listed separately, as an optional
+  extra for schema changes. Renaming a source or changing only its credentials is
+  not a target change and keeps its current permissions.
 - **`add` refuses an id that already exists.** It used to overwrite the existing
   row silently when the same id was passed twice. It now exits with code 2 and
   points at `dsh-db-mcp edit <id>`; nothing is written.

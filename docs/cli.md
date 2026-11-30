@@ -100,6 +100,13 @@ the stored password and tells you to enter it again; pressing Enter in that situ
 saves the new target without a password rather than sending the old one to a new
 server. A password you type during the same `edit` is the one that gets stored.
 
+A target change also resets the permissions, because they were granted for the old
+connection: the source becomes `readOnly=true` with `allowDdl=false`, and the command
+prints that reset. Getting writes back takes **two** steps on the new connection —
+`allow-write on` and `read-only <id> off` — since the global switch alone still leaves
+a read-only source refusing every write. `allow-ddl <id> on` is separate and optional:
+turn it on only if you actually need schema changes. The command prints exactly that.
+
 ## Testing
 
 `test <id>` runs the real login through the same Python drivers the tools use, not

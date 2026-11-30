@@ -478,8 +478,14 @@ async function commandEdit(flags, positional) {
     stdout(
       "  connection target changed; write access reset (readOnly=true, allowDdl=false)",
     );
+    // A source is read-only until readOnly itself is turned off, so the global
+    // switch alone would leave every write refused. Name both steps, and keep
+    // DDL apart from them: it is a second decision, not part of "enable writes".
+    stdout("  after checking the new connection, allow writes with:");
+    stdout("    dsh-db-mcp allow-write on");
+    stdout(`    dsh-db-mcp read-only ${saved.id} off`);
     stdout(
-      `  if writes are still needed, check the new connection, then: dsh-db-mcp allow-write on; dsh-db-mcp allow-ddl ${saved.id} on`,
+      `  schema changes are a separate, optional step: dsh-db-mcp allow-ddl ${saved.id} on (only if you need them)`,
     );
   }
   // The connection target moved, so the stored password no longer belongs to it.
