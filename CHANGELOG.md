@@ -21,33 +21,6 @@ report of each version in more detail.
 
 ## [Unreleased]
 
-### Fixed
-- **`client-config --print` no longer writes anything.** It printed the entry it would
-  install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
-  directory and a `secret.key` beside it — so asking to look at a configuration for a
-  runtime that did not exist yet left files behind in it. The preview now writes no client
-  file, no launcher, no key, and does not create the directory.
-- **A stalled connect left behind by a process we may not inspect is no longer dropped.**
-  The diagnostics file records the pid of the process that started each connect attempt,
-  and an entry is retired when that pid is gone. On Windows the code read the failure
-  reason with `kernel32.GetLastError()`, which is itself a ctypes call and can overwrite
-  the value it is meant to report — so a real access-denied could be misread as "no such
-  process" and a live attempt's record discarded. The probe now loads `kernel32` with
-  `use_last_error=True`, reads the code through `ctypes.get_last_error()`, and declares
-  `OpenProcess` to return `c_void_p` so a 64-bit handle cannot be truncated. POSIX was
-  already correct (`PermissionError` counts as alive, only `ProcessLookupError` as gone).
-  `dev/store.test.py` gained three tests that drive the real WinDLL on Windows — a process
-  the account may not open, a pid nobody has, and the test process itself.
-- **Only a person at the panel can skip the retry pause.** `test_connection` carries a
-  `manual` flag that clears a source's connect cooldown before trying, and the flag
-  travelled on the wire — so an agent, or any client talking to the HTTP endpoint or
-  spawning the server itself, could send it and skip a pause it was supposed to obey. The
-  server now honours it only in the stdio child the Host started (a host-only environment
-  marker plus the stdio transport), and the Host strips it from the agent's path and
-  removes it from the published schema. The panel is unaffected: `dev/manual-probe.test.mjs`
-  drives all four entry points against a real server and a socket that never answers.
-  That suite runs in both `npm test` and the CI job.
-
 ## [2.0.1] - 2026-11-30
 
 ### Fixed
@@ -74,8 +47,54 @@ report of each version in more detail.
   ("DDL does not need the global write switch") led people to enable DDL and then
   be refused. The prompt now says the global switch must be on and the source must
   not be read-only.
+- **`client-config --print` no longer writes anything.** It printed the entry it would
+  install and, in the same breath, created `dsh-db-mcp-launcher.mjs` in the runtime
+  directory and a `secret.key` beside it — so asking to look at a configuration for a
+  runtime that did not exist yet left files behind in it. The preview now writes no client
+  file, no launcher, no key, and does not create the directory.
+- **A stalled connect left behind by a process we may not inspect is no longer dropped.**
+  The diagnostics file records the pid of the process that started each connect attempt,
+  and an entry is retired when that pid is gone. On Windows the code read the failure
+  reason with `kernel32.GetLastError()`, which is itself a ctypes call and can overwrite
+  the value it is meant to report — so a real access-denied could be misread as "no such
+  process" and a live attempt's record discarded. The probe now loads `kernel32` with
+  `use_last_error=True`, reads the code through `ctypes.get_last_error()`, and declares
+  `OpenProcess` to return `c_void_p` so a 64-bit handle cannot be truncated. POSIX was
+  already correct (`PermissionError` counts as alive, only `ProcessLookupError` as gone).
+  `dev/store.test.py` gained three tests that drive the real WinDLL on Windows — a process
+  the account may not open, a pid nobody has, and the test process itself.
+- **Only a person at the panel can skip the retry pause.** `test_connection` carries a
+  `manual` flag that clears a source's connect cooldown before trying, and the flag
+  travelled on the wire — so an agent, or any client talking to the HTTP endpoint or
+  spawning the server itself, could send it and skip a pause it was supposed to obey. The
+  server now honours it only in the stdio child the Host started (a host-only environment
+  marker plus the stdio transport), and the Host strips it from the agent's path and
+  removes it from the published schema. The panel is unaffected: `dev/manual-probe.test.mjs`
+  drives all four entry points against a real server and a socket that never answers.
+  That suite runs in both `npm test` and the CI job.
+
+### Changed
+- **A stored password no longer follows a source that has been pointed somewhere else.**
+  Editing a source's engine, host, port, database or user used to leave the saved password
+  in place, so the next test or query sent the old host's password to the new one; and
+  `/datasources/test` with an `id` always used the stored secret, which meant an Edit form
+  that had been repointed still logged in with the old password and a freshly typed one was
+  ignored outright. Now a target change deletes the stored password on save (the answer
+  carries `secret: { cleared, moved, needsPassword }` and the panel says so), a password
+  typed in the same save is the one stored, and a test uses a typed password in preference
+  to the stored one. Renaming a source or flipping `readOnly`/`allowDdl` is not a target
+  change and keeps the secret. **This changes the DSH panel too, on purpose**: its password
+  hint now appears only while the target is unchanged, and a moved target asks for the
+  password again instead of quietly reusing it.
 
 ### What 2.0.0 users should check
+- **A password may have been sent to a new target in 2.0.0.** Changing a source's
+  engine, host, port, database or user with `edit` left the saved password in place,
+  so the next test or statement presented the old database's password to the new one —
+  and a password typed into a repointed form was ignored in favour of the stored one.
+  Treat any credential on a repointed source as disclosed: rotate it at the database
+  server, then enter the new one with `dsh-db-mcp edit <id>` (hidden prompt or
+  `--password-stdin`). Sources whose target never moved are unaffected.
 - **A source you repointed in 2.0.0 may still have writes and DDL enabled for the
   new target.** Open `dsh-db-mcp list --json` (or the panel) for every source whose
   host, port, database, file or user was changed with `edit`, and confirm its
@@ -144,18 +163,6 @@ report of each version in more detail.
   switch still lands off.
 
 ### Changed
-- **A stored password no longer follows a source that has been pointed somewhere else.**
-  Editing a source's engine, host, port, database or user used to leave the saved password
-  in place, so the next test or query sent the old host's password to the new one; and
-  `/datasources/test` with an `id` always used the stored secret, which meant an Edit form
-  that had been repointed still logged in with the old password and a freshly typed one was
-  ignored outright. Now a target change deletes the stored password on save (the answer
-  carries `secret: { cleared, moved, needsPassword }` and the panel says so), a password
-  typed in the same save is the one stored, and a test uses a typed password in preference
-  to the stored one. Renaming a source or flipping `readOnly`/`allowDdl` is not a target
-  change and keeps the secret. **This changes the DSH panel too, on purpose**: its password
-  hint now appears only while the target is unchanged, and a moved target asks for the
-  password again instead of quietly reusing it.
 - **Audit: an old or hand-written stdio entry without `DB_MCP_AUDIT=1` does not log.**
   The Python child only writes audit lines when that variable is set. Entries written by
   older releases, or a hand-written `python server/main.py` entry, lack it and therefore
@@ -1395,6 +1402,7 @@ The panel became a connection manager, and a source can only exist once.
 
 - **Set as default source.** With one list and one shared server the setting had nothing
   left to decide; `isDefault` is still read from an older registry but no longer written.
+
 
 ## [0.7.5] - 2026-11-09
 
