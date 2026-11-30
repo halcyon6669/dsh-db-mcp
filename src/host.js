@@ -3473,6 +3473,34 @@ export function createHost(options = {}) {
       }
     }
 
+    /* A permission belongs to the connection it was granted for, exactly like a
+       password does. "This account may write" and "this source may drop tables"
+       were decisions about one endpoint, one database and one account; moving the
+       source to another one keeps neither. Resetting them here — rather than
+       trusting whatever the request carries — is what makes the rule hold for
+       every entry point at once: the panel, the standalone page and the command
+       line all arrive through this function. A name change or a new password does
+       not move the target, so it leaves both flags alone. */
+    const moved =
+      Boolean(existing) &&
+      credentialTarget(existing.kind, existing.config) !==
+        credentialTarget(profile.kind, profile.config);
+
+    let permissions = null;
+    if (moved) {
+      const droppedWrite = existing.readOnly === false;
+      const droppedDdl = existing.allowDdl === true;
+      profile.readOnly = true;
+      profile.allowDdl = false;
+      permissions = {
+        reset: true,
+        readOnly: true,
+        allowDdl: false,
+        droppedWrite,
+        droppedDdl,
+      };
+    }
+
     if (profile.isDefault || list.length === 0) {
       for (const item of list) item.isDefault = false;
       profile.isDefault = true;
@@ -3482,14 +3510,9 @@ export function createHost(options = {}) {
     if (index >= 0) list[index] = profile;
     else list.push(profile);
 
-    /* A password belongs to the connection it was saved for. When an edit moves
-       the source somewhere else, the stored secret is not a password for the new
-       target any more, so it goes — silently keeping it would send the old
-       host's password to the new one on the next Test or query. */
-    const moved =
-      Boolean(existing) &&
-      credentialTarget(existing.kind, existing.config) !==
-        credentialTarget(profile.kind, profile.config);
+    /* The password goes for the same reason the permissions do: silently keeping
+       it would send the old host's password to the new one on the next Test or
+       query. */
 
     await writeRegistry(list);
 
@@ -3529,6 +3552,7 @@ export function createHost(options = {}) {
         ok: true,
         datasource: publicProfile(profile, secrets),
         secret: secretChange,
+        ...(permissions ? { permissions } : {}),
       },
     };
   }

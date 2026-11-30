@@ -716,23 +716,29 @@ try {
   )
   // Omitting the field on a later save means "leave it as it is", not "revoke":
   // the edit form always sends it, so a caller that does not know the field
-  // must not silently turn DDL off.
+  // must not silently turn DDL off. The target is deliberately unchanged here —
+  // a save that moves the source withdraws DDL on purpose (see the permission
+  // section below, and dev/target-change-permissions.test.mjs), so the two
+  // behaviours are asserted apart instead of blurring into one.
   const ddlKept = await call('POST', '/datasources/save', {
     id: 'writable-ddl',
     name: 'Writable with DDL',
     kind: 'postgres',
-    config: { host: '127.0.0.1', port: 5999, database: 'x', user: 'alice' },
+    config: { host: '127.0.0.1', port: 5998, database: 'ddl', user: 'alice' },
   })
   check(
     'a save that omits the field keeps the switch',
     ddlKept.body.datasource?.allowDdl === true,
     JSON.stringify(ddlKept.body.datasource?.allowDdl),
   )
+  // Same target again, so this proves the explicit `allowDdl: false` is what
+  // revokes it — a moved target would revoke it whether the field was sent or
+  // not, and that is a different rule with its own tests.
   const ddlRevoked = await call('POST', '/datasources/save', {
     id: 'writable-ddl',
     name: 'Writable with DDL',
     kind: 'postgres',
-    config: { host: '127.0.0.1', port: 5999, database: 'x', user: 'alice' },
+    config: { host: '127.0.0.1', port: 5998, database: 'ddl', user: 'alice' },
     allowDdl: false,
   })
   check(

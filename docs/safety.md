@@ -40,6 +40,17 @@ per-schema allow list any more. The remaining boundary is the database itself: a
 login that can write `hr.employees` can still do it over any other client. For a
 hard limit, give the source a narrower `GRANT` as well.
 
+**A permission belongs to the connection it was granted for**, exactly like a
+password does. Pointing a source at another engine, host, port, database **or
+user** — the username counts, because another account is another login — makes
+both stored decisions inapplicable, so `POST /datasources/save` forces
+`readOnly=true` and `allowDdl=false` itself, whatever the request carried. The
+answer says so (`permissions: { reset: true, readOnly: true, allowDdl: false }`)
+and the panel, the standalone page and the command line all print it. Renaming a
+source or typing a new password for the same connection is not a target change and
+leaves both flags alone. Turning them back on is a deliberate act afterwards, and
+on the standalone page it needs the same typed word as any other widening.
+
 The Python server re-reads the global flag out of `settings.json` on every call, so the
 switch in the panel is in force for the next statement without restarting anything —
 including in a process DSH does not own. Read-only is enforced again at the driver where

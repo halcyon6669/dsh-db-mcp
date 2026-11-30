@@ -103,10 +103,14 @@ server. A password you type during the same `edit` is the one that gets stored.
 
 A target change also resets the permissions, because they were granted for the old
 connection: the source becomes `readOnly=true` with `allowDdl=false`, and the command
-prints that reset. Getting writes back takes **two** steps on the new connection —
-`allow-write on` and `read-only <id> off` — since the global switch alone still leaves
-a read-only source refusing every write. `allow-ddl <id> on` is separate and optional:
-turn it on only if you actually need schema changes. The command prints exactly that.
+prints that reset. The username counts as part of the target — another account is
+another login — so changing only `--user` resets them too. The panel and the
+standalone page do the same thing inside `POST /datasources/save`, so the flags never
+follow a source to a connection nobody has checked. Getting writes back takes **two**
+steps on the new connection — `allow-write on` and `read-only <id> off` — since the
+global switch alone still leaves a read-only source refusing every write.
+`allow-ddl <id> on` is separate and optional: turn it on only if you actually need
+schema changes. The command prints exactly that.
 
 ## Testing
 

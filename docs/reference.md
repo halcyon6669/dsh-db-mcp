@@ -286,6 +286,16 @@ target no longer matches it. Renaming a source or flipping `readOnly`/`allowDdl`
 not a target change and keeps the secret. DBeaver import and share-bundle import do
 not rewrite a connection, so neither can carry a password across one.
 
+The two permissions follow the same rule, and the same save answers for them:
+`readOnly` and `allowDdl` were decisions about one connection, so a target change —
+**including a different user** — forces both back to `readOnly: true` and
+`allowDdl: false` in the registry regardless of what the request asked for. The body
+then carries `permissions: { reset: true, readOnly: true, allowDdl: false,
+droppedWrite, droppedDdl }`, where the two `dropped*` flags say whether anything was
+actually taken away, so a caller can distinguish "nothing to withdraw" from
+"withdrawn". A brand-new source is not a move, and a rename or a password-only save
+is not one either.
+
 `settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
 Those are the fields this release writes, not the only ones the file may hold: saving one of
 them preserves any other key it finds — a knob a newer version added, or something typed in by

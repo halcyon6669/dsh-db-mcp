@@ -16,6 +16,8 @@
 
 可写的数据源可以写登录能看到的每一个模式 —— 不再有逐模式白名单。剩下的边界是数据库本身：能写 `hr.employees` 的登录，换个客户端照样能写。要硬限制，请同时给这个数据源一个更窄的 `GRANT`。
 
+**权限属于当初被授予的那个连接**，和口令一样。把数据源指向另一个类型、主机、端口、库**或用户**——用户名也算，因为另一个账号就是另一次登录——两项已存的决定就都不再适用，所以 `POST /datasources/save` 会自己强制 `readOnly=true`、`allowDdl=false`，不管请求里带的是什么。返回里会说清（`permissions: { reset: true, readOnly: true, allowDdl: false }`），面板、独立页面和命令行都会提示。改个名字、或者给同一个连接换个口令，都不算换目标，两个开关原样保留。要重新打开是之后的有意操作，在独立页面上还需要和别的放权一样手输确认词。
+
 Python 服务每次调用都从 `settings.json` 重读全局开关，所以面板里一翻，下一次语句就按新值走 —— 不用重启任何东西，包括 DSH 根本管不到的那个进程。在引擎允许的地方，只读还会在驱动层再拦一次（SQLite 用 `mode=ro`，PostgreSQL 用 `default_transaction_read_only`，MySQL 用 `SET SESSION TRANSACTION READ ONLY`）。
 
 ## 哪些规则在 DSH 之外仍然生效

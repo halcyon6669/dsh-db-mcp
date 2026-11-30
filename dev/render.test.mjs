@@ -278,6 +278,46 @@ if (editTree) {
   )
 }
 
+/* A writable source edited to another target: the two permissions belong to the
+   connection they were granted for, so the form must show them gone rather than
+   keep displaying the old yes. The server resets both on save; this is the half
+   that stops the person from being surprised by it. */
+{
+  const writableSource = {
+    id: 'shop',
+    name: 'Shop',
+    kind: 'postgres',
+    readOnly: false,
+    allowDdl: true,
+    hasSecret: true,
+    config: { host: 'db.internal', port: 5432, database: 'shop', user: 'alice' },
+  }
+  const typed = draftFromSource(writableSource)
+  typed.config = { ...typed.config, host: 'other.internal' }
+  const movedTree = render(
+    'edit form (target moved)',
+    () => SourceForm({ t, draft: typed, editing: writableSource, takenIds: ['shop'], onSaved: noop, onCancel: noop }),
+    {},
+  )
+  if (movedTree) {
+    check('moved target: the withdrawal is said out loud', texts(movedTree).includes('form.permissionsWithdrawn'))
+    const switches = collect(movedTree, (node) => node.type === 'button' && node.props.role === 'switch')
+    check('moved target: the DDL switch is disabled', switches.some((node) => node.props.disabled === true))
+    check('moved target: no DDL switch shows on', !switches.some((node) => node.props.disabled === true && node.props['aria-checked'] === 'true'))
+  }
+
+  const unchangedTree = render(
+    'edit form (target unchanged)',
+    () => SourceForm({ t, draft: draftFromSource(writableSource), editing: writableSource, takenIds: ['shop'], onSaved: noop, onCancel: noop }),
+    {},
+  )
+  if (unchangedTree) {
+    check('unchanged target: nothing is withdrawn', !texts(unchangedTree).includes('form.permissionsWithdrawn'))
+    const switches = collect(unchangedTree, (node) => node.type === 'button' && node.props.role === 'switch')
+    check('unchanged target: the switches stay live', switches.every((node) => node.props.disabled !== true))
+  }
+}
+
 const panel = render('main panel', () => MainPanel({ t: (key) => key, useResource: undefined, useWorkspaces: undefined }))
 if (panel) {
   const header = collect(panel, (node) => node.type === 'h1')

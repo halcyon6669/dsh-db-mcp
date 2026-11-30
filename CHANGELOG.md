@@ -22,6 +22,24 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **A writable source stayed writable after being pointed at another connection.** The
+  stored password already went when a save moved a source to another engine, host,
+  port, database or user, but `readOnly` and `allowDdl` travelled with it — so an edit
+  that repointed a writable, DDL-enabled source at a database nobody had checked made
+  the next query refuse only for the missing password, and typing it in again was the
+  whole ceremony. Both flags are decisions about one connection, so `saveDatasource`
+  now forces `readOnly: true` and `allowDdl: false` itself whenever
+  `credentialTarget` differs, whatever the request carried, and answers with
+  `permissions: { reset: true, readOnly: true, allowDdl: false, droppedWrite,
+  droppedDdl }`. The panel and the standalone page print what was withdrawn, and the
+  edit form shows both switches as withdrawn the moment the target changes, saying
+  they can be turned on again after saving. A rename and a new password for the same
+  connection are not a move and leave the flags alone; the username does count, since
+  another account is another login. The command line already reset them on `edit` and
+  is unchanged. (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `docs/safety.md`, `docs/safety.zh.md`, `docs/reference.md`, `docs/cli.md`,
+  `docs/cli.zh.md`, `dev/target-change-permissions.test.mjs`.)
+
 - **The page could write a client entry the launcher could not honour.** Pressing
   **Connect** wrote the client file but not `install.json`, which is what the launcher
   reads to find the package — so from a source checkout the entry failed with `cannot

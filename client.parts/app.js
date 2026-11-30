@@ -1007,6 +1007,15 @@
          so the hint has to say so before the user saves and finds out. */
       const targetMoved = Boolean(editing) &&
         credentialTarget(draft) !== credentialTarget(draftFromSource(editing))
+      /* The permissions belong to the old connection for the same reason the
+         password does: "this account may write" was a decision about one
+         endpoint, one database and one account. The server resets both on a
+         target change whatever the form sends. Saying it here — and drawing the
+         two switches as already withdrawn — means the person is not surprised by
+         a source that came back read-only. */
+      const permissionsWithdrawn = targetMoved && (
+        editing.readOnly === false || editing.allowDdl === true
+      )
 
       /** Every write to the draft goes through here, so the memory is never stale. */
       const commit = (next) => {
@@ -1149,9 +1158,12 @@
             name: draft.name.trim() || draft.id || t('form.untitled'),
             group: (draft.group || '').trim(),
             kind: draft.kind,
-            readOnly: draft.readOnly,
+            /* The server withdraws both on a target change whatever this says;
+               sending the withdrawn values keeps the two ends telling the same
+               story instead of posting a permission the save is about to drop. */
+            readOnly: permissionsWithdrawn ? true : draft.readOnly,
             config: { ...draft.config, port: draft.config.port ? Number(draft.config.port) : undefined },
-            allowDdl: draft.allowDdl === true,
+            allowDdl: permissionsWithdrawn ? false : draft.allowDdl === true,
             password: saveSecret && draft.password !== '' ? draft.password : undefined,
           }
           if (!body.id) delete body.id
@@ -1161,8 +1173,9 @@
           if (persisting) forgetCreateDraft()
           /* The server clears the stored password when the edit moved the source
              to another connection; that is worth saying rather than leaving the
-             user with a Test that fails for a reason they cannot see. */
-          props.onSaved(data.datasource, data.secret || null)
+             user with a Test that fails for a reason they cannot see. The same
+             answer says whether the write permission was withdrawn. */
+          props.onSaved(data.datasource, data.secret || null, data.permissions || null)
         } catch (caught) {
           const existingId = caught && caught.payload && caught.payload.existingId
           setError(existingId ? fmt(t('form.duplicate'), { name: existingId }) : String((caught && caught.message) || caught))
@@ -1462,11 +1475,17 @@
               // a row: a source can take `insert` and still be one whose tables
               // belong to somebody else, so shape-changing statements opt in.
               h(Switch, {
-                checked: draft.allowDdl === true,
+                checked: draft.allowDdl === true && !permissionsWithdrawn,
                 label: t('form.allowDdl'),
                 title: t('form.allowDdlHint'),
+                disabled: permissionsWithdrawn,
                 onChange: (next) => patch({ allowDdl: next }),
               }),
+              /* Once the target moves, both permissions are drawn as taken away
+                 rather than left showing the old, now meaningless, yes. */
+              permissionsWithdrawn
+                ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.permissionsWithdrawn'))
+                : null,
             ),
             h(
               'div',
@@ -1476,7 +1495,8 @@
                 { className: 'dbmcp-check' },
                 h('input', {
                   type: 'checkbox',
-                  checked: draft.readOnly,
+                  checked: permissionsWithdrawn ? true : draft.readOnly,
+                  disabled: permissionsWithdrawn,
                   onChange: (event) => patch({ readOnly: event.target.checked }),
                 }),
                 h('span', null, t('form.readOnly')),
@@ -2796,10 +2816,23 @@ function groupTables(tables) {
 
       /* `secret` carries what happened to the stored password. A target change
          clears it, and the notice says so — otherwise the next Test fails with
-         an authentication error that looks like a wrong password. */
-      const save = (source, secret) => {
+         an authentication error that looks like a wrong password. `permissions`
+         carries the other half of the same rule: write access and DDL are
+         withdrawn with it, and a source that came back read-only without a word
+         looks like a bug in the save. */
+      const save = (source, secret, permissions) => {
         const name = source.name || source.id
-        if (secret && secret.needsPassword === true) {
+        const lostPassword = Boolean(secret && secret.needsPassword === true)
+        const lostPermissions = Boolean(permissions && permissions.reset === true)
+        if (lostPassword && lostPermissions) {
+          finish(fmt(t('notice.savedResetTarget'), { name }), false)
+          return
+        }
+        if (lostPermissions) {
+          finish(fmt(t('notice.savedPermissionsWithdrawn'), { name }), false)
+          return
+        }
+        if (lostPassword) {
           finish(fmt(t('notice.savedNeedsPassword'), { name }), false)
           return
         }
