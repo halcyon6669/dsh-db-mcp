@@ -21,6 +21,41 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Breaking
+- **Ten command-line commands are gone, and no flag can bring them back.** If a script,
+  a Makefile or a shell history still calls `add`, `list`, `edit`, `remove`, `test`,
+  `import`, `allow-write`, `read-only`, `allow-ddl` or `audit`, this version answers with
+  exit code 2 and one sentence pointing at `dsh-db-mcp ui`. Nothing is written, no runtime
+  directory is created, and the word is never echoed back — an old line may carry a
+  password. The replacement for each one:
+
+  | 2.0.1 | now |
+  | --- | --- |
+  | `dsh-db-mcp add --kind … --host … --password-stdin` | **New data source** tab, password typed in the form |
+  | `dsh-db-mcp import dbeaver` | **Import from DBeaver** tab |
+  | `dsh-db-mcp list` | **Data source list** tab |
+  | `dsh-db-mcp list --json` | `GET /plugins/db-mcp/api/datasources`, or read `datasources.json` |
+  | `dsh-db-mcp test <id>` | **Test** on the row |
+  | `dsh-db-mcp edit <id>` | **Edit** on the row |
+  | `dsh-db-mcp remove <id>` | **Delete** on the row |
+  | `dsh-db-mcp allow-write on\|off` | **Global write** switch, confirmed with `allow-write` |
+  | `dsh-db-mcp read-only <id> on\|off` | the row's read-only switch, confirmed with the source id |
+  | `dsh-db-mcp allow-ddl <id> on\|off` | the row's DDL switch, confirmed with the source id |
+  | `dsh-db-mcp audit` | **Audit log** tab, or `logs/audit.jsonl` |
+
+  `GET /plugins/db-mcp/api/datasources` is the page's own route: it wants the session
+  token the running `ui` handed to the browser, so it is not a drop-in replacement for a
+  script that used `list --json`. A script that needs the list without the page should
+  read `datasources.json` from the runtime directory, whose shape this version did not
+  change. Every retired word is caught before argument parsing, so `add --kind postgres …`
+  explains the move instead of complaining about `--kind`.
+- **A flag belongs to one command.** `--port` meant the database port for `add`/`test`
+  in 2.0.1 and the page port for `ui`, so `client-config cursor --port 5432` exited 0 and
+  did nothing at all. `--port` and `--dbeaver` now belong to `ui`, `--client`, `--http` and
+  `--print` to `client-config`, and any other command rejects them by name: `--port is not
+  a client-config flag: it belongs to "ui"`, exit 2. `--runtime` and `--help` work
+  everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
+
 ### Fixed
 - **A writable source stayed writable after being pointed at another connection.** The
   stored password already went when a save moved a source to another engine, host,
