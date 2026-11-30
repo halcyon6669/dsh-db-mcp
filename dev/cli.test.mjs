@@ -196,6 +196,24 @@ if (existsSync(sqliteFile)) {
   }
 
   {
+    // `add` with an id that already exists must not overwrite the row. It is a
+    // usage error and points at `edit` instead.
+    const result = run(
+      work,
+      ['add', '--kind', 'sqlite', '--file', path.join(work, 'another.db'), '--id', 'shop', '--name', 'Overwrite'],
+      { input: '\n' },
+    )
+    equal('add: an existing id is a usage error', result.status, 2)
+    check('add: the id error names edit', /already exists; use .*edit shop/.test(result.err), result.err)
+    check('add: the id error does not report an added row', !/added shop/.test(result.out), result.out)
+    const after = run(work, ['list', '--json'])
+    let parsed = null
+    try { parsed = JSON.parse(after.out) } catch {}
+    const row = parsed && (parsed.datasources || []).find((item) => item.id === 'shop')
+    check('add: the existing row was not overwritten', row && row.name === 'Shop', row && row.name)
+  }
+
+  {
     const result = run(work, ['list'])
     equal('list: one source', result.status, 0)
     check('list: shows the id', /\bshop\b/.test(result.out))

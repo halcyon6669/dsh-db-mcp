@@ -410,6 +410,19 @@ async function collectDatasource(flags, existing = null) {
 async function commandAdd(flags) {
   const host = openHost(flags);
   const payload = await collectDatasource(flags);
+  /* `add` is for new sources. The host save would happily overwrite an existing
+     row with the same id, which is exactly what `edit` is for — and is easy to
+     do by accident when copying a command. Refuse it explicitly instead. */
+  const wantedId = String(payload.id || "").trim();
+  if (wantedId) {
+    const listing = await host.cli.listDatasources();
+    if ((listing.datasources || []).some((row) => row.id === wantedId)) {
+      fail(
+        `${wantedId} already exists; use "dsh-db-mcp edit ${wantedId}" to change it.`,
+        2,
+      );
+    }
+  }
   const body = unwrap(await host.cli.addDatasource(payload), "datasource save");
   const saved = body.datasource || body;
   stdout(`added ${saved.id} (${saved.kind}: ${saved.target || ""})`.trim());
