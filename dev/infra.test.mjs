@@ -306,6 +306,42 @@ check(
   'the default shallow clone would make every tag look unmerged',
 )
 
+/* A `workflow_dispatch` run is a rehearsal, not a release. It shares every
+   step with the tag push — including `npm publish` — so the two steps that
+   touch the registry must carry an `if` that is false for a manual run.
+   Checking the exact expression matters: `github.ref_type == 'tag'` alone is
+   true when someone chooses an old tag in the manual UI, and deleting the
+   guard would silently publish from a manual run. The ancestry check above is
+   deliberately exempt: it must still run on every trigger (it answers "not a
+   tag, nothing to compare" on a manual run), so no condition is added to it. */
+const publishGuard = "github.event_name == 'push' && github.ref_type == 'tag'"
+function stepBody(name) {
+  const match = new RegExp(`- name: ${name}\\b`).exec(publishYml)
+  if (!match) return ''
+  const next = publishYml.indexOf('- name:', match.index + 10)
+  return publishYml.slice(match.index, next < 0 ? publishYml.length : next)
+}
+const releaseOnly = ['Publish', 'Verify the release landed']
+for (const name of releaseOnly) {
+  const body = stepBody(name)
+  check(
+    `publish: ${name} runs only on a pushed tag`,
+    Boolean(body) && new RegExp(`^\\s+if:\\s*${publishGuard.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*$`, 'm').test(body),
+    body ? 'the step is present but its `if` guard is missing or different' : `no step named ${name} in publish.yml`,
+  )
+}
+check(
+  'publish: the ancestry check has no condition of its own',
+  Boolean(ancestryBody) && !/^\s+if:\s/m.test(ancestryBody),
+  ancestryBody ? 'the ancestry step carries an `if` — it must run on every trigger' : 'no ancestry step in publish.yml',
+)
+check(
+  'publish: the rehearsal still runs through npm pack --dry-run',
+  /npm pack --dry-run/.test(publishYml) &&
+    publishYml.search(/npm pack --dry-run/) < publishYml.search(/- name: Publish\b/),
+  'the dry run must come before the guarded publish step',
+)
+
 /**
  * The panel's Test button and an agent's `test_connection` call reach the same
  * Python tool, so the only thing separating them is a flag on the request. If

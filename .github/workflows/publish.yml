@@ -18,6 +18,12 @@
 # the npm record first.
 #
 # Release flow: bump the version, commit, push a `v<version>` tag.
+#
+# A manual run (`workflow_dispatch`) is a rehearsal only: it goes through the
+# suites and `npm pack --dry-run`, then stops. The two steps that touch the
+# registry carry `if: github.event_name == 'push' && github.ref_type == 'tag'`.
+# Choosing an old tag in the manual UI checks out that tag's own copy of this
+# file, so a guard added today cannot protect a run started from an older tag.
 
 name: publish
 
@@ -192,12 +198,18 @@ jobs:
         run: npm pack --dry-run
 
       - name: Publish
+        # A manual run is a rehearsal: it may build and inspect the tarball but
+        # must never touch the registry. Only a `v*` tag pushed to this workflow
+        # is a release — `github.ref_type` is the reliable way to tell, because
+        # a manual run of an old tag still has `event_name == workflow_dispatch`.
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         # The provenance flag attaches an attestation tying the tarball to this
         # workflow run and commit; `npm view dsh-db-mcp@<version> --json` then
         # exposes it under dist.attestations.
         run: npm publish --provenance --access public
 
       - name: Verify the release landed
+        if: github.event_name == 'push' && github.ref_type == 'tag'
         # npm answers `+ dsh-db-mcp@<version>` as soon as it accepts the upload,
         # but the read CDN can lag by a few minutes ("Your package is being
         # processed and may take a few minutes to become available"), so this

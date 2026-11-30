@@ -22,6 +22,13 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **A manual `publish.yml` run can no longer publish to npm.** The workflow is also
+  `workflow_dispatch`-able, and that run shares every step with the tag push — including
+  `npm publish` and the release check — so pressing "Run workflow" cut a real release. The
+  two registry-touching steps now carry `if: github.event_name == 'push' && github.ref_type ==
+  'tag'`; a manual run rehearses through `npm pack --dry-run` and stops. The ancestry check
+  deliberately keeps no `if` and still runs on every trigger. `dev/infra.test.mjs` fails if
+  either guard is removed or weakened.
 - **The CLI did nothing at all when started through a symlinked or junctioned path.** The
   guard that decides "was this file run, or imported by a test?" compared the path it was
   given with the path ESM reports for itself. Those differ whenever an install goes through

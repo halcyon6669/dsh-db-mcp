@@ -388,10 +388,22 @@ Before either of those, the job refuses a tag that does not name a commit on `ma
 (`git merge-base --is-ancestor`). A tag can point anywhere — a side branch, a squash that was
 never merged, a commit someone force-pushed away — and publishing from one of those spends the
 version on a tarball no commit on `main` can reproduce, which no unpublish or deprecate undoes.
-The check is the first step after checkout, it fetches full history (`fetch-depth: 0`) so the
-answer is real, and `workflow_dispatch` is exempt because it has no tag to compare. The failure
+The check is the first step after checkout and it fetches full history (`fetch-depth: 0`) so the
+answer is real. It carries **no `if`**: on a manual run it prints "not a tag, nothing to compare
+against main" and passes, because a `workflow_dispatch` has no tag to compare. The failure
 message names the tag, the commit, where `main` is and the commit the two share, so the fix is
-obvious: merge first, then tag the merge commit.
+obvious: merge first, then tag the merge commit. `dev/infra.test.mjs` fails if that step gains a
+condition or loses the `merge-base` call.
+
+A manual run is a **rehearsal**, not a release. It runs the same suites and stops at
+`npm pack --dry-run`; the `Publish` and `Verify the release landed` steps carry
+`if: github.event_name == 'push' && github.ref_type == 'tag'`, so a manual run never touches the
+registry. Both halves of the condition matter: `ref_type == 'tag'` alone would still publish if
+someone chose an old tag in the manual UI. One limitation cannot be fixed from this file:
+choosing an old tag checks out **that tag's own copy of `publish.yml`**, so the guard only
+protects runs started from a tag that already has it — a manual run of an older tag runs its old
+workflow. `dev/infra.test.mjs` fails if either guard is removed or replaced with a weaker
+expression.
 
 The machine this was developed on is Windows with Node v22.19.0 and the plugin's own venv
 (Python 3.13.7). A green local run is evidence, not proof, for CI.
