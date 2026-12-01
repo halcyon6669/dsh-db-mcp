@@ -119,17 +119,39 @@ async function commandSetup(flags) {
   const host = openHost(flags);
   stderr(`runtime: ${host.cli.dir}`);
   stderr("Detecting Python and installing the server dependencies…");
-  const result = await host.cli.setupPython();
+  // The install spends a minute or more on the network. Printing each line as
+  // it arrives is the difference between "it is working" and "it has hung":
+  // the reply at the end cannot say anything before it exists.
+  const seen = new Set();
+  const result = await host.cli.setupPython((line) => {
+    if (seen.has(line)) return;
+    seen.add(line);
+    stderr(line);
+  });
   const body = result.body || {};
   for (const step of body.steps || []) {
     stderr(`${step.ok ? "ok  " : "FAIL"} ${step.step}`);
-    if (!step.ok && step.output) stderr(String(step.output).trim());
+    // The lines were already printed live; only a step that failed without
+    // saying anything needs its tail repeated here.
+    if (!step.ok && step.output && !seen.has(String(step.output).trim().split(/\r?\n/).pop()))
+      stderr(String(step.output).trim());
+    if (!step.ok && step.reason) stderr(`because: ${step.reason}`);
   }
   if (!body.ok) {
-    const hint = (body.steps || []).some((step) => step.step === "create venv")
-      ? "Python 3.10+ is required; install it and run setup again."
-      : "pip could not install the requirements; check the network and the log above.";
-    fail(hint);
+    const created = (body.steps || []).find((step) => step.step === "create venv");
+    const failed = (body.steps || []).find((step) => !step.ok) || {};
+    if (created && !created.ok) {
+      fail(
+        created.reason
+          ? `the virtual environment could not be created: ${created.reason}`
+          : "Python 3.10+ is required; install it and run setup again.",
+      );
+    }
+    fail(
+      failed.reason
+        ? `pip could not install the requirements: ${failed.reason}`
+        : "pip could not install the requirements; check the network and the log above.",
+    );
   }
   const env = body.python || {};
   stderr("");

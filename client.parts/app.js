@@ -2532,11 +2532,18 @@ function groupTables(tables) {
         }
       }
       const AUDIT_PAGE = 12
+      /* How much of a running install the page shows: the tail is what matters
+         (pip's last word is the reason), and an unbounded log would push the
+         rows it belongs to off the card. */
+      const SETUP_LOG_VIEW = 40
       const [settings, setSettings] = React.useState(null)
       const [audit, setAudit] = React.useState({ entries: [], total: 0, file: null })
       const [auditBusy, setAuditBusy] = React.useState(false)
       const [env, setEnv] = React.useState(null)
       const [installing, setInstalling] = React.useState(false)
+      /* The lines `setup` has printed so far. Kept in state rather than in a
+         ref so the log redraws as it grows during an install. */
+      const [setupLog, setSetupLog] = React.useState([])
       const [scopes, setScopes] = React.useState(null)
       const [scopesOpen, setScopesOpen] = React.useState(true)
       const [http, setHttp] = React.useState(null)
@@ -3157,14 +3164,37 @@ function groupTables(tables) {
       const installDeps = async () => {
         setInstalling(true)
         setNotice(null)
+        setSetupLog([])
+        /* Poll while the install runs: the POST only answers when it is over,
+           and a page that says nothing for a minute reads as broken. The timer
+           stops on the first poll that finds it finished, so a failure leaves
+           the last lines on screen for the reader to read. */
+        const poll = setInterval(async () => {
+          try {
+            const status = await apiGet('/python/env')
+            if (status && Array.isArray(status.lines)) setSetupLog(status.lines)
+          } catch {
+            /* A poll that fails is not worth a banner; the install is still
+               the thing being reported. */
+          }
+        }, 1200)
         try {
           const payload = await apiPost('/python/setup', {})
           if (payload && payload.python) setEnv(payload.python)
-          setNotice({ message: payload && payload.ok ? t('notice.depsOk') : t('notice.depsFail'), isError: !(payload && payload.ok) })
+          if (payload && Array.isArray(payload.lines)) setSetupLog(payload.lines)
+          const failed = (payload && payload.steps ? payload.steps : []).find((step) => !step.ok)
+          setNotice({
+            message:
+              payload && payload.ok
+                ? t('notice.depsOk')
+                : `${t('notice.depsFail')}${failed && failed.reason ? ` ${failed.reason}` : ''}`,
+            isError: !(payload && payload.ok),
+          })
           load()
         } catch (error) {
           setNotice({ message: `${t('notice.depsFail')} ${String((error && error.message) || error)}`, isError: true })
         } finally {
+          clearInterval(poll)
           setInstalling(false)
         }
       }
@@ -8676,6 +8706,24 @@ function groupTables(tables) {
               ),
               data.mcp && data.mcp.phase === 'failed' && /tools`? service/.test(String(data.mcp.error || ''))
                 ? h(Row, { label: t('diag.tip') }, h('span', { className: 'dbmcp-hint' }, t('diag.restartNeeded')))
+                : null,
+              /* An install writes a line every few seconds for a minute or
+                 more. The reply that says "failed" or "done" cannot exist
+                 until it is over, so the lines are read from the host while it
+                 runs — otherwise the button looks stuck and the only way to
+                 learn the reason is to run the command by hand. */
+              installing || setupLog.length > 0
+                ? h(
+                    Row,
+                    { label: t('diag.setupLog') },
+                    h(
+                      'pre',
+                      { className: 'dbmcp-setup-log' },
+                      setupLog.length > 0
+                        ? setupLog.slice(-SETUP_LOG_VIEW).join('\n')
+                        : t('diag.setupStarting'),
+                    ),
+                  )
                 : null,
               h(
                 Row,

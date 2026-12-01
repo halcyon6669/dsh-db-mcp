@@ -1379,6 +1379,24 @@
         gap: 10px;
         min-width: 0;
       }
+      /* The lines a running install prints. A fixed height that scrolls beats
+         a box that grows: the diagnostics card must not move the rows the
+         reader is aimed at while they are waiting on it. */
+      .dbmcp-setup-log {
+        margin: 0;
+        max-height: 180px;
+        overflow: auto;
+        padding: 8px 10px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 6px;
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-secondary);
+        font-family: var(--dsw-alias-font-mono);
+        font-size: 11px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
       .dbmcp-dot {
         display: inline-block;
         width: 6px;

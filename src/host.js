@@ -71,6 +71,10 @@ const AUDIT_FILE = "logs/audit.jsonl";
 const CONNECT_HEALTH_FILE = "connect-health.json";
 const AUDIT_LIMIT_BYTES = 512 * 1024;
 const PYTHON_CACHE_MS = 30_000;
+/* How much of a running `setup` the page can read back. Two hundred lines
+   covers a pip run that resolves a lot of wheels, and the number is small
+   enough that polling it costs nothing. */
+const SETUP_LOG_LINES = 200;
 /* Routes that only make sense inside DSH, refused in standalone mode. See the
    `standalone` flag in createHost: publishing tools needs a DSH agent to publish
    to, a conversation scope needs a conversation, and the HTTP endpoint exists
@@ -1028,6 +1032,125 @@ function run(file, args, timeout) {
   });
 }
 
+/**
+ * Run a command and report its output while it runs.
+ *
+ * `run` above only hands the tail back once the child is gone, which is wrong
+ * for `setup`: installing the requirements spends a minute or more on the
+ * network, and with no output the run is indistinguishable from a hang — the
+ * only symptom the reader ever got was a console that sat still and then said
+ * "timed out". This streams every line to `onLine` as it arrives (stdout and
+ * stderr alike, in arrival order), keeps the last `keepBytes` of it for the
+ * error report, and kills the child once `timeout` elapses so a stuck index
+ * becomes a failure instead of a wait with no end.
+ */
+function runStreaming(file, args, timeout, onLine, keepBytes = 8000) {
+  return new Promise((resolve) => {
+    let child;
+    try {
+      child = spawn(file, args, {
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      resolve({
+        ok: false,
+        stdout: "",
+        error: String(error.message || error),
+        timedOut: false,
+      });
+      return;
+    }
+    let kept = "";
+    let pending = "";
+    let settled = false;
+    let timedOut = false;
+    const timer =
+      timeout > 0
+        ? setTimeout(() => {
+            timedOut = true;
+            try {
+              child.kill("SIGKILL");
+            } catch {
+              // Already gone: the close handler still runs.
+            }
+          }, timeout)
+        : null;
+    const report = (line) => {
+      if (!line.trim()) return;
+      try {
+        onLine(line);
+      } catch {
+        // A reporter that throws must not stop the command it is watching.
+      }
+    };
+    const absorb = (chunk) => {
+      const text = String(chunk);
+      kept = (kept + text).slice(-keepBytes);
+      pending += text;
+      // Only whole lines are reported: half a line out of order reads as a
+      // different message, and pip's progress bars are full of them.
+      const parts = pending.split(/\r?\n/);
+      pending = parts.pop() || "";
+      for (const line of parts) report(line);
+    };
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (pending) report(pending);
+      resolve({ ...result, stdout: kept });
+    };
+    child.stdout.on("data", absorb);
+    child.stderr.on("data", absorb);
+    child.on("error", (error) =>
+      finish({
+        ok: false,
+        error: String(error.message || error),
+        timedOut,
+      }),
+    );
+    child.on("close", (code) =>
+      finish({
+        ok: code === 0,
+        error:
+          code === 0
+            ? null
+            : timedOut
+              ? `it did not finish within ${Math.round(timeout / 1000)}s and was stopped`
+              : `it exited with code ${code}`,
+        timedOut,
+      }),
+    );
+  });
+}
+
+function keepTail(text, limit) {
+  const value = String(text || "").trim();
+  return value.length > limit ? value.slice(-limit) : value;
+}
+
+/**
+ * The line worth showing from a failed install.
+ *
+ * pip says the useful thing somewhere in the middle of thirty lines of
+ * resolver chatter, so the tail alone can be nothing but "Successfully built".
+ * This prefers the last line that actually names a problem and falls back to
+ * the process message.
+ */
+function pipReason(output, fallback) {
+  const lines = String(output || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) =>
+      /error|could not|no matching distribution|failed|timed out|connection|ssl|proxy|not found/i.test(
+        line,
+      ),
+    );
+  if (lines.length) return lines[lines.length - 1];
+  return fallback || "pip did not install the requirements";
+}
+
 async function probeOne(command, timeout) {
   const result = await run(command, ["--version"], timeout);
   const banner = result.stdout || result.stderr;
@@ -1637,6 +1760,10 @@ export function createHost(options = {}) {
     join(process.env.DSH_HOME || join(homedir(), ".dsh"), "db-mcp");
   const startedAt = Date.now();
   const pythonCache = { at: 0, value: null };
+  /* What the last `setup` said, line by line, so the page can show progress
+     while a pip install is still running. `running` also keeps a second
+     install from being started on top of the first. */
+  const setupState = { running: false, startedAt: 0, finishedAt: 0, lines: [] };
   // Tests inject throwaway targets so they never rewrite the real editor or
   // agent config files on this machine.
   const targetsOf = options.clientTargets || clientTargets;
@@ -3210,7 +3337,43 @@ export function createHost(options = {}) {
     });
   }
 
-  async function setupPython() {
+  /**
+   * Create the venv and install the server's requirements.
+   *
+   * `onLine` receives every line of output while the command is still running.
+   * Without it this function could spend ten minutes on the network in total
+   * silence — the caller only learned that something was wrong once the child
+   * was already gone, and then only the last few kilobytes of its chatter. The
+   * command line passes a reporter and prints as it goes; the panel cannot
+   * stream over a single JSON reply, so the same lines are kept in
+   * `setupState` for it to poll while the request is still open, and the reply
+   * adds one `reason` line that names the actual problem.
+   */
+  async function setupPython(progress) {
+    const onLine = typeof progress === "function" ? progress : null;
+    /* Two installs at once would race for the same `.venv`, and the second one
+       would report failures that belong to the first. The page disables its
+       button, but a reload or a second tab can still ask. */
+    if (setupState.running) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: "an install is already running in this runtime directory",
+          lines: setupState.lines,
+        },
+      };
+    }
+    /* The panel post a single JSON request and gets a single JSON reply, so it
+       cannot watch a stream. The lines are kept here while the work runs and
+       handed out by `GET /python/env`; the page polls that while its install
+       button is busy, which is the only way it can say anything before the
+       install is over. */
+    const record = (line) => {
+      setupState.lines.push(line);
+      if (setupState.lines.length > SETUP_LOG_LINES) setupState.lines.shift();
+      if (onLine) onLine(line);
+    };
     const python = await detectPython(config, pythonCache);
     if (!python.ok || !python.command) {
       return {
@@ -3227,18 +3390,24 @@ export function createHost(options = {}) {
         ? join(venvDir, "Scripts", "python.exe")
         : join(venvDir, "bin", "python");
     const steps = [];
+    setupState.running = true;
+    setupState.startedAt = Date.now();
+    setupState.finishedAt = 0;
+    setupState.lines = [];
+    try {
     if (!existsSync(venvPython)) {
-      const created = await run(
+      const created = await runStreaming(
         python.command,
         ["-m", "venv", venvDir],
         180000,
+        record,
+        4000,
       );
       steps.push({
         step: "create venv",
         ok: created.ok,
-        output: (created.stdout || created.stderr || created.error || "").slice(
-          -2000,
-        ),
+        output: keepTail(created.stdout || created.error || "", 2000),
+        ...(created.ok ? {} : { reason: created.error || "the venv could not be created" }),
       });
       if (!created.ok) return { status: 500, body: { ok: false, steps } };
     }
@@ -3247,29 +3416,54 @@ export function createHost(options = {}) {
       "server",
       "requirements.txt",
     );
-    const install = await run(
+    // --timeout/--retries bound the network: pip's defaults retry a dead index
+    // five times with a 15s socket timeout each, which reads as a hang. One
+    // attempt that fails fast is the answer the reader can act on.
+    const install = await runStreaming(
       venvPython,
       [
         "-m",
         "pip",
         "install",
         "--disable-pip-version-check",
+        "--no-input",
+        "--retries",
+        "0",
+        "--timeout",
+        "15",
         "-r",
         requirements,
       ],
-      600000,
+      300000,
+      record,
+      6000,
     );
     steps.push({
       step: "pip install -r server/requirements.txt",
       ok: install.ok,
-      output: (install.stdout || install.stderr || install.error || "").slice(
-        -4000,
-      ),
+      output: keepTail(install.stdout || install.error || "", 4000),
+      ...(install.ok
+        ? {}
+        : { reason: pipReason(install.stdout, install.error) }),
     });
     if (install.ok) await bridge.restart().catch(() => {});
     return {
       status: install.ok ? 200 : 500,
       body: { ok: install.ok, steps, python: await pythonEnv() },
+    };
+    } finally {
+      setupState.running = false;
+      setupState.finishedAt = Date.now();
+    }
+  }
+
+  /** What the running (or last) `setup` has said so far. */
+  function setupStatus() {
+    return {
+      running: setupState.running,
+      startedAt: setupState.startedAt || null,
+      finishedAt: setupState.finishedAt || null,
+      lines: setupState.lines,
     };
   }
 
@@ -4414,7 +4608,11 @@ export function createHost(options = {}) {
           return sendJson(response, result.ok === false ? 400 : 200, result);
         }
         if (route === "/python/env" || route === "/python/status")
-          return sendJson(response, 200, { ok: true, ...(await pythonEnv()) });
+          return sendJson(response, 200, {
+            ok: true,
+            ...(await pythonEnv()),
+            ...setupStatus(),
+          });
         if (route === "/http/status") {
           const settings = await readSettings();
           return sendJson(response, 200, {
@@ -4897,6 +5095,7 @@ export function createHost(options = {}) {
       dir,
       launcherFile: launcherFile(),
       setupPython,
+    setupStatus,
       pythonEnv,
       configureClient,
       stdioEntry,
@@ -4917,6 +5116,11 @@ export function createHost(options = {}) {
       problemsOf,
       collectProblems,
       tcpProbeNodes,
+      /* Exposed so the streaming/no-output-until-it-ends contract of `setup`
+         can be tested without a network and without waiting minutes. */
+      runStreaming,
+      pipReason,
+      setupStatus,
     },
     dispose: async () => {
       if (typeof stopWatchingSessions === "function") stopWatchingSessions();
