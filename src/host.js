@@ -1743,15 +1743,46 @@ export function createHost(options = {}) {
   async function readRegistry() {
     const read = await readJson(registryFile);
     if (read.missing)
-      return { datasources: [], groups: [], error: null, missing: true };
+      return { datasources: [], groups: [], error: null, code: null, missing: true };
     if (read.error)
-      return { datasources: [], groups: [], error: read.error, missing: false };
-    const list =
-      read.value && Array.isArray(read.value.datasources)
-        ? read.value.datasources
-        : [];
-    const declared =
-      read.value && Array.isArray(read.value.groups) ? read.value.groups : [];
+      return {
+        datasources: [],
+        groups: [],
+        error: read.error,
+        code: "registry.invalid",
+        missing: false,
+      };
+    /* A file that parses but is not the shape this build writes is a
+       configuration error, not an empty registry. Reading it as "no sources"
+       is the one failure where the page looks healthy while every source has
+       vanished, so it is reported instead of swallowed. */
+    const root = read.value;
+    const plain = root && typeof root === "object" && !Array.isArray(root);
+    if (!plain) {
+      const saw = Array.isArray(root) ? "a JSON array" : typeof root;
+      return {
+        datasources: [],
+        groups: [],
+        error: `invalid registry in ${registryFile}: the file holds ${saw}, not the object this build writes.`,
+        code: "registry.shape",
+        missing: false,
+      };
+    }
+    if (root.datasources !== undefined && !Array.isArray(root.datasources)) {
+      const saw =
+        root.datasources && typeof root.datasources === "object"
+          ? "an object"
+          : typeof root.datasources;
+      return {
+        datasources: [],
+        groups: [],
+        error: `invalid registry in ${registryFile}: "datasources" is ${saw}, not a list.`,
+        code: "registry.shape",
+        missing: false,
+      };
+    }
+    const list = Array.isArray(root.datasources) ? root.datasources : [];
+    const declared = Array.isArray(root.groups) ? root.groups : [];
     const names = [
       ...declared.map((name) => groupName(name)),
       ...list.map((item) => groupName(item && item.group)),
@@ -1760,6 +1791,7 @@ export function createHost(options = {}) {
       datasources: list.filter((item) => item && typeof item === "object"),
       groups: [...new Set(names)],
       error: null,
+      code: null,
       missing: false,
     };
   }
@@ -3318,6 +3350,7 @@ export function createHost(options = {}) {
       file: registryFile,
       missing: registry.missing,
       error: registry.error,
+      code: registry.code ?? null,
       datasources: registry.datasources
         .map((item) => publicProfile(item, secrets))
         .filter(Boolean),
@@ -3325,12 +3358,52 @@ export function createHost(options = {}) {
   }
 
   /**
+   * The problems that belong to no source at all.
+   *
+   * A sources file that will not parse, a settings file that will not parse and
+   * a secrets file that will not parse are the three ways this page can start up
+   * wrong while every individual source still looks fine — or, worse, while the
+   * list is empty because the file could not be read. They are collected here so
+   * the banner can name them next to the per-source rows instead of leaving the
+   * reader with an empty page and no explanation.
+   */
+  async function fileProblems() {
+    const found = [];
+    const registry = await readRegistry();
+    if (registry.error)
+      found.push({
+        code: registry.code || "registry.invalid",
+        message: registry.error,
+      });
+    const settings = await readSettings();
+    if (settings.error)
+      found.push({ code: "settings.invalid", message: settings.error });
+    const secrets = await readSecrets();
+    if (secrets.error)
+      found.push({ code: "secrets.invalid", message: secrets.error });
+    return found;
+  }
+
+  /**
    * Every configuration problem in the registry, flattened for the page's
    * banner: the panel can show the count and the first rows without walking
    * the source list itself.
    */
-  function collectProblems(datasources) {
+  function collectProblems(datasources, files = []) {
     const rows = [];
+    /* A file that will not parse comes first: it is the reason the rows below
+       it may be missing altogether, and "1 problem" over an empty list would
+       otherwise read as if the list were simply empty. */
+    for (const file of files || []) {
+      rows.push({
+        id: null,
+        name: null,
+        level: "error",
+        code: file.code,
+        message: file.message,
+        field: null,
+      });
+    }
     for (const source of datasources || []) {
       for (const problem of source.problems || []) {
         rows.push({
@@ -3348,7 +3421,7 @@ export function createHost(options = {}) {
       total: rows.length,
       errors,
       warnings: rows.length - errors,
-      sources: new Set(rows.map((row) => row.id)).size,
+      sources: new Set(rows.filter((row) => row.id).map((row) => row.id)).size,
       rows,
     };
   }
@@ -3356,6 +3429,10 @@ export function createHost(options = {}) {
   async function health() {
     const listing = await listDatasources();
     const registry = await readRegistry();
+    const problems = collectProblems(
+      listing.datasources,
+      await fileProblems(),
+    );
     const python = await detectPython(config, pythonCache);
     /* In DSH the panel can draw an "idle, starting" answer and come back to it.
        The standalone page has no second chance: it is the only surface, so its
@@ -3399,7 +3476,7 @@ export function createHost(options = {}) {
         dbeaverRoots: dbeaverRootsOf || dbeaverRoots(),
       },
       datasources: listing.datasources,
-      problems: collectProblems(listing.datasources),
+      problems,
       groups: registry.groups || [],
       settings: await readSettings(),
       catalog: await readCatalogHealth(),

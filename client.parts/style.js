@@ -2070,6 +2070,14 @@
         text-decoration: underline;
         text-underline-offset: 2px;
       }
+      /* A problem with no source cannot be fixed by opening one, so its label is
+         a span, not a button. It keeps the red so it still reads as the subject
+         of the sentence, but it must not offer a pointer or an underline: both
+         promise a click that this page cannot honour. */
+      .dbmcp-problem-where.is-plain {
+        cursor: default;
+        text-decoration: none;
+      }
       .dbmcp-problem-text {
         color: var(--dsw-alias-label-secondary);
         min-width: 0;

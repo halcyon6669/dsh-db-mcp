@@ -61,6 +61,17 @@ report of each version in more detail.
   everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
 
 ### Fixed
+- **A configuration file that will not read is now said out loud on the page.**
+  Only a problem belonging to one source reached the banner, so an unparsable
+  `datasources.json`, an unparsable `settings.json` or an unparsable `secrets.json`
+  left the page looking healthy — or, worse, looking empty with every source gone and
+  no explanation. The three files are reported first, above the per-source rows, under
+  the name of the file rather than a source button that had nothing to open. A
+  `datasources.json` that parses but is not the shape this version writes is reported
+  too, instead of being read as "no sources".
+  (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `client.parts/style.js`, `dev/ui-server.test.mjs`, `dev/render.test.mjs`.)
+
 - **The DDL switch is hidden on a read-only source in the edit form too.** It was
   already hidden on a source row, but the edit form's *More settings* showed it beside
   the read-only box even for a source that could not take DDL. The form now applies the

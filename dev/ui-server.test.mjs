@@ -1044,6 +1044,142 @@ async function main() {
     }
   }
 
+  /* --- 8b. a broken file is a problem the page is told about ------------- */
+  {
+    /* "The page opens and shows what is wrong" is the whole point of this
+       route: a source file that will not parse used to leave the list empty and
+       the page looking healthy, which is the worst possible answer — the reader
+       sees no sources and concludes they have none. Each case below is a file
+       the page depends on, broken in the one way that used to be silent. */
+    const good = {
+      schemaVersion: 3,
+      groups: [],
+      datasources: [
+        {
+          id: 'shop',
+          name: 'Shop',
+          kind: 'postgres',
+          readOnly: true,
+          allowDdl: false,
+          config: { host: '127.0.0.1', port: 5432, database: 'shop', user: 'u' },
+        },
+      ],
+    }
+
+    async function seeded(name, seed) {
+      const box = sandbox()
+      let app
+      try {
+        seed(box.runtime)
+        app = await start({ dir: box.runtime })
+        const body = await api(app, '/health', { headers: page(app) })
+        return { name, status: body.status, json: body.json }
+      } finally {
+        if (app) await app.close()
+        box.remove()
+      }
+    }
+
+    const healthy = await seeded('healthy', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), JSON.stringify(good), 'utf8')
+    })
+    check(
+      'a healthy registry reports no problems',
+      healthy.status === 200 && healthy.json.problems && healthy.json.problems.errors === 0,
+      JSON.stringify(healthy.json.problems),
+    )
+
+    const brokenRegistry = await seeded('broken registry', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), '{ nope', 'utf8')
+    })
+    const registryRow = ((brokenRegistry.json.problems || {}).rows || [])[0]
+    check(
+      'an unparsable data source file is a problem, not an empty list',
+      Boolean(registryRow) && registryRow.code === 'registry.invalid' && registryRow.level === 'error',
+      JSON.stringify(brokenRegistry.json.problems),
+    )
+    check(
+      'that problem carries no source id, so the page does not offer to open one',
+      Boolean(registryRow) && registryRow.id === null,
+      JSON.stringify(registryRow),
+    )
+    check(
+      'the unreadable file still sets ok=false, so the banner and the pill agree',
+      brokenRegistry.json.ok === false,
+      String(brokenRegistry.json.ok),
+    )
+
+    const wrongShape = await seeded('wrong shape', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), JSON.stringify([good.datasources[0]]), 'utf8')
+    })
+    check(
+      'a registry that parses but is not the written shape is reported too',
+      wrongShape.json.problems &&
+        wrongShape.json.problems.rows.length === 1 &&
+        wrongShape.json.problems.rows[0].code === 'registry.shape',
+      JSON.stringify(wrongShape.json.problems),
+    )
+
+    const listWrong = await seeded('datasources not a list', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), JSON.stringify({ datasources: { a: 1 } }), 'utf8')
+    })
+    check(
+      'a "datasources" field that is an object is reported, not treated as empty',
+      listWrong.json.problems && listWrong.json.problems.rows[0] &&
+        listWrong.json.problems.rows[0].code === 'registry.shape',
+      JSON.stringify(listWrong.json.problems),
+    )
+
+    const brokenSettings = await seeded('broken settings', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), JSON.stringify(good), 'utf8')
+      writeFileSync(join(runtime, 'settings.json'), '{ nope', 'utf8')
+    })
+    check(
+      'an unparsable settings file is reported while the sources still load',
+      brokenSettings.json.datasources.length === 1 &&
+        brokenSettings.json.problems.rows.some((row) => row.code === 'settings.invalid'),
+      JSON.stringify(brokenSettings.json.problems && brokenSettings.json.problems.rows),
+    )
+
+    const brokenSecrets = await seeded('broken secrets', (runtime) => {
+      writeFileSync(join(runtime, 'datasources.json'), JSON.stringify(good), 'utf8')
+      writeFileSync(join(runtime, 'secrets.json'), '{ nope', 'utf8')
+    })
+    check(
+      'an unparsable passwords file is reported',
+      brokenSecrets.json.problems.rows.some((row) => row.code === 'secrets.invalid'),
+      JSON.stringify(brokenSecrets.json.problems && brokenSecrets.json.problems.rows),
+    )
+
+    /* A file problem comes first: it is the reason the rows under it may be
+       missing, so the reader should not have to guess that. */
+    const both = await seeded('file and source', (runtime) => {
+      writeFileSync(
+        join(runtime, 'datasources.json'),
+        JSON.stringify({
+          schemaVersion: 3,
+          groups: [],
+          datasources: [
+            { id: 'bad', name: 'Bad', kind: 'postgres', readOnly: true, allowDdl: false, config: { host: '127.0.0.1', port: 5432 } },
+          ],
+        }),
+        'utf8',
+      )
+      writeFileSync(join(runtime, 'settings.json'), '{ nope', 'utf8')
+    })
+    const ordered = (both.json.problems && both.json.problems.rows) || []
+    check(
+      'file problems are listed before the source problems',
+      ordered.length === 2 && ordered[0].code === 'settings.invalid' && ordered[1].code === 'database.missing',
+      JSON.stringify(ordered.map((row) => row.code)),
+    )
+    check(
+      'the count separates sources from files',
+      both.json.problems.sources === 1 && both.json.problems.errors === 2,
+      `sources=${both.json.problems.sources} errors=${both.json.problems.errors}`,
+    )
+  }
+
   /* --- 9. one audit line per call, and the panel still skips the wait ---- */
   {
     const box = sandbox()

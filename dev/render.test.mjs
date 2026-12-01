@@ -1664,6 +1664,47 @@ if (problemsTree) {
    sight of what was wrong with the registry. It now belongs to the page chrome,
    below the tabs and above whatever step is showing, and it has no dismiss
    button: the only thing that clears a line is fixing the source it names. */
+/* A problem that belongs to no source — a data source file that will not parse,
+   a settings file that will not parse — cannot be fixed by opening a source, so
+   it must not offer a button that does nothing. It names the file instead. */
+{
+  const fileTree = render('file problems', () =>
+    ProblemsCard({
+      t,
+      report: {
+        total: 2,
+        errors: 2,
+        warnings: 0,
+        sources: 0,
+        rows: [
+          { id: null, name: null, level: 'error', code: 'registry.invalid', message: 'invalid JSON in datasources.json' },
+          { id: null, name: null, level: 'error', code: 'settings.invalid', message: 'invalid JSON in settings.json' },
+        ],
+      },
+      onSelect: noop,
+    }),
+  )
+  const fileButtons = fileTree
+    ? collect(fileTree, (node) => node.type === 'button' && node.props.className === 'dbmcp-problem-where')
+    : []
+  check('problems: a problem with no source offers no button', fileButtons.length === 0, `got ${fileButtons.length}`)
+  const plainLabels = fileTree
+    ? collect(fileTree, (node) => node.props.className === 'dbmcp-problem-where is-plain')
+    : []
+  check('problems: it names the file it is about instead', plainLabels.length === 2, `got ${plainLabels.length}`)
+  const fileLines = fileTree ? texts(fileTree) : []
+  check(
+    'problems: the file name is translated, not the raw path',
+    fileLines.includes('problem.whereRegistry') && fileLines.includes('problem.whereSettings'),
+    fileLines.join('|'),
+  )
+  check(
+    'problems: the reason is translated too',
+    fileLines.includes('problem.registryInvalid'),
+    fileLines.join('|'),
+  )
+}
+
 {
   const banner = /h\(ProblemsCard, \{ t, report: problems, onSelect: openSource \}\)/
   check('problems: the banner is rendered by the page, not one tab', banner.test(source), 'ProblemsCard is not in the chrome')

@@ -773,6 +773,13 @@ window.__ModuleLoader__.load({
         'problem.databaseMissing': 'No database is set.',
         'problem.secretBroken': 'The stored password can no longer be decrypted — type it again.',
         'problem.probeFailed': 'The last connection test failed.',
+        'problem.registryInvalid': 'The data source file cannot be read, so no source is shown. Fix the JSON or restore a backup.',
+        'problem.registryShape': 'The data source file does not have the shape this version writes, so it was not loaded.',
+        'problem.settingsInvalid': 'The settings file cannot be read, so every setting below is the default.',
+        'problem.secretsInvalid': 'The stored passwords file cannot be read, so saved passwords are unavailable.',
+        'problem.whereRegistry': 'data sources file',
+        'problem.whereSettings': 'settings file',
+        'problem.whereSecrets': 'passwords file',
       },
       zh: {
         'panel.title': '数据源',
@@ -1461,6 +1468,13 @@ window.__ModuleLoader__.load({
         'problem.databaseMissing': '没有填数据库名。',
         'problem.secretBroken': '已存口令无法解密，请重新输入一次。',
         'problem.probeFailed': '上次连接测试失败。',
+        'problem.registryInvalid': '数据源文件读不出来，所以一个数据源都没显示。先修 JSON，或恢复一份备份。',
+        'problem.registryShape': '数据源文件的结构不是这个版本写的格式，因此没有加载。',
+        'problem.settingsInvalid': '设置文件读不出来，下面所有设置项都按默认值显示。',
+        'problem.secretsInvalid': '已存口令文件读不出来，用不了保存过的口令。',
+        'problem.whereRegistry': '数据源文件',
+        'problem.whereSettings': '设置文件',
+        'problem.whereSecrets': '口令文件',
       },
     }
 
@@ -3534,6 +3548,14 @@ window.__ModuleLoader__.load({
         cursor: pointer;
         text-decoration: underline;
         text-underline-offset: 2px;
+      }
+      /* A problem with no source cannot be fixed by opening one, so its label is
+         a span, not a button. It keeps the red so it still reads as the subject
+         of the sentence, but it must not offer a pointer or an underline: both
+         promise a click that this page cannot honour. */
+      .dbmcp-problem-where.is-plain {
+        cursor: default;
+        text-decoration: none;
       }
       .dbmcp-problem-text {
         color: var(--dsw-alias-label-secondary);
@@ -6894,7 +6916,26 @@ function groupTables(tables) {
       if (code === 'database.missing') return t('problem.databaseMissing')
       if (code === 'secret.broken') return t('problem.secretBroken')
       if (code === 'probe.failed') return t('problem.probeFailed')
+      if (code === 'registry.invalid') return t('problem.registryInvalid')
+      if (code === 'registry.shape') return t('problem.registryShape')
+      if (code === 'settings.invalid') return t('problem.settingsInvalid')
+      if (code === 'secrets.invalid') return t('problem.secretsInvalid')
       return String((problem && problem.message) || '')
+    }
+
+    /**
+     * Where a problem lives, for the row's label.
+     *
+     * A problem that belongs to a source names the source and opens it. A
+     * problem that belongs to a file has no source to open — the fix is on
+     * disk — so it names the file it is about and stays a plain label.
+     */
+    function problemWhere(t, problem) {
+      const code = String((problem && problem.code) || '')
+      if (code === 'registry.invalid' || code === 'registry.shape') return t('problem.whereRegistry')
+      if (code === 'settings.invalid') return t('problem.whereSettings')
+      if (code === 'secrets.invalid') return t('problem.whereSecrets')
+      return String((problem && (problem.name || problem.id)) || '')
     }
 
     /** The configuration errors of one source, in code order, without the ones shown elsewhere. */
@@ -6935,25 +6976,29 @@ function groupTables(tables) {
         h(
           'ul',
           { className: 'dbmcp-problems-list' },
-          errors.map((row, index) =>
-            h(
+          errors.map((row, index) => {
+            /* A row with no source behind it (a file that will not parse) is
+               not openable, so it is drawn as plain text instead of a button
+               that would do nothing when pressed. */
+            const openable = Boolean(row.id) && typeof onSelect === 'function'
+            return h(
               'li',
-              { key: `${row.id}-${index}`, className: 'dbmcp-problem' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dbmcp-problem-where',
-                  title: t('problems.openHint'),
-                  onClick: () => {
-                    if (typeof onSelect === 'function') onSelect(row.id)
-                  },
-                },
-                row.name || row.id,
-              ),
+              { key: `${row.id || row.code}-${index}`, className: 'dbmcp-problem' },
+              openable
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-problem-where',
+                      title: t('problems.openHint'),
+                      onClick: () => onSelect(row.id),
+                    },
+                    problemWhere(t, row),
+                  )
+                : h('span', { className: 'dbmcp-problem-where is-plain' }, problemWhere(t, row)),
               h('span', { className: 'dbmcp-problem-text' }, problemText(t, row)),
-            ),
-          ),
+            )
+          }),
         ),
       )
     }

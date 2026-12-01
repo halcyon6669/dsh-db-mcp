@@ -2292,7 +2292,26 @@ function groupTables(tables) {
       if (code === 'database.missing') return t('problem.databaseMissing')
       if (code === 'secret.broken') return t('problem.secretBroken')
       if (code === 'probe.failed') return t('problem.probeFailed')
+      if (code === 'registry.invalid') return t('problem.registryInvalid')
+      if (code === 'registry.shape') return t('problem.registryShape')
+      if (code === 'settings.invalid') return t('problem.settingsInvalid')
+      if (code === 'secrets.invalid') return t('problem.secretsInvalid')
       return String((problem && problem.message) || '')
+    }
+
+    /**
+     * Where a problem lives, for the row's label.
+     *
+     * A problem that belongs to a source names the source and opens it. A
+     * problem that belongs to a file has no source to open — the fix is on
+     * disk — so it names the file it is about and stays a plain label.
+     */
+    function problemWhere(t, problem) {
+      const code = String((problem && problem.code) || '')
+      if (code === 'registry.invalid' || code === 'registry.shape') return t('problem.whereRegistry')
+      if (code === 'settings.invalid') return t('problem.whereSettings')
+      if (code === 'secrets.invalid') return t('problem.whereSecrets')
+      return String((problem && (problem.name || problem.id)) || '')
     }
 
     /** The configuration errors of one source, in code order, without the ones shown elsewhere. */
@@ -2333,25 +2352,29 @@ function groupTables(tables) {
         h(
           'ul',
           { className: 'dbmcp-problems-list' },
-          errors.map((row, index) =>
-            h(
+          errors.map((row, index) => {
+            /* A row with no source behind it (a file that will not parse) is
+               not openable, so it is drawn as plain text instead of a button
+               that would do nothing when pressed. */
+            const openable = Boolean(row.id) && typeof onSelect === 'function'
+            return h(
               'li',
-              { key: `${row.id}-${index}`, className: 'dbmcp-problem' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'dbmcp-problem-where',
-                  title: t('problems.openHint'),
-                  onClick: () => {
-                    if (typeof onSelect === 'function') onSelect(row.id)
-                  },
-                },
-                row.name || row.id,
-              ),
+              { key: `${row.id || row.code}-${index}`, className: 'dbmcp-problem' },
+              openable
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-problem-where',
+                      title: t('problems.openHint'),
+                      onClick: () => onSelect(row.id),
+                    },
+                    problemWhere(t, row),
+                  )
+                : h('span', { className: 'dbmcp-problem-where is-plain' }, problemWhere(t, row)),
               h('span', { className: 'dbmcp-problem-text' }, problemText(t, row)),
-            ),
-          ),
+            )
+          }),
         ),
       )
     }
