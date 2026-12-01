@@ -606,9 +606,12 @@ past the sixth column is still read), while the sample shown to the reader stays
 the whole row never reaches the panel. A hit carries its sample values through
 `display`, `status`, `amount` and `time`, and keeps the SQL, binds, timing and edge in
 `detail` for the panel to unfold. Tables outside the declared stages are listed under
-`other` instead of being dropped. A free walk, or a scene with no stages, has no `stages` field. The panel's
-Trace tab switches between this **按场景运行** reading and the ordinary free graph,
-and never shows an internal verdict token where a person expects a word.
+`other` instead of being dropped. A free walk, or a scene with no stages, has no `stages` field. On the panel's
+Trace tab the scene dropdown is the single scope control: *Whole graph* is a free walk,
+a scene narrows the walk to its tables. A scene that declares stages is read as stages
+by default, with a small **By stage / As graph** switch for the same walk; the whole
+graph and scenes without stages have only the graph reading. The panel never shows an
+internal verdict token where a person expects a word.
 
 ### How an edge earns trust
 

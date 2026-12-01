@@ -2668,7 +2668,7 @@
         gap: 8px;
         align-items: end;
       }
-      .dbmcp-trace-modes {
+      .dbmcp-trace-reads {
         gap: 4px;
       }
       /* One row per business stage. Strong stages are a flat grid, a stage the

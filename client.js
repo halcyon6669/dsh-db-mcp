@@ -555,8 +555,11 @@ window.__ModuleLoader__.load({
         'trace.scene': 'Scene',
         'trace.sceneAll': 'Whole graph',
         'trace.sceneTables': '{n} table(s)',
-        'trace.modeFree': 'Free trace',
-        'trace.modeScene': 'By scene',
+        'trace.read': 'Read as',
+        'trace.readStage': 'By stage',
+        'trace.readGraph': 'As graph',
+        'trace.readStageHint': 'One row per business stage, in the order the scene declares them.',
+        'trace.readGraphHint': 'The same walk as the depth-by-depth relation graph.',
         'stage.notFound': 'Not found',
         'stage.missedHint': 'This stage was not reached — the walk broke at the join before it.',
         'stage.byEdge': 'along a confirmed join',
@@ -566,7 +569,7 @@ window.__ModuleLoader__.load({
         'stage.avgRows': '{n} row(s) per value on average',
         'stage.sceneName': 'Stages of {name}',
         'stage.other': 'Other tables reached',
-        'stage.noScenes': 'No scene saved yet — save a walk as a scene, or use Free trace.',
+        'stage.noScenes': 'No scene saved yet — a walk over the whole graph needs none; save one as a scene to read it by stage.',
         'stage.incomplete': 'Not finished',
         'stage.incompleteHint': 'The query ran out of time, so this stage is unfinished — not empty.',
         'stage.pendingConfirm': 'waiting to be allowed',
@@ -1240,8 +1243,11 @@ window.__ModuleLoader__.load({
         'trace.scene': '场景',
         'trace.sceneAll': '整张关系图',
         'trace.sceneTables': '{n} 张表',
-        'trace.modeFree': '自由追踪',
-        'trace.modeScene': '按场景运行',
+        'trace.read': '读法',
+        'trace.readStage': '按阶段',
+        'trace.readGraph': '按关系图',
+        'trace.readStageHint': '一个业务阶段一行，顺序就是场景里声明的顺序。',
+        'trace.readGraphHint': '同一次追踪，按深度分列的关系图来读。',
         'stage.notFound': '未找到',
         'stage.missedHint': '这一阶段没有走到——追踪在上一条边上断了。',
         'stage.byEdge': '沿已确认的边定位',
@@ -1251,7 +1257,7 @@ window.__ModuleLoader__.load({
         'stage.avgRows': '平均对应 {n} 行',
         'stage.sceneName': '{name} 的阶段',
         'stage.other': '其他命中的表',
-        'stage.noScenes': '还没有场景——先把一次追踪存为场景，或者用自由追踪。',
+        'stage.noScenes': '还没有场景——整张关系图的追踪不需要场景；把一次追踪存成场景后就能按阶段读。',
         'stage.incomplete': '未完成',
         'stage.incompleteHint': '查询超时，这一阶段是未完成，不是 0 行。',
         'stage.pendingConfirm': '待确认',
@@ -4127,7 +4133,7 @@ window.__ModuleLoader__.load({
         gap: 8px;
         align-items: end;
       }
-      .dbmcp-trace-modes {
+      .dbmcp-trace-reads {
         gap: 4px;
       }
       /* One row per business stage. Strong stages are a flat grid, a stage the
@@ -6064,25 +6070,30 @@ window.__ModuleLoader__.load({
               ),
             ),
             h('div', { className: 'dbmcp-form-section is-two' }, manual),
-            h(
-              'div',
-              { className: 'dbmcp-policy' },
-              // DDL is its own switch, the same shape as the writable switch on
-              // a row: a source can take `insert` and still be one whose tables
-              // belong to somebody else, so shape-changing statements opt in.
-              h(Switch, {
-                checked: draft.allowDdl === true && !permissionsWithdrawn,
-                label: t('form.allowDdl'),
-                title: t('form.allowDdlHint'),
-                disabled: permissionsWithdrawn,
-                onChange: (next) => patch({ allowDdl: next }),
-              }),
-              /* Once the target moves, both permissions are drawn as taken away
-                 rather than left showing the old, now meaningless, yes. */
-              permissionsWithdrawn
-                ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.permissionsWithdrawn'))
-                : null,
-            ),
+            // DDL is its own switch, the same shape as the writable switch on
+            // a row: a source can take `insert` and still be one whose tables
+            // belong to somebody else, so shape-changing statements opt in.
+            // It only means anything while the source is writable, so it is
+            // hidden until the read-only box below is unticked — the same rule
+            // the row applies, so the two never disagree about the same source.
+            draft.readOnly === false
+              ? h(
+                  'div',
+                  { className: 'dbmcp-policy' },
+                  h(Switch, {
+                    checked: draft.allowDdl === true && !permissionsWithdrawn,
+                    label: t('form.allowDdl'),
+                    title: t('form.allowDdlHint'),
+                    disabled: permissionsWithdrawn,
+                    onChange: (next) => patch({ allowDdl: next }),
+                  }),
+                  /* Once the target moves, both permissions are drawn as taken
+                     away rather than left showing the old, now meaningless, yes. */
+                  permissionsWithdrawn
+                    ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.permissionsWithdrawn'))
+                    : null,
+                )
+              : null,
             h(
               'div',
               { className: 'dbmcp-readonly' },
@@ -7177,11 +7188,14 @@ function groupTables(tables) {
       const [traceError, setTraceError] = React.useState(null)
       const [traceOpen, setTraceOpen] = React.useState('')
       const [traceScene, setTraceScene] = React.useState(() => String(savedPanel.traceScene || ''))
-      /* Two ways to read a walk: free (the graph, BFS order) and scene (one row
-         per business stage, in the order the scene declares). Free stays the
-         default so nothing changes for a reader who never uses scenes. */
-      const [traceMode, setTraceMode] = React.useState(() => String(savedPanel.traceMode || 'free'))
-      /* keep traceMode in sync with the browser store via remember() at its call sites */
+      /* How a walk is read. The scene dropdown already decides the scope —
+         "whole graph" is a free walk, a scene is that scene's tables — so the
+         reading is not a second mode: a scene that declares business stages is
+         read stage by stage, and the small Stage/Graph switch below only exists
+         for those scenes. Without stages there is nothing to switch to, and the
+         graph is what is left. */
+      const [traceRead, setTraceRead] = React.useState(() => String(savedPanel.traceRead || 'stage'))
+      /* keep traceRead in sync with the browser store via remember() at its call sites */
       const [scenes, setScenes] = React.useState([])
       /* The walk just taken can be saved as a scene. The table list is the one
          the walk actually read, so the scene records what the reader saw instead
@@ -12639,6 +12653,39 @@ function groupTables(tables) {
             h('option', { key: item.id, value: item.id }, `${item.name} · ${fmt(t('trace.sceneTables'), { n: item.tableCount })}`),
           ),
         )
+        /* The scene already decides the scope, so the only other question is how
+           the answer is read — and that question only exists for a scene that
+           declares stages. A scene without them, or "whole graph", has one
+           reading, so it gets no switch at all. */
+        const chosenScene = scenes.find((item) => String(item.id) === String(traceScene)) || null
+        const canReadByStage = Boolean(chosenScene && Array.isArray(chosenScene.stages) && chosenScene.stages.length > 0)
+        const readByStage = canReadByStage && traceRead !== 'graph'
+        const readPick = canReadByStage
+          ? h(
+              'div',
+              { className: 'dbmcp-inline dbmcp-trace-reads' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `dbmcp-btn is-small${readByStage ? ' is-primary' : ''}`,
+                  title: t('trace.readStageHint'),
+                  onClick: () => remember('traceRead', setTraceRead)('stage'),
+                },
+                t('trace.readStage'),
+              ),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: `dbmcp-btn is-small${readByStage ? '' : ' is-primary'}`,
+                  title: t('trace.readGraphHint'),
+                  onClick: () => remember('traceRead', setTraceRead)('graph'),
+                },
+                t('trace.readGraph'),
+              ),
+            )
+          : null
         const dirPick = h(
           'div',
           { className: 'dbmcp-inline dbmcp-trace-dirs' },
@@ -12665,29 +12712,7 @@ function groupTables(tables) {
             : h(
                 'div',
                 { className: 'dbmcp-trace-form' },
-                h(
-                  'div',
-                  { className: 'dbmcp-inline dbmcp-trace-modes' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: `dbmcp-btn is-small${traceMode === 'free' ? ' is-primary' : ''}`,
-                      onClick: () => remember('traceMode', setTraceMode)('free'),
-                    },
-                    t('trace.modeFree'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: `dbmcp-btn is-small${traceMode === 'scene' ? ' is-primary' : ''}`,
-                      onClick: () => remember('traceMode', setTraceMode)('scene'),
-                    },
-                    t('trace.modeScene'),
-                  ),
-                ),
-                traceMode === 'scene' && scenes.length === 0
+                scenes.length === 0
                   ? h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, t('stage.noScenes'))
                   : null,
                 h(
@@ -12720,6 +12745,14 @@ function groupTables(tables) {
                     h('span', { className: 'dbmcp-label' }, t('trace.direction')),
                     dirPick,
                   ),
+                  readPick
+                    ? h(
+                        'div',
+                        { className: 'dbmcp-cell' },
+                        h('span', { className: 'dbmcp-label' }, t('trace.read')),
+                        readPick,
+                      )
+                    : null,
                 ),
                 h(
                   'div',
@@ -12771,7 +12804,7 @@ function groupTables(tables) {
               ),
           traceError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, traceError) : null,
           traceBusy && !trace ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
-          trace && steps.length === 0 && !(traceMode === 'scene' && trace.stages)
+          trace && steps.length === 0 && !(readByStage && trace.stages)
             ? h('p', { className: 'dbmcp-hint' }, t('trace.nothing'))
             : null,
           /* An alias-only scene can have no walk steps at all, yet still have a
@@ -12907,13 +12940,13 @@ function groupTables(tables) {
                   : null,
               )
             : null,
-          trace && trace.stages && traceMode === 'scene'
+          readByStage && trace && trace.stages
             ? renderStages(trace.stages)
             : null,
-          !(trace && trace.stages && traceMode === 'scene') && steps.length > 0
+          !(readByStage && trace && trace.stages) && steps.length > 0
             ? traceOverview()
             : null,
-          !(trace && trace.stages && traceMode === 'scene') && steps.length > 0
+          !(readByStage && trace && trace.stages) && steps.length > 0
             ? h(
                 'div',
                 { className: 'dbmcp-trace-detail', id: 'dbmcp-trace-detail' },

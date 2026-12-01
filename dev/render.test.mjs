@@ -233,7 +233,20 @@ if (sqliteTree) {
   check('create form: more-settings summary', summary.length === 1 && texts(summary[0]).includes('form.more'))
   check('create form: smart-parsing tag', texts(sqliteTree).includes('form.smart'))
   check('create form: footer hint', texts(sqliteTree).includes('form.autoApply'))
-  check('create form: DDL is its own switch', texts(sqliteTree).includes('form.allowDdl'))
+  /* A new source starts read-only, and the DDL switch only means anything on a
+     writable one — so the default form must not offer it at all. */
+  check('create form: DDL stays hidden while the source is read-only', !texts(sqliteTree).includes('form.allowDdl'))
+}
+
+const writableDraft = emptyDraft()
+writableDraft.readOnly = false
+const writableTree = render(
+  'create form (writable)',
+  () => SourceForm({ t, draft: writableDraft, editing: null, takenIds: [], onSaved: noop, onCancel: noop }),
+  { inputs: 9, selects: 1, details: true },
+)
+if (writableTree) {
+  check('create form: DDL is its own switch once the source is writable', texts(writableTree).includes('form.allowDdl'))
 }
 
 const pgDraft = emptyDraft()
@@ -2053,17 +2066,28 @@ check(
   /summary\.needsConfirm/.test(traceCard) && /trace\.needsConfirmSome/.test(source),
 )
 
-/* Two ways to read a walk: the graph is the default (free) reading, and a scene
-   with stages replaces it with one row per stage. The old flat list is gone. */
+/* One scope (the scene dropdown) and one reading. A scene that declares stages
+   is read stage by stage unless the reader asks for the graph; everything else
+   has only the graph. The old flat list is gone. */
 check(
-  'trace page: the graph is the default reading, a scene can replace it',
-  /trace && trace\.stages && traceMode === 'scene'\s*\n?\s*\? renderStages\(trace\.stages\)/.test(traceCard) &&
-    /!\(trace && trace\.stages && traceMode === 'scene'\) && steps\.length > 0\s*\n?\s*\? traceOverview\(\)/.test(traceCard) &&
+  'trace page: a scene with stages reads by stage, the graph is the fallback',
+  /const canReadByStage = Boolean\(chosenScene && Array\.isArray\(chosenScene\.stages\) && chosenScene\.stages\.length > 0\)/.test(traceCard) &&
+    /const readByStage = canReadByStage && traceRead !== 'graph'/.test(traceCard) &&
+    /readByStage && trace && trace\.stages\s*\n?\s*\? renderStages\(trace\.stages\)/.test(traceCard) &&
+    /!\(readByStage && trace && trace\.stages\) && steps\.length > 0\s*\n?\s*\? traceOverview\(\)/.test(traceCard) &&
     /renderStages\(trace\.stages\)/.test(traceCard) &&
     !/renderTraceFlat/.test(source) &&
     !/traceView/.test(source) &&
     !/trace\.viewGraph/.test(source) &&
     !/trace\.viewFlat/.test(source),
+)
+check(
+  'trace page: the stage/graph switch only exists for a scene that has stages',
+  /const readPick = canReadByStage\s*\n?\s*\? h\(/.test(traceCard) &&
+    /remember\('traceRead', setTraceRead\)\('stage'\)/.test(traceCard) &&
+    /remember\('traceRead', setTraceRead\)\('graph'\)/.test(traceCard) &&
+    /trace\.readStage/.test(source) &&
+    /trace\.readGraph/.test(source),
 )
 check(
   'trace page: the step picked in the graph is read under it, not in a second tree',
@@ -2181,12 +2205,15 @@ check(
     /delete aliases\[key\]/.test(source),
 )
 check(
-  'trace page: the mode toggles between a scene read and a free walk',
-  /const \[traceMode, setTraceMode\] = React\.useState\(\(\) => String\(savedPanel\.traceMode \|\| 'free'\)\)/.test(source) &&
-    /remember\('traceMode', setTraceMode\)\('free'\)/.test(traceCard) &&
-    /remember\('traceMode', setTraceMode\)\('scene'\)/.test(traceCard) &&
-    /trace\.modeFree/.test(source) &&
-    /trace\.modeScene/.test(source),
+  'trace page: the scene dropdown is the only scope control',
+  /const \[traceRead, setTraceRead\] = React\.useState\(\(\) => String\(savedPanel\.traceRead \|\| 'stage'\)\)/.test(source) &&
+    !/traceMode/.test(source) &&
+    !/trace\.modeFree/.test(source) &&
+    !/trace\.modeScene/.test(source) &&
+    /trace\.sceneAll/.test(traceCard) &&
+    /scenes\.map/.test(traceCard) &&
+    /trace\.scene/.test(source) &&
+    /scene: traceScene \|\| undefined/.test(traceLogic),
 )
 check(
   'copy: verdicts and fanout never leak internal words',

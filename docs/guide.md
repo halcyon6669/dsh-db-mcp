@@ -466,13 +466,18 @@ A scene can also describe **stages** — the order a person follows the business
 such as order → lines → payment → shipment. Save `stages` through `save_scene`, each
 with a name, a member table, a locate kind (`edge` / `alias` / `weak`), up to four
 display columns, an optional status column with a value→word `statusLabels` map, and
-optional amount and time columns. On the Trace tab, **按场景运行** reads a walk as one
-row per stage in that order: the row shows the hit count and the stage's own status,
-amount and time; a stage the walk never reached is a grey *not found* placeholder, so
-the broken link is visible; SQL, bound values, timing and the edge stay folded in the
-row's `⋯` menu. Feedback buttons appear only where a decision is needed — a pending
-edge, an unusually wide fanout or a step with no rows; confirmed steps just read
-clean. Switch back to **自由追踪** any time for the usual left-to-right graph.
+optional amount and time columns. On the Trace tab the **scene dropdown is the only
+scope control**: pick *Whole graph* for a free walk over every table, or pick a scene
+to walk only within its tables. The reading follows the scope — select a scene that
+declares stages and a walk is read as one row per stage in that order: the row shows
+the hit count and the stage's own status, amount and time; a stage the walk never
+reached is a grey *not found* placeholder, so the broken link is visible; SQL, bound
+values, timing and the edge stay folded in the row's `⋯` menu. Feedback buttons appear
+only where a decision is needed — a pending edge, an unusually wide fanout or a step
+with no rows; confirmed steps just read clean. Only a scene with stages gets a small
+**By stage / As graph** switch, for reading the same walk as the usual left-to-right
+graph; a scene without stages, and the whole graph, have only the graph reading, so
+there is no switch there.
 
 A join that would read a whole table is not run on its own: the step stops and lists
 itself under **steps that need your say-so**, with the table and column, the catalog's

@@ -61,6 +61,22 @@ report of each version in more detail.
   everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
 
 ### Fixed
+- **The DDL switch is hidden on a read-only source in the edit form too.** It was
+  already hidden on a source row, but the edit form's *More settings* showed it beside
+  the read-only box even for a source that could not take DDL. The form now applies the
+  same rule as the row: until the source is writable there is no DDL switch to toggle.
+  (`client.parts/app.js`, `dev/render.test.mjs`.)
+
+- **The Trace tab has one scope control, not two.** The scene dropdown and the
+  **自由追踪 / 按场景运行** buttons named the same thing twice; picking a scene while
+  the free button was lit silently narrowed the walk, and pressing "by scene" with no
+  scene chosen did nothing. The buttons are gone: *Whole graph* in the dropdown is a
+  free walk, a scene is that scene's tables. A scene that declares stages reads by
+  stage by default and offers a small **By stage / As graph** switch for the same walk;
+  scenes without stages and the whole graph have only the graph reading.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `docs/guide.md`, `docs/reference.md`.)
+
 - **A writable source stayed writable after being pointed at another connection.** The
   stored password already went when a save moved a source to another engine, host,
   port, database or user, but `readOnly` and `allowDdl` travelled with it — so an edit
