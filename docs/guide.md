@@ -373,7 +373,8 @@ connection details or result rows, so it is safe to paste into a ticket.
 
 - **Export a bundle** downloads that JSON. The count line tells you how many
   joins and scenes went in.
-- To import, paste someone else's bundle and press **Preview changes** first.
+- To import, press **Choose a file…** and pick the bundle someone sent, or paste
+  its text into the box below the button. Then press **Preview changes** first.
   Nothing is written at this step. The preview shows the bundle fingerprint (a
   short hash of its endpoints, so you can tell whether it describes the same set
   of tables), any joins whose condition differs from the local one or is missing

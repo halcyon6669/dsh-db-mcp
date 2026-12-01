@@ -922,6 +922,28 @@ check('audit refresh: the button reports the busy state', /disabled: auditBusy,\
 check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))
 check('share: export downloads the bundle through the host CLI route', /apiGet\(`\/bundle\/export\?datasource=\$\{encodeURIComponent\(shareTarget\)\}`\)/.test(source) && /createObjectURL/.test(source))
 check('share: import is a two-step preview then confirm', /apiPost\('\/bundle\/preview', \{/.test(source) && /respectStatus: shareRespectStatus/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePreview && sharePreview\.revision/.test(source))
+check(
+  'share: a bundle can be chosen as a file, not only pasted',
+  /h\('input', \{\s*[\s\S]{0,200}type: 'file'/.test(source) &&
+    /accept: 'application\/json,\.json'/.test(source) &&
+    /bundleFileRef\.current\.click\(\)/.test(source) &&
+    /await file\.text\(\)/.test(source) &&
+    /setShareBundle\(text\)/.test(source),
+)
+check(
+  'share: choosing a file keeps the path a pasted or picked bundle takes',
+  /const pickBundleFile = async \(file\) =>/.test(source) &&
+    /bundleFileRef\.current\.click\(\)/.test(source) &&
+    // The picker must not bypass the preview/confirm two-step that a paste uses.
+    !/pickBundleFile[\s\S]{0,400}apiPost\('\/bundle\/import'/.test(source) &&
+    /if \(shareFile\) setShareFile\(''\)/.test(source),
+)
+check(
+  'share: a file that cannot be read says so instead of clearing the error',
+  /type: 'file'/.test(source) &&
+    /setShareError\(fmt\(t\('share\.fileUnreadable'\), \{ name: file\.name \|\| '—' \}\)\)/.test(source) &&
+    /setShareFile\(''\)/.test(source),
+)
 check('share: the preview names conflicts and stale keys before applying', /sharePreview\.conflicts/.test(source) && /sharePreview\.stale/.test(source) && /sharePreview\.importId/.test(source))
 check('share: an import can be undone by its importId', /apiPost\('\/bundle\/undo', \{ datasource: shareTarget, importId: shareLastImport \}\)/.test(source))
 check('share: status mode toggles between original status and all pending', /share\.statusOriginal/.test(source) && /share\.statusPendingAll/.test(source) && /setShareRespectStatus\(event\.target\.value !== 'pending'\)/.test(source))

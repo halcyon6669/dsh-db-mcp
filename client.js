@@ -385,8 +385,12 @@ window.__ModuleLoader__.load({
         'share.source': 'Data source',
         'share.export': 'Export a bundle',
         'share.exportDone': 'Bundle downloaded — {edges} join(s), {scenes} scene(s).',
-        'share.importLabel': 'Paste a bundle to import',
+        'share.importLabel': 'A bundle to import',
         'share.importPlaceholder': '{ "kind": "db-mcp-bundle", ... }',
+        'share.chooseFile': 'Choose a file…',
+        'share.noFile': 'No file chosen — or paste the bundle below.',
+        'share.fileChosen': 'From {name}',
+        'share.fileUnreadable': 'That file could not be read: {name}',
         'share.preview': 'Preview changes',
         'share.previewDone': 'Would add {imported} join(s) and {scenes} scene(s).',
         'share.fingerprint': 'Bundle fingerprint',
@@ -398,7 +402,7 @@ window.__ModuleLoader__.load({
         'share.importDone': 'Imported — {imported} join(s), {scenes} scene(s).',
         'share.undo': 'Undo this import',
         'share.undoDone': 'Removed the joins and scenes from that import.',
-        'share.needBundle': 'Paste a bundle first.',
+        'share.needBundle': 'Choose a bundle file, or paste one, first.',
         'share.error': 'The bundle was not accepted.',
         'share.statusMode': 'How to import join status',
         'share.statusOriginal': 'Use the sender status (when the catalog allows)',
@@ -1082,8 +1086,12 @@ window.__ModuleLoader__.load({
         'share.source': '数据源',
         'share.export': '导出包',
         'share.exportDone': '包已下载——{edges} 条连接、{scenes} 个场景。',
-        'share.importLabel': '粘贴要导入的包',
+        'share.importLabel': '要导入的包',
         'share.importPlaceholder': '{ "kind": "db-mcp-bundle", ... }',
+        'share.chooseFile': '选择文件……',
+        'share.noFile': '还没选文件——也可以直接粘贴到下面。',
+        'share.fileChosen': '来自 {name}',
+        'share.fileUnreadable': '这个文件读不出来：{name}',
         'share.preview': '预览改动',
         'share.previewDone': '将新增 {imported} 条连接、{scenes} 个场景。',
         'share.fingerprint': '包指纹',
@@ -1095,7 +1103,7 @@ window.__ModuleLoader__.load({
         'share.importDone': '已导入——{imported} 条连接、{scenes} 个场景。',
         'share.undo': '撤销本次导入',
         'share.undoDone': '已移除那次导入的连接和场景。',
-        'share.needBundle': '请先粘贴一个包。',
+        'share.needBundle': '请先选一个包文件，或者粘贴一个。',
         'share.error': '这个包未被接受。',
         'share.statusMode': '连接状态的导入方式',
         'share.statusOriginal': '按原状态导入（目录允许时）',
@@ -7230,6 +7238,7 @@ function groupTables(tables) {
          text and the last preview are transient: a bundle can carry somebody's
          table names, so neither is written to the browser store. */
       const [shareBundle, setShareBundle] = React.useState('')
+      const [shareFile, setShareFile] = React.useState('')
       const [sharePreview, setSharePreview] = React.useState(null)
       /* Default is "import by the sender's status (when the catalog allows it)";
          the toggle makes every edge arrive pending. Both are decided here, not
@@ -8211,6 +8220,25 @@ function groupTables(tables) {
         }
       }
       const schemaValue = () => String(shareSchema || '').trim()
+      /* A bundle usually arrives as a file (the export half writes one), so the
+         picker feeds the same `shareBundle` state the textarea does and every
+         step below — parse, preview, confirm — stays exactly as it was. The text
+         box keeps its job for a bundle pasted out of a chat message. */
+      const bundleFileRef = React.useRef(null)
+      const pickBundleFile = async (file) => {
+        if (!file) return
+        setShareError(null)
+        setSharePreview(null)
+        setShareNotice(null)
+        try {
+          const text = await file.text()
+          setShareBundle(text)
+          setShareFile(file.name || '')
+        } catch (error) {
+          setShareFile('')
+          setShareError(fmt(t('share.fileUnreadable'), { name: file.name || '—' }))
+        }
+      }
       const parseBundle = () => {
         const text = String(shareBundle || '').trim()
         if (!text) return null
@@ -10013,13 +10041,51 @@ function groupTables(tables) {
             'label',
             { className: 'dbmcp-cell' },
             h('span', { className: 'dbmcp-label' }, t('share.importLabel')),
+            h(
+              'div',
+              { className: 'dbmcp-inline' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small',
+                  disabled: shareBusy,
+                  onClick: () => bundleFileRef.current && bundleFileRef.current.click(),
+                },
+                t('share.chooseFile'),
+              ),
+              h('input', {
+                // Hidden but present: a styled button opens the picker, and the
+                // browser still shows the native file dialog.
+                type: 'file',
+                accept: 'application/json,.json',
+                ref: bundleFileRef,
+                style: { display: 'none' },
+                'aria-label': t('share.chooseFile'),
+                onChange: (event) => {
+                  const file = event.target.files && event.target.files[0]
+                  void pickBundleFile(file)
+                  // Re-selecting the same file must fire again.
+                  event.target.value = ''
+                },
+              }),
+              h(
+                'span',
+                { className: 'dbmcp-hint' },
+                shareFile ? fmt(t('share.fileChosen'), { name: shareFile }) : t('share.noFile'),
+              ),
+            ),
             h('textarea', {
               className: 'dbmcp-textarea dbmcp-bundle-text',
               value: shareBundle,
               placeholder: t('share.importPlaceholder'),
               'aria-label': t('share.importLabel'),
               rows: 6,
-              onChange: (event) => setShareBundle(event.target.value),
+              onChange: (event) => {
+                setShareBundle(event.target.value)
+                // Typed text is no longer the file that was chosen.
+                if (shareFile) setShareFile('')
+              },
             }),
           ),
           h(

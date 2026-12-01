@@ -154,6 +154,15 @@ report of each version in more detail.
   directory is the plugin's own. Every `dev/*.test.py` calls it at import time, and
   `dev/runtimedir.test.py` fails if a new suite forgets.
 
+- **A bundle can be chosen as a file, not only pasted.** The export half has always written
+  a `.json` file, but the import half offered nothing but a textarea, so getting a colleague's
+  bundle in meant opening it in an editor and copying the whole thing. The **Share** tab now
+  has **Choose a file…** beside the box: the file is read into the same state the textarea
+  feeds, so preview, confirm and undo run exactly as before, and nothing is written until the
+  second click. Typing in the box drops the file label, because the text is then no longer
+  what was chosen. A file the browser cannot read says which one and leaves the error on
+  screen instead of silently clearing it. (`client.parts/app.js`, `dev/render.test.mjs`.)
+
 ### Added
 - **`dsh-db-mcp ui` opens the panel itself, with no DSH installed.** The command line
   could configure a source and wire a client, but the page that makes a source usable —

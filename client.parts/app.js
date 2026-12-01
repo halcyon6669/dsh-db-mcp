@@ -2584,6 +2584,7 @@ function groupTables(tables) {
          text and the last preview are transient: a bundle can carry somebody's
          table names, so neither is written to the browser store. */
       const [shareBundle, setShareBundle] = React.useState('')
+      const [shareFile, setShareFile] = React.useState('')
       const [sharePreview, setSharePreview] = React.useState(null)
       /* Default is "import by the sender's status (when the catalog allows it)";
          the toggle makes every edge arrive pending. Both are decided here, not
@@ -3565,6 +3566,25 @@ function groupTables(tables) {
         }
       }
       const schemaValue = () => String(shareSchema || '').trim()
+      /* A bundle usually arrives as a file (the export half writes one), so the
+         picker feeds the same `shareBundle` state the textarea does and every
+         step below — parse, preview, confirm — stays exactly as it was. The text
+         box keeps its job for a bundle pasted out of a chat message. */
+      const bundleFileRef = React.useRef(null)
+      const pickBundleFile = async (file) => {
+        if (!file) return
+        setShareError(null)
+        setSharePreview(null)
+        setShareNotice(null)
+        try {
+          const text = await file.text()
+          setShareBundle(text)
+          setShareFile(file.name || '')
+        } catch (error) {
+          setShareFile('')
+          setShareError(fmt(t('share.fileUnreadable'), { name: file.name || '—' }))
+        }
+      }
       const parseBundle = () => {
         const text = String(shareBundle || '').trim()
         if (!text) return null
@@ -5367,13 +5387,51 @@ function groupTables(tables) {
             'label',
             { className: 'dbmcp-cell' },
             h('span', { className: 'dbmcp-label' }, t('share.importLabel')),
+            h(
+              'div',
+              { className: 'dbmcp-inline' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small',
+                  disabled: shareBusy,
+                  onClick: () => bundleFileRef.current && bundleFileRef.current.click(),
+                },
+                t('share.chooseFile'),
+              ),
+              h('input', {
+                // Hidden but present: a styled button opens the picker, and the
+                // browser still shows the native file dialog.
+                type: 'file',
+                accept: 'application/json,.json',
+                ref: bundleFileRef,
+                style: { display: 'none' },
+                'aria-label': t('share.chooseFile'),
+                onChange: (event) => {
+                  const file = event.target.files && event.target.files[0]
+                  void pickBundleFile(file)
+                  // Re-selecting the same file must fire again.
+                  event.target.value = ''
+                },
+              }),
+              h(
+                'span',
+                { className: 'dbmcp-hint' },
+                shareFile ? fmt(t('share.fileChosen'), { name: shareFile }) : t('share.noFile'),
+              ),
+            ),
             h('textarea', {
               className: 'dbmcp-textarea dbmcp-bundle-text',
               value: shareBundle,
               placeholder: t('share.importPlaceholder'),
               'aria-label': t('share.importLabel'),
               rows: 6,
-              onChange: (event) => setShareBundle(event.target.value),
+              onChange: (event) => {
+                setShareBundle(event.target.value)
+                // Typed text is no longer the file that was chosen.
+                if (shareFile) setShareFile('')
+              },
             }),
           ),
           h(
