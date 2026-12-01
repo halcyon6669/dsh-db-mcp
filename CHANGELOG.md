@@ -21,6 +21,206 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-01
+
+### Breaking
+- **Ten command-line commands are gone, and no flag can bring them back.** If a script,
+  a Makefile or a shell history still calls `add`, `list`, `edit`, `remove`, `test`,
+  `import`, `allow-write`, `read-only`, `allow-ddl` or `audit`, this version answers
+  `dsh-db-mcp: unknown command: <word>`, prints the command list and exits 2. Nothing is
+  written, no runtime directory is created, and the rest of the line is never echoed back
+  — an old line may carry a password. The word is read before argument parsing, so
+  `add --kind postgres …` is answered about `add` rather than about `--kind`. The
+  replacement for each one:
+
+  | 2.0.1 | now |
+  | --- | --- |
+  | `dsh-db-mcp add --kind … --host … --password-stdin` | **New data source** tab, password typed in the form |
+  | `dsh-db-mcp import dbeaver` | **Import from DBeaver** tab |
+  | `dsh-db-mcp list` | **Data source list** tab |
+  | `dsh-db-mcp list --json` | `GET /plugins/db-mcp/api/datasources`, or read `datasources.json` |
+  | `dsh-db-mcp test <id>` | **Test** on the row |
+  | `dsh-db-mcp edit <id>` | **Edit** on the row |
+  | `dsh-db-mcp remove <id>` | **Delete** on the row |
+  | `dsh-db-mcp allow-write on\|off` | **Global write** switch, confirmed with `allow-write` |
+  | `dsh-db-mcp read-only <id> on\|off` | the row's read-only switch, confirmed with the source id |
+  | `dsh-db-mcp allow-ddl <id> on\|off` | the row's DDL switch, confirmed with the source id |
+  | `dsh-db-mcp audit` | **Audit log** tab, or `logs/audit.jsonl` |
+
+  `GET /plugins/db-mcp/api/datasources` is the page's own route: it wants the session
+  token the running `ui` handed to the browser, so it is not a drop-in replacement for a
+  script that used `list --json`. A script that needs the list without the page should
+  read `datasources.json` from the runtime directory, whose shape this version did not
+  change. Nothing names the page in that message: an unknown word is answered the way any
+  other unknown word is, and `help` right below it lists the five commands that exist.
+- **A flag belongs to one command.** `--port` meant the database port for `add`/`test`
+  in 2.0.1 and the page port for `ui`, so `client-config cursor --port 5432` exited 0 and
+  did nothing at all. `--port` and `--dbeaver` now belong to `ui`, `--client`, `--http` and
+  `--print` to `client-config`, and any other command rejects them by name: `--port is not
+  a client-config flag: it belongs to "ui"`, exit 2. `--runtime` and `--help` work
+  everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
+
+### Fixed
+- **A writable source stayed writable after being pointed at another connection.** The
+  stored password already went when a save moved a source to another engine, host,
+  port, database or user, but `readOnly` and `allowDdl` travelled with it — so an edit
+  that repointed a writable, DDL-enabled source at a database nobody had checked made
+  the next query refuse only for the missing password, and typing it in again was the
+  whole ceremony. Both flags are decisions about one connection, so `saveDatasource`
+  now forces `readOnly: true` and `allowDdl: false` itself whenever
+  `credentialTarget` differs, whatever the request carried, and answers with
+  `permissions: { reset: true, readOnly: true, allowDdl: false, droppedWrite,
+  droppedDdl }`. The panel and the standalone page print what was withdrawn, and the
+  edit form shows both switches as withdrawn the moment the target changes, saying
+  they can be turned on again after saving. A rename and a new password for the same
+  connection are not a move and leave the flags alone; the username does count, since
+  another account is another login. (`src/host.js`, `client.parts/app.js`,
+  `client.parts/dict.js`,
+  `docs/safety.md`, `docs/safety.zh.md`, `docs/reference.md`, `docs/cli.md`,
+  `docs/cli.zh.md`, `dev/target-change-permissions.test.mjs`.)
+
+- **The page could write a client entry the launcher could not honour.** Pressing
+  **Connect** wrote the client file but not `install.json`, which is what the launcher
+  reads to find the package — so from a source checkout the entry failed with `cannot
+  find dsh-db-mcp`, and it happened to work only where a global install could be
+  rediscovered. The page also accepted an npx cache copy, whose path is keyed by a hash
+  and gets collected. `installMode`, `isNpxCache`, `globalModuleDirs`, `samePath` and
+  `writeInstallPointer` now live in `src/host.js` and `src/cli.js` imports them, so
+  `client-config` and the page are one implementation; the server forces the launcher in
+  standalone mode (the page no longer has to ask for it) and refuses an npx cache copy
+  with `400` and `code: "npx_cache"`. `dev/ui-server.test.mjs` drives the page and then
+  RUNS the launcher it wrote, so the entry is proved startable, not merely present.
+
+- **A bare stdio entry could carry the Python probe's result record as its command.**
+  `detectPython` answers with `{ok, command, version, attempts}` — the panel shows why
+  each candidate failed — and that record was used where a command string belongs, so a
+  client config written without the launcher said `"[object Object]"` and could not
+  start. The record is unwrapped to its `command` and the entry still falls back to
+  `"python"`.
+
+- **The standalone page could rewrite the settings DSH depends on.** It shares one
+  runtime directory with any DSH that uses it, and `POST /settings` accepted every field:
+  the page could switch tools off and move the HTTP port, so a DSH install sharing the
+  directory would start behaving differently because someone clicked in a page that runs
+  without DSH. Those three fields — `disabledTools`, `httpEnabled`, `httpPort` — are now
+  refused with `400` and `code: "dsh_only"` before anything is written, so the file is
+  byte-for-byte unchanged; the fields the page does own (`allowWrite`, `auditLog`,
+  `limits`, `textPolicy`, `cost`, `catalog`) still write.
+
+- **The bulk "Writable" button handed over a whole selection without a word.** Every other
+  widening in the standalone page asks for the confirmation word first — the global switch,
+  a single row's read-only flag, the DDL switch, both form switches — but the bulk button
+  posted `{action:'readOnly', readOnly:false}` on the click. The doors that grant power are
+  now listed as data in the page (`POWER_DOORS`), `askDanger` refuses to raise a prompt for
+  a kind that is not on that list, and `dev/render.test.mjs` enumerates the list, checks the
+  prompt and the button, and fails if a widening ever bypasses the word. Narrowing still
+  runs on the click, and a DBeaver import still needs no word because every imported source
+  arrives read-only. (`client.parts/app.js`, `docs/cli.md`, `docs/cli.zh.md`.)
+
+- **The Python suites refuse to run against a runtime directory someone uses.** Each suite
+  makes its own temporary directory, but `bundle_cli.test.py` reads the ambient
+  `DB_MCP_RUNTIME` to find the virtual environment, so `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test`
+  ran the whole Python half against the live registry — it happened once, during an
+  allow-write verification. `dev/runtimedir.py` now accepts only a directory under the system
+  temporary directory or one inside the checkout (`.ci-runtime`, which the workflows set) and
+  exits 2 before any test runs otherwise, naming the three ways out and saying when the
+  directory is the plugin's own. Every `dev/*.test.py` calls it at import time, and
+  `dev/runtimedir.test.py` fails if a new suite forgets.
+
+### Added
+- **`dsh-db-mcp ui` opens the panel itself, with no DSH installed.** The command line
+  could configure a source and wire a client, but the page that makes a source usable —
+  the importer, the schema view, the audit tail, the connect diagnostics — only existed
+  inside the DSH plugin. `ui` serves that same page from the package, on a loopback port
+  chosen at random unless `--port` names one, for exactly the machine this whole
+  no-DSH effort is about. It opens the browser, prints the address it opened, and stays
+  in the foreground until Ctrl+C, the window closes, or thirty minutes pass without a
+  request; the Python child goes with it on all three, and a `SIGKILL` on `node` leaves
+  nothing behind because the server exits when its stdin closes. One record per runtime
+  directory (`ui.json`) refuses a second `ui`, while a record left by a dead process
+  does not block the next start. It installs nothing on first run: the **Runtime** tab
+  carries the same `setup` button the plugin has.
+
+- **The page authenticates with a one-time link, not a bare localhost port.** The
+  printed URL carries a token in the fragment, which a browser never sends to a server,
+  so it cannot reach an access log or a `Referer`; the page trades it over
+  `POST /ui/session`, wipes the fragment from the address bar before it even answers,
+  and then sends a session token in an `x-db-mcp-token` header on every request —
+  cookie isolation on localhost is per host and not per port, so a cookie would have
+  been shared with every other local page. The trade is good once. Everything the
+  server answers is checked against that token, GETs and HEADs included, and the `Host`
+  header must be exactly `127.0.0.1:<port>`: unlike the plugin's own check, a missing
+  `Origin` is not accepted in this mode, because a preflight-less form post from another
+  site carries one. Responses carry a policy with no `unsafe-eval`, no inline script and
+  no framing, and the two vendored React files are checked to contain no `eval`/`new
+  Function`, so that policy costs nothing. The token is kept in `localStorage` rather
+  than a cookie for a related reason: `localStorage` is scoped to scheme, host **and
+  port**, so it is unreadable from another local page, and the page never sends it
+  anywhere but its own origin.
+
+- **Without DSH, the parts of the page that only make sense with agents are gone from
+  the page and refused by the server.** The tool switches trim what a DSH agent sees,
+  the session scope keys off a DSH conversation id, and the shared HTTP endpoint exists
+  because the plugin's own child hosts it. Standalone, `GET /health` reports
+  `standalone: true`, the page hides those controls, and the routes behind them answer
+  `404` with `code: "dsh_only"` (an http client entry gets `400`) — so hiding a button
+  is a courtesy and not the guard. What stays is what a machine without DSH still needs:
+  the row limit, the long-text policy and the cost budget, and the launcher-based stdio
+  entry the **Connect** tab writes, which is now the only transport it offers.
+
+- **The three widening actions ask for a word in the page.** Turning global writes on,
+  clearing a source's read-only flag and allowing DDL each
+  open a field that must be typed exactly (`allow-write`, or the source id) before the
+  confirm button enables; Escape cancels and the container is a labelled group, not a
+  dialog. The prompt also covers the create form: saving a new source with the read-only box
+  cleared is a widening and asks first. This raises the bar for the ordinary accident
+  and is not a boundary against another program run by the same user, which the text in
+  the prompt says. DSH's panel keeps its one-click switches — the guard belongs to the
+  page that has no plugin behind it. (`DangerConfirm` in `client.parts/app.js`;
+  `ui-server.test.mjs` drives the shell's token exchange and `render.test.mjs` the
+  prompt's behaviour.)
+
+- **A standalone page and a DSH plugin can never disagree about which child is theirs.**
+  `bridge` gained a `publish` option: the plugin has a `tools` service to register into,
+  the standalone page has neither a ctx nor an agent, and before this the bridge threw
+  `no_tools_service` in that case. Standalone now asks for `publish: false` instead of
+  handing the bridge a fake registry, and the panel still gets the full catalog, because
+  that is read from the catalog rather than the registry. Passing no ctx also means the
+  plugin's HTTP mount never arms, which is what the test asserts by counting the
+  listening sockets of the `ui` process itself. `health()` awaits the first child in
+  standalone mode where DSH draws an idle answer and comes back, so the page's first
+  paint reports a real count instead of zero tools.
+
+### Removed
+- **The command line is `setup`, `ui`, `mcp`, `client-config` and `help` — nothing else.**
+  `add`, `list`, `edit`, `remove`, `test`, `import dbeaver`, `allow-write`, `read-only`,
+  `allow-ddl` and `audit` are gone, along with the `collectDatasource` and
+  `importSelection` helpers behind them. Data sources are added, imported, tested, edited,
+  deleted and given permissions **in the page `ui` opens**, which reaches the same
+  `saveDatasource`, `testDatasource`, `bulkDatasources`, `deleteDatasource` and
+  `readSettings` code through the web routes it always used. Keeping a second front end
+  meant the permission rules existed twice — and they had already drifted once, when
+  `edit` reset `readOnly`/`allowDdl` on a target change three releases before the panel
+  learned to. Every retired word is now simply an unknown command: exit 2, the name, and
+  the help text with the five commands that remain.
+  The `host.cli` facade shrank to the six entries the remaining commands and the page
+  need; `matchesConfirmWord` went with the commands, because the typed word is now only
+  asked for in the page, where `POWER_DOORS` already lists every widening. `dev/cli.test.mjs`
+  keeps the argument parsing, the surplus-word rule, the unknown-command answers, the
+  whole launcher lab, the MCP handoff, the `client-config` writers and the `install.json`
+  assertions; the data-source cases moved to `dev/target-change-permissions.test.mjs` and
+  `dev/ui-server.test.mjs`, which drive the same rules through `/datasources/save`.
+  (`src/cli.js`, `src/host.js`, `dev/cli.test.mjs`.)
+
+### Changed
+- **`cli.md` explains a page, not a command set.** Both language versions now open with
+  the five commands and spend the rest of the page on what the page does: adding and
+  importing a source, the Test button and the retry window, the three gates and the typed
+  words, and the audit log reached through the **Audit log** tab or the JSON-lines file
+  itself. The README quickstart has the same shape — `setup`, `ui`, then `client-config` —
+  because a quickstart that adds a source with a command would teach a command that no
+  longer exists. (`docs/cli.md`, `docs/cli.zh.md`, `README.md`, `README.zh.md`.)
+
 ## [2.0.1] - 2026-11-30
 
 ### Fixed
@@ -1530,7 +1730,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v2.0.0
 [1.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v0.9.10...v1.0.0

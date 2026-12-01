@@ -1,0 +1,47 @@
+/* The page around the panel. The panel paints its own subtree from the
+   --dsw-alias-* tokens; this file only gives it a full-height box, sets the
+   document colours, and centres a message when the page cannot start. */
+:root {
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-label-primary: #1a1a1e;
+  --dsw-alias-border-l1: #e2e4e9;
+  --dsw-alias-font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: light;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-primary);
+  font:
+    13px/1.5 -apple-system,
+    BlinkMacSystemFont,
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    Arial,
+    sans-serif;
+}
+
+/* The panel's root fills the tab. `container-type` is set by the panel itself
+   on its own elements; this box only has to give it a height and a width. */
+#root {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+#root > .dbmcp-page {
+  flex: 1 1 auto;
+  min-height: 0;
+}

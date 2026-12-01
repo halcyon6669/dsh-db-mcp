@@ -26,24 +26,54 @@ venv. If it fails it says whether the venv or the `pip` step was the problem.
 A project-local install works too, as long as the launcher can find the package
 (see [Where the launcher looks](#where-the-launcher-looks)).
 
+## First run, step by step
+
+What a machine with no DSH and no configuration looks like, in the order the work
+happens. Every step is something you can check by eye.
+
+1. **Install and set up.** `npm install -g dsh-db-mcp`, then `dsh-db-mcp setup`. It
+   prints the interpreter it picked and a version line per driver, and ends with
+   `setup complete`. If it fails, it says whether the venv or the `pip` step failed.
+2. **Open the page.** `dsh-db-mcp ui`. It prints a link with a token after `#` and
+   opens the browser. Everything it prints stays on your terminal; the browser gets
+   the address, not the token in the address bar — the page moves it into a header
+   before it draws anything.
+3. **Add a source** on the **New data source** tab, or import one on the **Import**
+   tab. A new source arrives read-only; that is the default, not a mistake.
+4. **Press Test** on the row. It reports the round trip and the tables it can see.
+   A failure names what refused it rather than saying "connection failed".
+5. **Turn writes on, if you need them.** Two steps: the global switch in the header,
+   then the row's read-only pill. Both ask for a word. Skipping the second leaves the
+   source refusing every write, which is the most common confusion here.
+6. **Wire the client.** `dsh-db-mcp client-config cursor` (or the **Connect** tab).
+   Restart the client if it was already running, then ask it something that needs the
+   database.
+7. **Check the log.** The **Audit log** tab, or `logs/audit.jsonl`.
+
+If step 6 is the one that fails, the entry is almost always pointing at a package that
+is not there — the launcher says which node it looked for and prints the two commands
+that fix it. See [Where the launcher looks](#where-the-launcher-looks).
+
 ## The commands
 
 | Command | What it does |
 | --- | --- |
 | `setup` | detect Python, create the venv, install the dependencies |
-| `add` | add a data source; prompts for what you leave out |
-| `list` | list the sources, with their write and DDL state |
-| `edit <id>` | change a source; prompts for each field, Enter keeps the current value |
-| `remove <id>` | delete a source and its stored password |
-| `import dbeaver` | list the DBeaver connections and import the ones you pick |
-| `test <id>` | open the connection and report what answered |
-| `allow-write on\|off` | the global write switch |
-| `read-only <id> on\|off` | the per-source write lock |
-| `allow-ddl <id> on\|off` | schema changes on one source |
-| `audit` | the most recent calls, newest first |
+| `ui` | open the management page in a browser |
 | `mcp` | run the MCP server on stdio |
 | `client-config <client>` | write one client's configuration |
 | `help` | the same list, on the terminal |
+
+That is the whole command line, on purpose. Data sources are added, tested,
+edited, imported and given permissions **in the page** `ui` opens, which reaches
+the same code this package already had. A second terminal front end for those
+steps meant a second copy of the permission rules, a second place to get the
+confirmation gate wrong, and tests that could not prove what the page does — so
+the page is the one place they happen, and the commands that used to shadow it
+(`add`, `list`, `edit`, `remove`, `test`, `import`, `allow-write`, `read-only`,
+`allow-ddl`, `audit`) are no longer commands at all: the terminal answers them the
+way it answers any unknown word — `unknown command: <word>`, then this list, exit
+code 2.
 
 On Windows the executable is `dsh-db-mcp` under the npm prefix; in a shell that
 cannot see the global bin directory, `npx dsh-db-mcp --help` also works for a
@@ -61,65 +91,54 @@ itself is never printed back, because a word in the wrong place may be a passwor
 
 ## Adding a source
 
-`add` asks only for what the flags do not already say, so both of these work:
+`dsh-db-mcp ui`, then the **New data source** tab. The page asks for the same
+things the panel does — engine, host, port, database, user, and a password in a
+real password field — and it accepts a pasted connection string, with the same rule
+the plugin applies: a password inside one is pulled out of it and sealed, and the
+registry keeps only host, port, database and user.
 
-```sh
-# answer the questions
-dsh-db-mcp add
+The kinds are `sqlite`, `postgres`, `gauss`, `mysql` and `oracle`; `oracle` wants a
+service name or an SID, and SQLite wants a file. **DBeaver** connections can be
+imported from the **Import** tab, one or many at a time, and every imported source
+arrives read-only.
 
-# one line, no prompts
-dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 \
-  --database demo --user demo --name "Demo" --id demo
-```
-
-The kinds are `sqlite`, `postgres`, `gauss`, `mysql` and `oracle`. `oracle` wants
-`--service-name` or `--sid`. SQLite wants `--file`.
-
-**A password is never a command-line argument.** It comes from a hidden prompt, or
-from standard input:
-
-```sh
-printf '%s\n' "$DB_PASSWORD" | dsh-db-mcp add --kind postgres ... --password-stdin
-```
-
-Both paths keep it out of `ps`, out of shell history and out of the terminal echo. It
-is sealed into `secrets.json` with the same AES-256-GCM envelope and `0600`
-permissions the panel uses; `list` reports `stored` rather than ever printing it, and
-nothing on this page needs the plaintext back. The same rule covers a connection
-string: if you paste one that contains a password, the password is pulled out of it
-and stored in the envelope, and the registry keeps only host, port, database and
-user.
+**A password never travels on a command line.** In the page it is typed into a
+password field, which is the only place it is asked for now that no command takes
+one. It is sealed into `secrets.json` with the AES-256-GCM envelope and `0600`
+permissions, the list reports `stored` rather than ever printing it, and nothing
+here needs the plaintext back.
 
 A connection already registered — same kind, hosts, port, database and user — is
-refused with the id that already holds it, so importing twice does not produce a
-duplicate.
+refused with the id that already holds it, so adding or importing twice does not
+produce a duplicate.
 
-A stored password belongs to the connection it was typed for. `edit` asks for the
-target first, and when you change the engine, host, port, database or user it drops
-the stored password and tells you to enter it again; pressing Enter in that situation
-saves the new target without a password rather than sending the old one to a new
-server. A password you type during the same `edit` is the one that gets stored.
+A stored password belongs to the connection it was typed for. Editing the target
+and then changing the engine, host, port, database or user drops the stored
+password and asks for it again; leaving the field empty saves the new target
+without a password rather than sending the old one to a new server. A password
+typed during the same save is the one that gets stored.
 
 A target change also resets the permissions, because they were granted for the old
-connection: the source becomes `readOnly=true` with `allowDdl=false`, and the command
-prints that reset. Getting writes back takes **two** steps on the new connection —
-`allow-write on` and `read-only <id> off` — since the global switch alone still leaves
-a read-only source refusing every write. `allow-ddl <id> on` is separate and optional:
-turn it on only if you actually need schema changes. The command prints exactly that.
+connection: the source is saved as `readOnly=true` with `allowDdl=false`, whatever
+the form was showing, and the page says so. The username counts as part of the
+target — another account is another login — so changing only the user resets them
+too. Getting writes back takes **two** steps on the new connection — allow writes
+globally, then clear the source's read-only flag — since the global switch alone
+still leaves a read-only source refusing every write. DDL is a third, optional
+step: turn it on only if you actually need schema changes.
 
 ## Testing
 
-`test <id>` runs the real login through the same Python drivers the tools use, not
-just a TCP poke:
+The **Test** button on a row runs the real login through the same Python drivers
+the tools use, not just a TCP poke:
 
 ```
-$ dsh-db-mcp test demo
 ok  demo  postgres 127.0.0.1:5432/demo  41ms
 connected as demo, 6 table(s) visible
 ```
 
-A failure prints what refused it and exits non-zero, which makes it usable in a
-pipeline (`dsh-db-mcp test demo && ...`).
+A failure reports what refused it. The button means *try now*: it attempts the
+connection even when an automatic attempt is being answered from the retry window.
 
 ## Permissions
 
@@ -129,33 +148,25 @@ Three gates, the same three the panel shows:
 - **the per-source lock** (`readOnly`, on by default),
 - **schema changes** (`allowDdl`, off by default).
 
-Turning any of them *on* — `allow-write on`, `read-only <id> off`, `allow-ddl <id>
-on` — needs an interactive terminal and the confirmation word typed back. There is
-deliberately no `--yes`: an unattended process that could flip the switch would make
-the switch pointless. In a non-terminal the command refuses with exit code `2` and
-changes nothing, and the safe direction (`allow-write off`, `read-only <id> on`,
-`allow-ddl <id> off`) never asks.
-
-`dsh-db-mcp allow-write` with no word reports the state, and so do `read-only <id>`
-and `allow-ddl <id>`.
+Every widening — turning the global switch on, clearing a source's read-only flag,
+allowing DDL, or doing either of the last two from the create/edit form — asks for
+a word to be typed into the page first. Narrowing needs no word. There is
+deliberately no flag or button that skips this: an unattended process that could
+flip the switch would make the switch pointless.
 
 The switch is re-read from `settings.json` on every call by whichever Python process
 runs the statement, so turning it off is enforced on the **next** call — including in
-a client that was started long before, with no restart:
-
-```sh
-dsh-db-mcp allow-write off   # an INSERT after this is refused
-```
+a client that was started long before, with no restart.
 
 Read [safety.md](safety.md#which-rules-follow-you-out-of-dsh) for what this does and
 does not protect against. In one line: the typed confirmation raises the bar for the
 common accident; it is not a boundary against a program running as the same user,
 which can edit `settings.json` itself.
 
-Flipping the switch rewrites `settings.json`, and it touches only the field it owns:
+Changing the switch rewrites `settings.json`, and it touches only the field it owns:
 the row limits, the text policy, the trace thresholds, the catalog refresh numbers and
-any key this release does not know about all stay as they were. `allow-write on` is not
-a reset to defaults.
+any key this release does not know about all stay as they were. Turning writes on is
+not a reset to defaults.
 
 ## Connecting a client
 
@@ -179,7 +190,14 @@ does not even create the runtime directory. Everything it would write is on stdo
 
 The writers are the same ones the panel's **Connect** tab uses, so an existing file
 keeps its other entries, its comments and its formatting; only the `dsh-db-mcp` entry
-is replaced. Writing twice does not duplicate anything.
+is replaced. Writing twice does not duplicate anything. The standalone page goes
+through that same call, so a button there and this command produce the same entry —
+including the `install.json` below, which is written before the entry that needs it.
+
+![The Connect tab without DSH](../asset/ui-clients.png)
+
+In standalone mode that tab offers one button per client, **Write stdio**, and says so
+in the footer: there is no long-lived process here to host the shared endpoint.
 
 `--http` writes the shared endpoint (`http://127.0.0.1:8765/dsh-db-mcp`) instead of a
 stdio entry. That endpoint only exists while DSH runs it, so on a machine without DSH
@@ -196,7 +214,9 @@ the stdio form is the useful one.
 ```
 
 Not a Python path, and not `src/cli.js` under a versioned directory: both would be
-frozen at the version that wrote them. The launcher is a small script in the runtime
+frozen at the version that wrote them. (A bare stdio entry without the launcher is
+still available to the DSH panel and its `command` is a string — the interpreter path a
+probe reported — never the probe's own result record.) The launcher is a small script in the runtime
 directory that resolves the installed package **at every start** and then hands over to
 `dsh-db-mcp mcp`. It needs `node` on the client's `PATH` — the same Node that ran
 `npm install -g`.
@@ -261,21 +281,119 @@ be re-configured. Uninstalling leaves the entry pointing at nothing, which fails
 loudly with the message above instead of silently running an old copy; the entry is not
 edited for you, because rewriting a config you did not ask it to touch is worse.
 
+## The management page
+
+```sh
+dsh-db-mcp ui
+dsh-db-mcp ui --port 7788     # a fixed port instead of a random one
+```
+
+`ui` serves the same panel the DSH plugin draws, from this package, on a loopback
+port — for the case this whole document is about: a machine with an MCP client and no
+DSH. It installs nothing on first run; if the Python environment is missing, the
+**Runtime** tab has the same `setup` button the plugin has.
+
+![The data source list, running without DSH](../asset/ui-sources.png)
+
+The list is the page: every source with its write and DDL state, a **Test** button per
+row, and the group chips above them. Adding, importing from DBeaver, editing and
+deleting all happen here — which is why the CLI no longer has a command for any of it.
+
+It needs a terminal, and it says three things there:
+
+```
+dsh-db-mcp ui: http://127.0.0.1:7788/#t=eyJ…
+runtime: C:\Users\you\.dsh\db-mcp
+```
+
+Open that link. **It is good for one page load.** The token after `#` never reaches
+the server in a URL — a fragment is not sent — so the page trades it for a session
+token over `POST /ui/session`, wipes it from the address bar, and keeps the session
+token in `localStorage` and in an `x-db-mcp-token` header on every request. Reloading
+the same tab works; opening the link in a second tab, or pasting it tomorrow, does
+not: restart `ui` and open the new link.
+
+Everything the server answers is checked against that token, GETs included, and the
+`Host` header must be exactly `127.0.0.1:<port>`. Requests that change anything also
+need an `Origin` header of the same origin — a form post from another site carries one,
+so the check is a real one and not a formality.
+
+### What the page cannot do here
+
+The page is the plugin's, but a few of its controls exist only because DSH has agents.
+Without DSH they are gone from the page *and* refused by the server, so hiding a button
+is not the only thing standing in the way:
+
+| Not available | Why |
+| --- | --- |
+| the tool switches (**Tools** tab) | they trim what the DSH agent sees; nothing else reads them. Row limits, the long-text policy and the cost budget stay |
+| the session **scope** card | it keys off a DSH conversation id |
+| starting the shared HTTP endpoint | the plugin starts that for its own agent; standalone there is no long-lived process to host it |
+| writing an **http** client entry | same reason — only the launcher-based stdio entry is written |
+| setting `disabledTools`, `httpEnabled` or `httpPort` | those are read by DSH, and the runtime directory is shared with it |
+
+Asking for any of them directly gets `404` with `code: "dsh_only"` (or `400` for the
+http client entry and for those three settings fields), which is what a page that still
+had the button would have got. The settings refusal happens before anything is written,
+so a DSH install sharing the directory finds its file untouched.
+
+The **Tools** tab is still there, because the row limits, the long-text policy and the
+cost budget are read by the Python server and apply to every client — only the
+enable/disable switch is missing:
+
+![The Tools tab without DSH](../asset/ui-tools.png)
+
+### Testing a source
+
+The **Test** button means "try now": it attempts the connection even when the same
+source just timed out, where an automatic attempt would be answered from the retry
+window with ``… · N 秒后可重试``. That is the same rule the plugin's panel follows —
+the pause after a failed connect exists to stop a retrying agent from stacking
+attempts, not to stop a person — and in this mode it travels the same way, as the
+`manual` flag the host puts on the call.
+
+### Typed words
+
+Five actions widen what the server may do, and in this page each of them asks for a
+word to be typed first: turning **global writes** on (`allow-write`), clearing one
+source's **read-only** flag (its id), allowing **DDL** on it (its id), doing either of
+those from the create/edit form (the same id), and the bulk **Writable** button, which
+clears read-only on a whole selection at once (`writable`).
+
+The doors are listed as data in the page source (`POWER_DOORS`), and a prompt whose kind
+is not on that list refuses to appear at all, so a new way to hand a database over cannot
+be added without being listed — and tested. Narrowing — read-only back on, DDL off,
+deleting a source — never asks, because the safe direction needs no accident guard.
+Importing from DBeaver does not ask either: every imported source arrives read-only.
+
+This raises the bar against a stray click. It is **not** a security boundary: the page
+and the server run as the same user, and anything that user can run can post the same
+request. It is there so a database cannot be opened for writes with one careless click.
+
+### Leaving
+
+Ctrl+C, closing the window and 30 minutes of no requests all end the page. The Python
+child goes with it — the process is stopped before `ui` returns, and a `SIGKILL` on the
+node process leaves nothing behind either, because the server exits when its stdin
+closes. One record per runtime directory (`ui.json`) refuses a second `ui`; a record
+left by a dead process does not block the next start.
+
 ## The audit log
 
 Every MCP tool call writes one line to `$DSH_HOME/db-mcp/logs/audit.jsonl`, whichever
-transport ran it. `dsh-db-mcp audit` shows the tail:
+transport ran it — the client's stdio child, the DSH panel, or the page's own
+**Test** button. The **Audit log** tab shows the tail, newest first:
 
 ```
-$ dsh-db-mcp audit --limit 5
-file: C:\Users\you\.dsh\db-mcp\logs\audit.jsonl (128 total, showing 5)
 2026-11-29T04:51:45.513Z  ok    list_datasources        -      cursor 1.2.0
 2026-11-29T04:51:40.002Z  ok    execute_sql             demo   cursor 1.2.0
     select id, name from customers limit 5
 ```
 
-String literals in a statement are replaced by `?`, and result rows and bound values
-are never written — the file answers *who ran what*, not *what it returned*.
+The file is a plain JSON-lines log, so `Get-Content -Tail 20` (or `tail -20`) answers
+the same question without the page. String literals in a statement are replaced by
+`?`, and result rows and bound values are never written — the file answers *who ran
+what*, not *what it returned*.
 
 The `mcp` subcommand sets `DB_MCP_AUDIT=1` in the child itself, so the log works even
 if the client's configuration was written by an older version or typed by hand. A
@@ -299,14 +417,16 @@ You can also run `python server/main.py` yourself; it takes `--stdio` (default),
 The same install and the same commands work on all three. What differs:
 
 - the venv interpreter is `.venv/Scripts/python.exe` on Windows and `.venv/bin/python`
-  elsewhere — `setup`, `test` and `mcp` find the right one themselves;
+  elsewhere — `setup` and `mcp` find the right one themselves;
 - the client file paths are the ones in the table above;
 - on Windows, `node` must be on the `PATH` of the process that starts the client, since
   the entry runs the launcher with `node` rather than an absolute path.
 
 ## Not in the command line
 
-Deliberately left to the panel: the relation graph and scenes, the trace tools, the
-per-conversation limit (which keys off a DSH conversation id, so it means nothing
-outside DSH), the tool switches (they trim what the DSH agent sees), and the HTTP
-endpoint — the CLI never opens a listening port.
+Deliberately left to the panel `ui` opens: everything about data sources — adding,
+importing, testing, editing, deleting, and every permission change — plus the relation
+graph and scenes, the trace tools, the per-conversation limit (which keys off a DSH
+conversation id, so it means nothing outside DSH), the tool switches (they trim what
+the DSH agent sees), and the HTTP endpoint — neither the CLI nor the standalone page
+opens a listening port other than the page's own, and that one only on loopback.

@@ -18,6 +18,27 @@
         'action.testing': 'Testing…',
         'action.delete': 'Delete',
         'action.deleteConfirm': 'Delete for real',
+        /* The typed word before a control that widens what this server may do.
+           The word is never translated: it is printed in both languages, exactly
+           as the page asks for it, so it cannot be typed from memory of the other
+           language. */
+        'danger.word': 'Type {word} to confirm:',
+        'danger.confirm': 'Confirm',
+        'danger.cancel': 'Cancel',
+        'danger.notABoundary':
+          'This is a guard against a stray click, not a security boundary: anything running as your user can make the same request.',
+        'danger.writeTitle': 'Turn global writes on',
+        'danger.writeBody':
+          'Every writable source will accept writes from the model. Sources that are still read-only stay that way until their own flag is cleared.',
+        'danger.writableTitle': 'Make {name} writable',
+        'danger.writableBody':
+          '{name} will accept writes from the model on every schema it can see. Its stored password and stored flags do not change.',
+        'danger.bulkTitle': 'Make {n} data sources writable',
+  'danger.bulkBody':
+    'Every selected source stops being read-only at once. The model may then write to all of them, not just one.',
+  'danger.ddlTitle': 'Allow DDL on {name}',
+        'danger.ddlBody':
+          '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
         'action.importSelected': 'Import selected',
         'action.importing': 'Importing…',
         'state.connected': 'connected',
@@ -29,6 +50,8 @@
         'error.retry': 'Retry',
         'notice.saved': 'Saved {name}.',
   'notice.savedNeedsPassword': 'Saved {name}. The stored password was cleared because the connection changed — enter it again before testing.',
+  'notice.savedPermissionsWithdrawn': 'Saved {name}. The connection changed, so write access and DDL were withdrawn — check the new target, then re-enable them if you still need them.',
+  'notice.savedResetTarget': 'Saved {name}. The connection changed: the stored password was cleared, and write access and DDL were withdrawn. Enter the password again, then re-enable writes if you still need them.',
         'notice.deleted': 'Removed {name}.',
         'notice.imported': 'Imported {n} data source(s).',
         'notice.importedSkipped': 'Imported {n} data source(s); skipped {m} already configured.',
@@ -48,6 +71,8 @@
         'clients.stop': 'Stop',
         'clients.writeStdio': 'Write stdio',
         'clients.writeHttp': 'Write HTTP',
+        'clients.stdioOnly': 'stdio only',
+        'clients.stdioOnlyNote': 'This page runs without DSH, so it writes the stdio entry only: the client starts this server itself, pointed at the same runtime directory through the launcher. There is no shared endpoint to start.',
         'clients.working': 'Writing…',
         'clients.configured': 'configured',
         'clients.notConfigured': 'not configured yet',
@@ -123,6 +148,7 @@
         'form.passwordEmpty': 'no password stored yet',
         'form.readOnly': 'Read-only (recommended)',
         'form.readOnlyHint': 'blocks writes for this source unless the global write switch is on',
+        'form.permissionsWithdrawn': 'the target changed: write access and DDL were withdrawn, and can be turned back on after saving',
         'form.allowDdl': 'Allow DDL',
         'form.allowDdlHint': 'lets this source run create, alter, drop and truncate',
         'form.schemaBroken': 'The stored password cannot be decrypted any more. Type it again to save it with the current key.',
@@ -683,6 +709,22 @@
         'action.testing': '测试中…',
         'action.delete': '删除',
         'action.deleteConfirm': '确认删除',
+        'danger.word': '输入 {word} 确认：',
+        'danger.confirm': '确认',
+        'danger.cancel': '取消',
+        'danger.notABoundary':
+          '这只是防止误点的门槛，不是安全边界：同一系统用户下运行的程序一样可以发出同样的请求。',
+        'danger.writeTitle': '开启全局写入',
+        'danger.writeBody':
+          '所有可写数据源都将接受来自模型的写入。仍然标为只读的数据源保持只读，直到单独取消它的只读标记。',
+        'danger.writableTitle': '让 {name} 变为可写',
+        'danger.writableBody':
+          '{name} 将接受来自模型的写入，范围是它能看到的所有 schema。已存的口令和权限标记不变。',
+        'danger.bulkTitle': '让 {n} 个数据源变为可写',
+  'danger.bulkBody': '选中的所有数据源会一次性解除只读。模型之后可以对它们全部写入，而不只是其中一个。',
+  'danger.ddlTitle': '允许 {name} 执行 DDL',
+        'danger.ddlBody':
+          '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
         'action.importSelected': '导入所选',
         'action.importing': '导入中…',
         'state.connected': '已连接',
@@ -694,6 +736,8 @@
         'error.retry': '重试',
         'notice.saved': '已保存 {name}。',
   'notice.savedNeedsPassword': '已保存 {name}。连接目标变了，已存口令已清除——请重新输入后再测试。',
+  'notice.savedPermissionsWithdrawn': '已保存 {name}。连接目标变了，写权限和 DDL 已收回——确认新目标后可按需重新开启。',
+  'notice.savedResetTarget': '已保存 {name}。连接目标变了：已存口令已清除，写权限和 DDL 已收回。请重新输入口令，需要写时再开启。',
         'notice.deleted': '已删除 {name}。',
         'notice.imported': '已导入 {n} 个数据源。',
         'notice.importedSkipped': '已导入 {n} 个数据源，跳过 {m} 个已存在的。',
@@ -713,6 +757,8 @@
         'clients.stop': '停止',
         'clients.writeStdio': '写入 stdio',
         'clients.writeHttp': '写入 HTTP',
+        'clients.stdioOnly': '仅 stdio',
+        'clients.stdioOnlyNote': '本页在没有 DSH 的情况下运行，所以只写入 stdio 条目：由客户端自己启动本服务，通过启动器指向同一个运行目录。这里没有需要启动的共享端点。',
         'clients.working': '写入中…',
         'clients.configured': '已配置',
         'clients.notConfigured': '尚未配置',
@@ -787,6 +833,7 @@
         'form.passwordEmpty': '尚未保存口令',
         'form.readOnly': '只读（推荐）',
         'form.readOnlyHint': '未打开全局写开关时，此数据源拒绝写操作',
+        'form.permissionsWithdrawn': '目标已变更：写权限和 DDL 已收回，保存后可重新开启',
         'form.allowDdl': '允许 DDL',
         'form.allowDdlHint': '允许此数据源执行 create、alter、drop、truncate',
         'form.schemaBroken': '已存口令无法再用当前密钥解密，请重新输入一次口令以按新密钥保存。',

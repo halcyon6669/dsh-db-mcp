@@ -76,6 +76,8 @@ npm run test:mcp      # real Python server, real SQLite; Oracle when its contain
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
 npm run test:audit-entries # one audit line per entry point, three real Python processes
 npm run test:password-target # a password never follows a connection it was not meant for
+npm run test:manual-probe # only the panel's own press skips the retry window
+npm run test:ui-server # the standalone page: token, Host, Origin, one port, one instance
 npm run test:cli      # the dsh-db-mcp command line, offline
 npm run test:manual   # the two offline probes' --self-check verdict rules
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
@@ -98,9 +100,11 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
 | `dev/password-target.test.mjs` | a stored password belongs to one connection: a save that changes engine, host, port, database or user deletes the envelope from `secrets.json` and reports `cleared`/`moved`/`needsPassword`, a password sent with that save is the one stored, and the probe is handed the typed password rather than the stored one. It asserts both halves — the file on disk and the password that reaches a recording `remote` — because a fix that only stopped writing the envelope would still send it on the next test |
-| `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, the confirmation gate refusing in a non-terminal, a password that never reaches disk in clear text, the table/JSON listings, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
+| `dev/ui-server.test.mjs` | the standalone page in `ui/server.mjs`, run as a real process and over real HTTP: it refuses to start without an explicit runtime directory (no silent fallback to the one you actually use), a request without a session token is refused including `GET`, a ticket is good once, a wrong `Host` is refused outright while a missing `Origin` is refused for writes, the DSH-only routes answer `404 dsh_only`, only one port is listening, a second `ui` on the same directory is refused while a dead process's record is not, and the page's two `/mcp/call`s leave exactly two audit lines |
+| `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. It also asserts the *shape* of what is left: every retired command (`add`, `list`, `edit`, `remove`, `import`, `test`, `allow-write`, `read-only`, `allow-ddl`, `audit`) exits 2 as `unknown command: <word>` followed by the help text, and an old whole line (`add --kind postgres …`, `list --json`, `audit --limit 5`) is answered about the command rather than about a flag inside it, an unknown flag is refused without echoing its value, a flag belonging to another command names its owner, and a surplus positional word is refused before the runtime is opened. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/manual.test.mjs` | the two offline probes' verdict rules: `catalog-smoke.py --self-check` over its four recorded summaries (nothing read, fewer than asked, one table failed, all read) and `catalog-blackhole.py --self-check` over its three (raised, returned without timing out, reached the deadline). Exit code and case count are both asserted, so a rule that stops covering a case fails here. No database, no socket, no driver import |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
+| `dev/runtimedir.test.py` | the guard in `dev/runtimedir.py`: which runtime directories a suite will accept, that the plugin's own `~/.dsh/db-mcp` is refused with exit code 2 **before** any test runs, and that every other `dev/*.test.py` calls the guard at import time — a suite added without it fails here |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
 
 Suites that need external services skip rather than fail: `mcp.test.mjs` looks for a
@@ -155,6 +159,23 @@ and asserts the scanner finds identical joins and the same line numbers — that
 `\r` half. Note what the CRLF test does and does not claim: the scanner normalises
 whitespace rather than anchoring on line ends, so it is CRLF-insensitive by construction
 today, and the test locks that property in rather than repairing a live bug.
+
+### A runtime directory the suites refuse
+
+Each suite makes its own temporary runtime directory, but a few things read the ambient
+`DB_MCP_RUNTIME` — `bundle_cli.test.py` looks for the virtual environment under it. So
+`DB_MCP_RUNTIME=~/.dsh/db-mcp npm test` used to run the whole Python half against the
+registry the panel actually uses. It did once, which is why `dev/runtimedir.py` exists:
+
+* a directory under the system temporary directory is accepted (the suites' own);
+* a directory inside the checkout is accepted (`.ci-runtime`, which is what the workflows
+  set, so a build cannot reach outside its workspace);
+* anything else is refused with exit code 2 and a message naming the three ways out, and
+  the default `~/.dsh/db-mcp` is called out as the plugin's own directory.
+
+Every `dev/*.test.py` calls `runtimedir.require_test_runtime(__file__)` at import time, and
+`dev/runtimedir.test.py` fails when a new suite forgets it. Leaving the variable unset is
+still the normal way to run them: each suite then writes into its own temporary directory.
 
 ### A manual smoke run for the catalog refresh
 
@@ -374,10 +395,11 @@ the packed tarball globally, starts the command it installed, and uninstalls it 
 
 Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
 copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
-includes the command line, `selftest`, the password-target and manual-probe suites, the
-two manual probes' `--self-check` verdicts, the docs check and the changelog check, so
-those have no step of their own. Anything that starts a Python child (`engines`, `mcp`,
-`audit-entries`) keeps one, because a failure there is best read on its own.
+includes the command line, `selftest`, the password-target, manual-probe and
+standalone-page (`ui-server`) suites, the two manual probes' `--self-check` verdicts, the
+docs check and the changelog check, so those have no step of their own. Anything that
+starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because a failure
+there is best read on its own.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable

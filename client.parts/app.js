@@ -425,6 +425,63 @@
     }
 
     /**
+     * A typed word before a control that widens what this server may do.
+     *
+     * Three actions widen it: turning global writes on, clearing a source's
+     * read-only flag, and allowing DDL on a source. The command line asks for
+     * the same words (`dsh-db-mcp allow-write`, `read-only <id> off`,
+     * `allow-ddl <id> on`), so the two front ends agree on what is being asked.
+     *
+     * This is an accident guard, not a security boundary: the page and the
+     * server run as the same user, and anything that user can run can post the
+     * same request. It is here so that a stray click cannot open a database for
+     * writes, and so the click has to be deliberate twice over.
+     */
+    function DangerConfirm(props) {
+      const t = props.t
+      const [typed, setTyped] = React.useState('')
+      const matches = typed.trim() === props.word
+      return h(
+        'div',
+        { className: 'dbmcp-danger', role: 'group', 'aria-label': props.title },
+        h('div', { className: 'dbmcp-danger-head' }, props.title),
+        (props.lines || []).map((line, index) => h('p', { key: index, className: 'dbmcp-hint' }, line)),
+        h(
+          'label',
+          { className: 'dbmcp-danger-word' },
+          h('span', { className: 'dbmcp-hint' }, fmt(t('danger.word'), { word: props.word })),
+          h('input', {
+            className: 'dbmcp-input',
+            value: typed,
+            autoFocus: true,
+            spellCheck: false,
+            autoComplete: 'off',
+            onChange: (event) => setTyped(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && matches) props.onConfirm()
+              if (event.key === 'Escape') props.onCancel()
+            },
+          }),
+        ),
+        h(
+          'div',
+          { className: 'dbmcp-danger-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dbmcp-btn is-danger',
+              disabled: !matches || props.busy === true,
+              onClick: () => props.onConfirm(),
+            },
+            t('danger.confirm'),
+          ),
+          h('button', { type: 'button', className: 'dbmcp-btn is-plain', onClick: () => props.onCancel() }, t('danger.cancel')),
+        ),
+      )
+    }
+
+    /**
      * The `readOnly` value to POST when the row's writable switch is clicked.
      *
      * The switch is checked when the source is writable (`readOnly === false`),
@@ -437,6 +494,45 @@
     function nextReadOnly(source) {
       // A read-only source (true) POSTs false; a writable one (false) POSTs true.
       return source.readOnly === false
+    }
+
+    /**
+     * Every door this page has that hands a database over.
+     *
+     * Written as data, not as a comment, because a comment cannot be tested and
+     * this list has already been wrong once: the bulk "make writable" button
+     * cleared read-only on a whole selection with no word, while the single-row
+     * switch right next to it asked. Each entry names the door, what it grants,
+     * and the word the operator has to type. `askDanger` refuses any kind that
+     * is not in here, so a new door cannot appear without being listed — and the
+     * offline tests enumerate this array instead of trusting the wording.
+     *
+     * Doors that NARROW power (read-only on, DDL off, deleting a source) are
+     * deliberately absent: they run on the click, because the safe direction
+     * does not need an accident guard.
+     */
+    const POWER_DOORS = Object.freeze([
+      { id: 'write', grants: 'every source becomes writable', word: 'allow-write' },
+      { id: 'read-only', grants: 'one source becomes writable', word: 'the source id' },
+      { id: 'allow-ddl', grants: 'one source may run DDL', word: 'the source id' },
+      { id: 'form-read-only', grants: 'a saved source becomes writable', word: 'the source id' },
+      { id: 'form-ddl', grants: 'a saved source may run DDL', word: 'the source id' },
+      { id: 'bulk-read-only', grants: 'a whole selection becomes writable', word: 'writable' },
+    ])
+
+    /**
+     * Look a door up, or refuse to ask at all.
+     *
+     * A door that is not in POWER_DOORS cannot raise a prompt, so forgetting to
+     * list one is a visible failure rather than a silent widening. The check
+     * throws instead of warning because a missing entry means the guard and the
+     * list disagree about how many doors this page has, and there is no safe
+     * guess about which one is right.
+     */
+    function powerDoor(id) {
+      const door = POWER_DOORS.find((item) => item.id === id)
+      if (!door) throw new Error(`unlisted power door: ${String(id)}`)
+      return door
     }
 
     function TextInput(props) {
@@ -888,6 +984,10 @@
          its fields outlive the panel. The edit form always starts from the
          source on the server. */
       const persisting = props.persist === true
+      /* The page on its own asks for a word before a source is saved writable or
+         with DDL on; inside DSH that stays a single click. */
+      const standalone = props.standalone === true
+      const [pendingDanger, setPendingDanger] = React.useState(null)
       const [draft, setDraft] = React.useState(props.draft)
       const [raw, setRaw] = React.useState(() =>
         props.editing ? canonicalUrl(props.draft) : String(readPanel().createRaw || ''),
@@ -907,6 +1007,15 @@
          so the hint has to say so before the user saves and finds out. */
       const targetMoved = Boolean(editing) &&
         credentialTarget(draft) !== credentialTarget(draftFromSource(editing))
+      /* The permissions belong to the old connection for the same reason the
+         password does: "this account may write" was a decision about one
+         endpoint, one database and one account. The server resets both on a
+         target change whatever the form sends. Saying it here — and drawing the
+         two switches as already withdrawn — means the person is not surprised by
+         a source that came back read-only. */
+      const permissionsWithdrawn = targetMoved && (
+        editing.readOnly === false || editing.allowDdl === true
+      )
 
       /** Every write to the draft goes through here, so the memory is never stale. */
       const commit = (next) => {
@@ -967,10 +1076,13 @@
         )
       }
 
-      const submit = async () => {
+      /* Leaving this read-only box cleared is how a source becomes writable, and
+         turning DDL on is how its schema becomes changeable. Both are asked for
+         by word rather than by click when the page runs on its own; inside DSH
+         the click stays one click, because the agent's own gate is the global
+         switch there. */
+      const submit = () => {
         setError(null)
-        // The connection string, the user and the password are what a source
-        // cannot work without, so they are checked before anything is sent.
         const needsCredentials = draft.kind !== 'sqlite'
         const gaps = {
           url: !raw.trim(),
@@ -989,6 +1101,56 @@
           setError(t('form.invalid'))
           return
         }
+        const word = String(draft.id || '').trim() || 'writable'
+        const wasReadOnly = editing ? editing.readOnly !== false : true
+        const willWiden = standalone && draft.readOnly !== true && wasReadOnly
+        if (willWiden) {
+          powerDoor('form-read-only')
+          setPendingDanger({
+            kind: 'form-read-only',
+            word,
+            title: fmt(t('danger.writableTitle'), { name: draft.name || draft.id || draft.kind }),
+            lines: [
+              fmt(t('danger.writableBody'), { name: draft.name || draft.id || draft.kind }),
+              t('danger.notABoundary'),
+            ],
+            run: () => {
+              setPendingDanger(null)
+              askDdlIfWidening()
+            },
+          })
+          return
+        }
+        askDdlIfWidening()
+      }
+
+      /* Second question, after the writable one: schema changes are a further
+         step, so they are asked about on their own rather than folded into the
+         first sentence. */
+      const askDdlIfWidening = () => {
+        const wasDdl = editing ? editing.allowDdl === true : false
+        if (!standalone || draft.allowDdl !== true || wasDdl) {
+          void doSubmit()
+          return
+        }
+        const word = String(draft.id || '').trim() || 'allow-ddl'
+        powerDoor('form-ddl')
+        setPendingDanger({
+          kind: 'form-ddl',
+          word,
+          title: fmt(t('danger.ddlTitle'), { name: draft.name || draft.id || draft.kind }),
+          lines: [
+            fmt(t('danger.ddlBody'), { name: draft.name || draft.id || draft.kind }),
+            t('danger.notABoundary'),
+          ],
+          run: () => {
+            setPendingDanger(null)
+            void doSubmit()
+          },
+        })
+      }
+
+      const doSubmit = async () => {
         setBusy(true)
         try {
           const body = {
@@ -996,9 +1158,12 @@
             name: draft.name.trim() || draft.id || t('form.untitled'),
             group: (draft.group || '').trim(),
             kind: draft.kind,
-            readOnly: draft.readOnly,
+            /* The server withdraws both on a target change whatever this says;
+               sending the withdrawn values keeps the two ends telling the same
+               story instead of posting a permission the save is about to drop. */
+            readOnly: permissionsWithdrawn ? true : draft.readOnly,
             config: { ...draft.config, port: draft.config.port ? Number(draft.config.port) : undefined },
-            allowDdl: draft.allowDdl === true,
+            allowDdl: permissionsWithdrawn ? false : draft.allowDdl === true,
             password: saveSecret && draft.password !== '' ? draft.password : undefined,
           }
           if (!body.id) delete body.id
@@ -1008,8 +1173,9 @@
           if (persisting) forgetCreateDraft()
           /* The server clears the stored password when the edit moved the source
              to another connection; that is worth saying rather than leaving the
-             user with a Test that fails for a reason they cannot see. */
-          props.onSaved(data.datasource, data.secret || null)
+             user with a Test that fails for a reason they cannot see. The same
+             answer says whether the write permission was withdrawn. */
+          props.onSaved(data.datasource, data.secret || null, data.permissions || null)
         } catch (caught) {
           const existingId = caught && caught.payload && caught.payload.existingId
           setError(existingId ? fmt(t('form.duplicate'), { name: existingId }) : String((caught && caught.message) || caught))
@@ -1309,11 +1475,17 @@
               // a row: a source can take `insert` and still be one whose tables
               // belong to somebody else, so shape-changing statements opt in.
               h(Switch, {
-                checked: draft.allowDdl === true,
+                checked: draft.allowDdl === true && !permissionsWithdrawn,
                 label: t('form.allowDdl'),
                 title: t('form.allowDdlHint'),
+                disabled: permissionsWithdrawn,
                 onChange: (next) => patch({ allowDdl: next }),
               }),
+              /* Once the target moves, both permissions are drawn as taken away
+                 rather than left showing the old, now meaningless, yes. */
+              permissionsWithdrawn
+                ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.permissionsWithdrawn'))
+                : null,
             ),
             h(
               'div',
@@ -1323,7 +1495,8 @@
                 { className: 'dbmcp-check' },
                 h('input', {
                   type: 'checkbox',
-                  checked: draft.readOnly,
+                  checked: permissionsWithdrawn ? true : draft.readOnly,
+                  disabled: permissionsWithdrawn,
                   onChange: (event) => patch({ readOnly: event.target.checked }),
                 }),
                 h('span', null, t('form.readOnly')),
@@ -1346,6 +1519,20 @@
               ),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setProbeResult(null) }, '×'),
             )
+          : null,
+        pendingDanger
+          ? h(DangerConfirm, {
+              t,
+              word: pendingDanger.word,
+              title: pendingDanger.title,
+              lines: pendingDanger.lines,
+              onCancel: () => setPendingDanger(null),
+              onConfirm: () => {
+                const request = pendingDanger
+                setPendingDanger(null)
+                request.run()
+              },
+            })
           : null,
         h(
           'div',
@@ -2263,6 +2450,11 @@ function groupTables(tables) {
       const [notice, setNotice] = React.useState(null)
       const [probing, setProbing] = React.useState(null)
       const [pendingDelete, setPendingDelete] = React.useState(null)
+      /* The one widening waiting for its typed word: `{kind, word, title, lines,
+         run}`, or null. Kept in page state rather than in a modal so the card
+         that owns the control draws the prompt in place, where the reader was
+         already looking. */
+      const [pendingDanger, setPendingDanger] = React.useState(null)
       const [selected, setSelected] = React.useState([])
       const [bulkGroup, setBulkGroup] = React.useState('')
       const [pendingBulkDelete, setPendingBulkDelete] = React.useState(false)
@@ -2500,6 +2692,10 @@ function groupTables(tables) {
           const data = await apiGet('/health')
           setState({ status: 'ready', data, error: null })
           if (data.settings) setSettings(data.settings)
+          /* Two of these routes only exist where DSH does. Asking anyway would
+             be answered with 404 `dsh_only` on every page load, which turns the
+             console into a list of things that are working as intended. */
+          const withoutDsh = data.standalone === true
           void apiGet(`/audit?limit=${AUDIT_PAGE}`)
             .then((payload) =>
               setAudit({
@@ -2512,12 +2708,14 @@ function groupTables(tables) {
           void apiGet('/python/env')
             .then((payload) => setEnv(payload))
             .catch(() => {})
-          void apiGet('/scopes')
-            .then((payload) => setScopes({ sessions: payload.sessions || [], archived: payload.archived || [] }))
-            .catch(() => {})
-          void apiGet('/http/status')
-            .then((payload) => setHttp(payload))
-            .catch(() => {})
+          if (!withoutDsh) {
+            void apiGet('/scopes')
+              .then((payload) => setScopes({ sessions: payload.sessions || [], archived: payload.archived || [] }))
+              .catch(() => {})
+            void apiGet('/http/status')
+              .then((payload) => setHttp(payload))
+              .catch(() => {})
+          }
           void apiGet('/clients')
             .then((payload) => setClients(payload))
             .catch(() => {})
@@ -2586,6 +2784,12 @@ function groupTables(tables) {
 
       const data = state.data
       const apiOk = state.status === 'ready' && data && data.ok === true
+      /* `dsh-db-mcp ui` serves this same panel with no DSH behind it. The host
+         says so in /health, which keeps the decision in one place: the controls
+         that only mean something to a DSH agent are not drawn here, and the
+         routes behind them are refused too (so hiding is a courtesy, not the
+         guard). Nothing below changes when data.standalone is false. */
+      const standalone = Boolean(data && data.standalone === true)
       const sources = (data && data.datasources) || []
       // What the Python side recorded about catalog cache writes: a failed write
       // never fails the metadata read, so this is the only place it shows up.
@@ -2612,10 +2816,23 @@ function groupTables(tables) {
 
       /* `secret` carries what happened to the stored password. A target change
          clears it, and the notice says so — otherwise the next Test fails with
-         an authentication error that looks like a wrong password. */
-      const save = (source, secret) => {
+         an authentication error that looks like a wrong password. `permissions`
+         carries the other half of the same rule: write access and DDL are
+         withdrawn with it, and a source that came back read-only without a word
+         looks like a bug in the save. */
+      const save = (source, secret, permissions) => {
         const name = source.name || source.id
-        if (secret && secret.needsPassword === true) {
+        const lostPassword = Boolean(secret && secret.needsPassword === true)
+        const lostPermissions = Boolean(permissions && permissions.reset === true)
+        if (lostPassword && lostPermissions) {
+          finish(fmt(t('notice.savedResetTarget'), { name }), false)
+          return
+        }
+        if (lostPermissions) {
+          finish(fmt(t('notice.savedPermissionsWithdrawn'), { name }), false)
+          return
+        }
+        if (lostPassword) {
           finish(fmt(t('notice.savedNeedsPassword'), { name }), false)
           return
         }
@@ -2669,9 +2886,7 @@ function groupTables(tables) {
        * Writable now means "may write to every schema it can see": there is no
        * whitelist to ask about, so the switch is a pure flag flip.
        */
-      const toggleReadOnly = async (source) => {
-        await setReadOnly(source, nextReadOnly(source))
-      }
+      const toggleReadOnly = (source) => askReadOnly(source)
 
       /** POST the flag; `allowDdl` rides along when a DDL switch flips. */
       const setReadOnly = async (source, readOnly, allowDdl) => {
@@ -2697,9 +2912,46 @@ function groupTables(tables) {
         }
       }
 
+      /**
+       * Narrowing is always allowed; widening asks first.
+       *
+       * Setting read-only back on, or turning DDL off, only removes a power, so
+       * those go straight through in both modes. Clearing read-only and turning
+       * DDL on hand a live database to the model, so standalone they wait for the
+       * word — the same word the command line asks for, and the same one the
+       * request itself has to carry.
+       */
+      const askReadOnly = (source) => {
+        const next = nextReadOnly(source)
+        const name = source.name || source.id
+        if (next) {
+          void setReadOnly(source, true)
+          return
+        }
+        askDanger({
+          kind: 'read-only',
+          word: source.id,
+          title: fmt(t('danger.writableTitle'), { name }),
+          lines: [fmt(t('danger.writableBody'), { name }), t('danger.notABoundary')],
+          run: () => setReadOnly(source, false),
+        })
+      }
+
       /** Flip the DDL switch, which rides alongside the writable flag. */
-      const toggleDdl = async (source) => {
-        await setReadOnly(source, false, source.allowDdl !== true)
+      const askDdl = (source) => {
+        const next = source.allowDdl !== true
+        const name = source.name || source.id
+        if (!next) {
+          void setReadOnly(source, false, false)
+          return
+        }
+        askDanger({
+          kind: 'allow-ddl',
+          word: source.id,
+          title: fmt(t('danger.ddlTitle'), { name }),
+          lines: [fmt(t('danger.ddlBody'), { name }), t('danger.notABoundary')],
+          run: () => setReadOnly(source, false, true),
+        })
       }
 
       const bulkDelete = async () => {
@@ -2709,6 +2961,26 @@ function groupTables(tables) {
           return
         }
         await runBulk('delete')
+      }
+
+      /**
+       * The bulk button that hands several databases over at once.
+       *
+       * Narrowing the selection to read-only is one click; clearing read-only on
+       * a whole selection is the same widening the row switch asks about, only
+       * bigger, so it is asked the same way. Standalone only — `askDanger` runs
+       * the request straight through inside DSH, where the click stays a click.
+       */
+      const bulkWritable = () => {
+        if (selected.length === 0) return
+        const count = selected.length
+        askDanger({
+          kind: 'bulk-read-only',
+          word: 'writable',
+          title: fmt(t('danger.bulkTitle'), { n: count }),
+          lines: [fmt(t('danger.bulkBody'), { n: count }), t('danger.notABoundary')],
+          run: () => runBulk('readOnly', { readOnly: false }),
+        })
       }
 
       const probe = async (source) => {        setProbing(source.id)
@@ -2780,7 +3052,35 @@ function groupTables(tables) {
         }
       }
 
+      /* One place for the widenings: the word to type, the lines that say what it
+         will do, and the action to run once the word matches. Standalone only —
+         inside DSH these stay one click, because that panel is already behind a
+         window the user opened deliberately. `powerDoor` refuses an unlisted
+         kind, so the list and the guards cannot drift apart. */
+      const askDanger = (request) => {
+        powerDoor(request.kind)
+        if (!standalone) {
+          request.run()
+          return
+        }
+        setPendingDanger(request)
+      }
+
       const toggleWrite = async (next) => {
+        if (next) {
+          askDanger({
+            kind: 'write',
+            word: 'allow-write',
+            title: t('danger.writeTitle'),
+            lines: [t('danger.writeBody'), t('danger.notABoundary')],
+            run: () => toggleWriteNow(next),
+          })
+          return
+        }
+        await toggleWriteNow(next)
+      }
+
+      const toggleWriteNow = async (next) => {
         try {
           const payload = await apiPost('/settings', { allowWrite: next })
           setSettings(payload.settings || { allowWrite: next })
@@ -2857,13 +3157,24 @@ function groupTables(tables) {
         }
       }
 
-      /** Write this server into one client's own configuration file. */
+      /**
+       * Write this server into one client's own configuration file.
+       *
+       * Standalone the entry goes through the installed launcher, exactly like
+       * `dsh-db-mcp client-config` writes it: the client must keep starting the
+       * package that is actually installed after an upgrade, and an absolute
+       * path into an npx cache would not.
+       */
       const configureClient = async (client, transport) => {
         const busyKey = `${client.id}:${transport}`
         setClientBusy(busyKey)
         setNotice(null)
         try {
-          const payload = await apiPost('/clients/configure', { client: client.id, transport })
+          const payload = await apiPost('/clients/configure', {
+            client: client.id,
+            transport,
+            ...(standalone ? { launcher: true } : {}),
+          })
           setNotice({
             message: fmt(t('notice.clientReady'), { name: client.label, transport: payload.transport || transport }),
             isError: false,
@@ -4377,7 +4688,7 @@ function groupTables(tables) {
                           title: source.allowDdl === true ? t('sources.ddlHint') : t('sources.ddlBlockedHint'),
                           disabled: busy,
                           onChange: () => {
-                            void toggleDdl(source)
+                            void askDdl(source)
                           },
                         })
                       : null,
@@ -4634,7 +4945,7 @@ function groupTables(tables) {
               type: 'button',
               className: 'dbmcp-btn is-small',
               disabled: busy,
-              onClick: () => void runBulk('readOnly', { readOnly: false }),
+              onClick: () => void bulkWritable(),
             },
             t('bulk.readwrite'),
           ),
@@ -4718,16 +5029,22 @@ function groupTables(tables) {
               },
               clientBusy === `${client.id}:stdio` ? t('clients.working') : t('clients.writeStdio'),
             ),
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dbmcp-btn is-small',
-                disabled: clientBusy === `${client.id}:http`,
-                onClick: () => configureClient(client, 'http'),
-              },
-              clientBusy === `${client.id}:http` ? t('clients.working') : t('clients.writeHttp'),
-            ),
+            /* The HTTP endpoint is DSH's own second transport: the plugin starts
+               it for its stdio child. Standalone there is no such child, and
+               /clients/configure refuses transport=http, so the button would only
+               offer an error. */
+            standalone
+              ? null
+              : h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dbmcp-btn is-small',
+                    disabled: clientBusy === `${client.id}:http`,
+                    onClick: () => configureClient(client, 'http'),
+                  },
+                  clientBusy === `${client.id}:http` ? t('clients.working') : t('clients.writeHttp'),
+                ),
           ),
         )
 
@@ -4739,12 +5056,24 @@ function groupTables(tables) {
             title: t('clients.title'),
             aside: h(
               'span',
-              { className: http && http.running ? 'dbmcp-pill is-open' : 'dbmcp-pill' },
-              http && http.running ? t('clients.running') : t('clients.stopped'),
+              { className: standalone ? 'dbmcp-pill' : http && http.running ? 'dbmcp-pill is-open' : 'dbmcp-pill' },
+              /* Without DSH there is no shared endpoint to be running or
+                 stopped, so the pill says what this page does instead. */
+              standalone
+                ? t('clients.stdioOnly')
+                : http && http.running
+                  ? t('clients.running')
+                  : t('clients.stopped'),
             ),
           },
           h('p', { className: 'dbmcp-hint' }, t('clients.hint')),
-          h(
+          /* The shared HTTP endpoint exists only because DSH serves its own stdio
+             child through it. Nothing starts it without DSH: /http/status
+             answers 404 and /http/start is refused, so the address, the port and
+             the button are absent rather than present and dead. */
+          standalone
+            ? null
+            : h(
             'div',
             { className: 'dbmcp-endpoint' },
             h('code', { className: 'dbmcp-endpoint-url' }, (http && http.url) || (clients && clients.url) || '—'),
@@ -4784,13 +5113,13 @@ function groupTables(tables) {
               ),
             ),
           ),
-          http && http.error ? h('p', { className: 'dbmcp-hint is-error' }, http.error) : null,
+          !standalone && http && http.error ? h('p', { className: 'dbmcp-hint is-error' }, http.error) : null,
           h(
             'div',
             { className: 'dbmcp-clients' },
             (clients && clients.clients ? clients.clients : []).map(renderClientRow),
           ),
-          h('p', { className: 'dbmcp-hint' }, t('clients.stdioNote')),
+          h('p', { className: 'dbmcp-hint' }, standalone ? t('clients.stdioOnlyNote') : t('clients.stdioNote')),
         )
 
       /** Share a graph with another machine: one JSON bundle, a preview, then a confirm. */
@@ -5121,8 +5450,13 @@ function groupTables(tables) {
               `${tools && tools.tools ? tools.tools.filter((tool) => tool.enabled !== false).length : 0} / ${tools && tools.tools ? tools.tools.length : 0}`,
             ),
           },
-          h('p', { className: 'dbmcp-hint' }, t('tools.hint')),
-          h('p', { className: 'dbmcp-hint is-scope' }, t('tools.dshOnly')),
+          /* Which tools are switched off is a DSH-agent decision, made by the
+             plugin before it publishes. Standalone the list is still worth
+             reading — it is what the Python server offers — but there is no
+             switch to flip, and /settings refuses disabledTools anyway. The row
+             limits and the long-text policy below are not per-agent and stay. */
+          standalone ? null : h('p', { className: 'dbmcp-hint' }, t('tools.hint')),
+          standalone ? null : h('p', { className: 'dbmcp-hint is-scope' }, t('tools.dshOnly')),
           h(
             'div',
             { className: 'dbmcp-tools' },
@@ -5136,16 +5470,20 @@ function groupTables(tables) {
                   /* The whole row flips, the way the old label did. The switch
                      stops its own click, so a click either lands on exactly one
                      control or on the row. */
-                  onClick: () => {
-                    if (!busy) void toggleTool(tool.name, tool.enabled === false)
-                  },
+                  onClick: standalone
+                    ? undefined
+                    : () => {
+                        if (!busy) void toggleTool(tool.name, tool.enabled === false)
+                      },
                 },
-                h(Switch, {
-                  checked: tool.enabled !== false,
-                  title: tool.enabled !== false ? t('tools.disable') : t('tools.enable'),
-                  disabled: busy,
-                  onChange: (next) => toggleTool(tool.name, next),
-                }),
+                standalone
+                  ? null
+                  : h(Switch, {
+                      checked: tool.enabled !== false,
+                      title: tool.enabled !== false ? t('tools.disable') : t('tools.enable'),
+                      disabled: busy,
+                      onChange: (next) => toggleTool(tool.name, next),
+                    }),
                 h(
                   'div',
                   { className: 'dbmcp-tool-main' },
@@ -5155,7 +5493,7 @@ function groupTables(tables) {
               ),
             ),
           ),
-          tools && tools.disabled && tools.disabled.length
+          tools && tools.disabled && tools.disabled.length && !standalone
             ? h('p', { className: 'dbmcp-hint' }, fmt(t('tools.offCount'), { n: tools.disabled.length }))
             : null,
         )
@@ -8082,6 +8420,7 @@ function groupTables(tables) {
       } else if (view.mode === 'create') {
         body = h(Card, { title: null }, h(SourceForm, {
           t,
+          standalone,
           draft: createDraftFrom(emptyDraft()),
           /* A new source is the one form a reader leaves half-typed, so its
              fields outlive the panel; the edit form always starts from the
@@ -8097,6 +8436,7 @@ function groupTables(tables) {
           title: fmt(t('form.edit'), { name: view.source.name || view.source.id }),
           children: h(SourceForm, {
             t,
+            standalone,
             draft: draftFromSource(view.source),
             editing: view.source,
             takenIds: sources.map((item) => item.id),
@@ -8182,7 +8522,10 @@ function groupTables(tables) {
                 renderList(),
               )
             : null,
-          tab !== 'list' ? null : renderScopes(),
+          /* A scope narrows one DSH conversation to certain data sources. With no
+             DSH there are no conversations, and the route behind this card
+             answers 404: the card is not drawn rather than drawn empty. */
+          tab !== 'list' || standalone ? null : renderScopes(),
           tab !== 'runtime'
             ? null
             : h(
@@ -8415,12 +8758,16 @@ function groupTables(tables) {
         h(
           'header',
           { className: 'dbmcp-masthead' },
-          h(
-            'button',
-            { type: 'button', className: 'dbmcp-back', onClick: backToChat },
-            h('span', { className: 'dbmcp-back-caret', 'aria-hidden': 'true' }, '‹'),
-            t('header.backToChat'),
-          ),
+          /* There is no chat to go back to when the page is the whole product:
+             DSH owns a window with a panel beside it, `dsh-db-mcp ui` does not. */
+          standalone
+            ? null
+            : h(
+                'button',
+                { type: 'button', className: 'dbmcp-back', onClick: backToChat },
+                h('span', { className: 'dbmcp-back-caret', 'aria-hidden': 'true' }, '‹'),
+                t('header.backToChat'),
+              ),
           h('h1', null, t('panel.title')),
           h('span', { className: 'dbmcp-sub' }, t('panel.subtitle')),
           h('span', { className: 'dbmcp-masthead-spacer' }),
@@ -8457,6 +8804,24 @@ function groupTables(tables) {
               h('span', null, notice.message || notice),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setNotice(null) }, '×'),
             )
+          : null,
+        /* The one widening waiting for its word. It sits above the tabs rather
+           than inside the control that asked, because the controls are spread
+           over the list, the bulk bar and the tools card, and one prompt with one
+           shape is easier to trust than three that differ. */
+        pendingDanger
+          ? h(DangerConfirm, {
+              t,
+              word: pendingDanger.word,
+              title: pendingDanger.title,
+              lines: pendingDanger.lines,
+              onCancel: () => setPendingDanger(null),
+              onConfirm: () => {
+                const request = pendingDanger
+                setPendingDanger(null)
+                request.run()
+              },
+            })
           : null,
         /* Stored-configuration errors belong to the page, not to one tab: they
            describe what the registry holds, so they read the same way whichever
@@ -8496,7 +8861,14 @@ function groupTables(tables) {
         localStamp,
         TextInput,
         Switch,
+        /* The accident guard around a write widening: the only thing between a
+           stray click and a writable database, so the offline tests drive it. */
+        DangerConfirm,
         nextReadOnly,
+        /* Every way this page can hand a database over, in one place, so a test
+           can enumerate them instead of trusting a list in a comment. */
+        POWER_DOORS,
+        powerDoor,
         Card,
         Breadcrumbs,
         MainPanel,

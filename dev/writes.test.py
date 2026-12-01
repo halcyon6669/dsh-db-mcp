@@ -17,6 +17,14 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
+
+# Refuse a runtime directory someone actually uses, before any test runs.
+# See dev/runtimedir.py for why this is a hard failure rather than a note.
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtimedir as _runtimedir  # noqa: E402  (path first, then the helper)
+
+_runtimedir.require_test_runtime(__file__)
 # `server/main.py` runs with its own directory first on sys.path, which is how
 # `engines.py` reaches `import writes`.
 sys.path.insert(0, str(PACKAGE / "server"))

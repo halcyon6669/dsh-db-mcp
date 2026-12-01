@@ -52,6 +52,29 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
 | `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH |
 
+### Standalone mode (`dsh-db-mcp ui`)
+
+The same routes are served by `ui/server.mjs` when `dsh-db-mcp ui` runs the page
+without DSH, on `127.0.0.1` and its own port. Three things differ, all of them on
+purpose:
+
+- **A session token is required on every route, reads included.** The page obtains it
+  by trading the one-time fragment token over `POST /ui/session` (`{ ticket }` →
+  `{ ok, token }`), and sends it back in `x-db-mcp-token`. A request without it is
+  `401` with `code: "bad_token"`; a spent or forged ticket is `403 bad_ticket`.
+  Unlike the plugin's check, a request here must carry an `Origin` equal to the page's
+  own origin for anything that is not `GET`/`HEAD` — a missing `Origin` is `403
+  bad_origin`, not a pass.
+- **`Host` must match exactly.** Anything other than `127.0.0.1:<port>` is `421`.
+- **The routes that exist only because DSH has agents answer `404` with
+  `code: "dsh_only"`:** `GET`/`POST` on `/scopes`, `/scopes/delete`, `/scopes/clear`,
+  `/http/start`, `/http/stop` and `/http/status`. `POST /clients/configure` refuses
+  `transport: "http"` with `400 dsh_only` and treats the transport as `stdio`.
+  `GET /health` reports `standalone: true` so one build of the page can draw both.
+
+Everything else — sources, groups, the importer, the schema, the audit, the relation
+graph, scenes, the trace — is the same code answering the same shapes.
+
 ### The MCP HTTP endpoint
 
 `POST /http/start` takes `{ port }` only. The host is fixed at `127.0.0.1` in
@@ -262,6 +285,16 @@ stored one — including for a draft whose `id` still names the saved row but wh
 target no longer matches it. Renaming a source or flipping `readOnly`/`allowDdl` is
 not a target change and keeps the secret. DBeaver import and share-bundle import do
 not rewrite a connection, so neither can carry a password across one.
+
+The two permissions follow the same rule, and the same save answers for them:
+`readOnly` and `allowDdl` were decisions about one connection, so a target change —
+**including a different user** — forces both back to `readOnly: true` and
+`allowDdl: false` in the registry regardless of what the request asked for. The body
+then carries `permissions: { reset: true, readOnly: true, allowDdl: false,
+droppedWrite, droppedDdl }`, where the two `dropped*` flags say whether anything was
+actually taken away, so a caller can distinguish "nothing to withdraw" from
+"withdrawn". A brand-new source is not a move, and a rename or a password-only save
+is not one either.
 
 `settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
 Those are the fields this release writes, not the only ones the file may hold: saving one of

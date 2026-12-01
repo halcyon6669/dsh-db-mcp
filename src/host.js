@@ -19,7 +19,7 @@
  *
  * The Python MCP server and the MCP row wiring arrive in P3.
  */
-import { execFile, spawn } from "node:child_process";
+import { execFile, execSync, spawn } from "node:child_process";
 import { createDecipheriv } from "node:crypto";
 import {
   chmod,
@@ -29,9 +29,9 @@ import {
   stat,
   writeFile,
 } from "node:fs/promises";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { connect as netConnect } from "node:net";
 
@@ -53,7 +53,7 @@ const PLUGIN_NAME = "dsh-db-mcp";
 // every start, so an npm upgrade never needs a client-config rewrite.
 const INSTALL_POINTER_FILE = "install.json";
 const LAUNCHER_FILE = "dsh-db-mcp-launcher.mjs";
-const PLUGIN_VERSION = "2.0.1";
+const PLUGIN_VERSION = "3.0.0";
 const SCHEMA_VERSION = 1;
 const REGISTRY_FILE = "datasources.json";
 const SECRETS_FILE = "secrets.json";
@@ -71,6 +71,18 @@ const AUDIT_FILE = "logs/audit.jsonl";
 const CONNECT_HEALTH_FILE = "connect-health.json";
 const AUDIT_LIMIT_BYTES = 512 * 1024;
 const PYTHON_CACHE_MS = 30_000;
+/* Routes that only make sense inside DSH, refused in standalone mode. See the
+   `standalone` flag in createHost: publishing tools needs a DSH agent to publish
+   to, a conversation scope needs a conversation, and the HTTP endpoint exists
+   because DSH's own stdio child cannot offer a URL. */
+const DSH_ONLY_ROUTES = new Set([
+  "/scopes",
+  "/scopes/delete",
+  "/scopes/clear",
+  "/http/start",
+  "/http/stop",
+  "/http/status",
+]);
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_SOURCES = 32;
 // Archived conversations keep their limits so unarchiving can hand them back.
@@ -208,6 +220,102 @@ export function launcherScript() {
 /** The runtime-owned launcher path; client configs point node at this file. */
 function launcherFileFor(dir) {
   return join(dir, LAUNCHER_FILE);
+}
+
+/* ------------------------------------------------------ install pointer
+ *
+ * The launcher that a client config points at resolves the package on every
+ * start from `install.json`. Two front ends write client configs — the command
+ * line and the standalone page — and both have to leave that pointer behind,
+ * otherwise the entry they write names a launcher that cannot find the package.
+ * It lives here, once, so the two cannot drift; `src/cli.js` imports these.
+ */
+
+/**
+ * Which of the three ways this copy was installed: a global install, a
+ * dependency of a project, or a source checkout somebody is editing.
+ *
+ * `fileURLToPath(new URL("..", …))` keeps a trailing separator on Windows, so
+ * the path is normalised before it is compared with the global directories.
+ */
+export function installMode(packageRoot) {
+  const normalized = String(packageRoot || "").replace(/[\\/]+$/, "");
+  if (!normalized.endsWith(`${sep}node_modules${sep}dsh-db-mcp`)) return "source";
+  const modulesDir = dirname(normalized);
+  for (const root of globalModuleDirs()) {
+    if (samePath(root, modulesDir)) return "global";
+  }
+  return "project";
+}
+
+/** An npx cache directory is keyed by a hash and gets collected. */
+export function isNpxCache(packageRoot) {
+  return /[\\/]_npx[\\/]/.test(String(packageRoot || ""));
+}
+
+/** The global node_modules dirs of this node, npm first. */
+export function globalModuleDirs() {
+  const roots = [];
+  try {
+    const out = execSync("npm root -g", {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    if (out) roots.push(out);
+  } catch {}
+  const binDir = dirname(process.execPath);
+  roots.push(
+    process.platform === "win32"
+      ? join(binDir, "node_modules")
+      : join(binDir, "..", "lib", "node_modules"),
+  );
+  return roots;
+}
+
+export function samePath(a, b) {
+  const norm = (value) => {
+    let full = resolve(value);
+    // A global node_modules is often a junction (on Windows: node\ -> nvm\<ver>),
+    // so the two sides describe one directory under two spellings.
+    try {
+      full = realpathSync(full);
+    } catch {}
+    return process.platform === "win32" ? full.toLowerCase() : full;
+  };
+  return norm(a) === norm(b);
+}
+
+/**
+ * Record where this copy lives so the launcher can find it after an upgrade
+ * without the client config ever naming a version. An npx cache path is refused
+ * for the same reason the launcher refuses one: it is keyed by a hash and gets
+ * collected, so the entry would stop working after `npm cache clean`.
+ */
+export function writeInstallPointer(runtimeDir, packageRoot, version) {
+  if (isNpxCache(packageRoot)) {
+    const error = new Error(
+      "this copy of dsh-db-mcp is running from the npx cache, which is not a stable location",
+    );
+    error.code = "npx_cache";
+    return error;
+  }
+  const pointer = join(runtimeDir, INSTALL_POINTER_FILE);
+  const record = {
+    packageRoot,
+    mode: installMode(packageRoot),
+    version,
+    platform: process.platform,
+    architecture: process.arch,
+    node: process.version,
+    updatedAt: new Date().toISOString(),
+  };
+  // A first run may not have created the runtime directory yet.
+  mkdirSync(dirname(pointer), { recursive: true });
+  writeFileSync(pointer, `${JSON.stringify(record, null, 2)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+  });
+  return pointer;
 }
 
 /** DBeaver's own secure-storage key (DefaultSecureStorage.java). */
@@ -1545,6 +1653,14 @@ export function createHost(options = {}) {
      client can never replace its own probe. */
   const probeRemoteOf =
     typeof options.probeRemote === "function" ? options.probeRemote : remoteProbe;
+  /* Standalone means "there is no DSH here": `dsh-db-mcp ui` serves this same
+     panel on its own port for people who only run an MCP client. Several web
+     routes exist only because DSH has agents — publishing tools, narrowing a
+     conversation to certain datasources, running the HTTP endpoint DSH's own
+     stdio child would otherwise provide. Those are refused outright rather
+     than hidden in the page alone, because a page that merely hides a button
+     still has a route behind it. */
+  const standalone = options.standalone === true;
   const registryFile = join(dir, REGISTRY_FILE);
   const secretsFile = join(dir, SECRETS_FILE);
   /* Where this package keeps its own files. The panel shows the docs folder and
@@ -1557,6 +1673,10 @@ export function createHost(options = {}) {
 
   const bridge = createBridge({
     ctx: options.ctx,
+    /* Two different modes share this call. The DSH plugin has a ctx and
+       publishes; `dsh-db-mcp ui` has neither a ctx nor an agent, so it asks for
+       `publish: false` instead of handing the bridge a fake registry. */
+    publish: options.publish !== false,
     config,
     packageDir:
       options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
@@ -2588,13 +2708,19 @@ export function createHost(options = {}) {
     const live = bridge.httpStatus();
     const venvPython = join(dir, ".venv", "Scripts", "python.exe");
     const venvPosix = join(dir, ".venv", "bin", "python");
+    /* `detectPython` answers with a record — `{ok, command, version, attempts}` —
+       not with a path, because the panel wants to show why each candidate failed.
+       Using that record as the command put `[object Object]` in the client's
+       configuration file, which no client can run. The record is unwrapped here,
+       so what lands in the file is always a string: the live endpoint's
+       interpreter, the venv one, or the command that probed successfully. */
     const interpreter =
       live.python ||
       (existsSync(venvPython)
         ? venvPython
         : existsSync(venvPosix)
           ? venvPosix
-          : await detectPython(config, pythonCache));
+          : ((await detectPython(config, pythonCache)) || {}).command || null);
     const entry = join(
       options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
       "server",
@@ -2715,8 +2841,24 @@ export function createHost(options = {}) {
     const live = bridge.httpStatus();
     const url = httpUrlOf(settings);
     const wanted = trimmed(payload.transport);
-    const transport =
-      wanted === "stdio" || wanted === "http"
+    /* Without DSH there is exactly one transport: the stdio entry through the
+       launcher. The HTTP endpoint is a DSH feature (it exists so other clients
+       can share the child DSH already runs), and a config written against a
+       port that this mode never opens would be a dead entry in someone's
+       settings file. */
+    if (standalone && wanted === "http") {
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: "this panel runs without DSH, so only the stdio entry is written",
+          code: "dsh_only",
+        },
+      };
+    }
+    const transport = standalone
+      ? "stdio"
+      : wanted === "stdio" || wanted === "http"
         ? wanted
         : target.shape === "toml" || target.id === "claude-desktop"
           ? "stdio"
@@ -2731,10 +2873,38 @@ export function createHost(options = {}) {
     // stdio: command + args + env. TOML clients take a table, JSON clients an
     // entry under their own section.
     if (transport === "stdio") {
+      /* Two front ends write a client config: `dsh-db-mcp client-config` and
+         this page. They must produce the same entry, so neither of them decides
+         the shape: the launcher is used whenever there is no DSH — a page that
+         forgot to ask for it would otherwise write a bare `python` command that
+         an upgrade silently breaks — and `launcher` stays a caller option only
+         for the HTTP-era DSH panel, whose behaviour must not change. */
+      const entryPackageDir =
+        options.packageDir || fileURLToPath(new URL("..", import.meta.url));
+      const useLauncher = standalone || payload.launcher === true;
+      if (useLauncher && isNpxCache(entryPackageDir)) {
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error:
+              "this copy of dsh-db-mcp is running from the npx cache, which is not a stable location; install it with `npm install -g dsh-db-mcp` and configure the client from there",
+            code: "npx_cache",
+          },
+        };
+      }
       const stdio = await stdioEntry({
-        launcher: payload.launcher === true,
+        launcher: useLauncher,
         preview: payload.dryRun === true,
       });
+      /* The launcher resolves the package through install.json, so an entry
+         written without it points at a file that will say "cannot find
+         dsh-db-mcp". Written here rather than left to the caller, because the
+         page has no other chance to write it. */
+      const installPointer =
+        useLauncher && payload.dryRun !== true
+          ? writeInstallPointer(dir, entryPackageDir, PLUGIN_VERSION)
+          : null;
       if (payload.dryRun) {
         const entry =
           target.shape === "toml"
@@ -2811,6 +2981,9 @@ export function createHost(options = {}) {
           file: target.file,
           transport: "stdio",
           command: stdio.command,
+          /* Where the launcher's pointer was written, so a terminal caller can
+             print it and a test can prove the file exists. */
+          installPointer,
           cleaned: portable ? await dropLegacyVscodeEntries() : [],
         },
       };
@@ -3184,10 +3357,27 @@ export function createHost(options = {}) {
     const listing = await listDatasources();
     const registry = await readRegistry();
     const python = await detectPython(config, pythonCache);
+    /* In DSH the panel can draw an "idle, starting" answer and come back to it.
+       The standalone page has no second chance: it is the only surface, so its
+       first paint waits for the server and reports what is really there. A
+       failure is still reported as a failure, never as a hang. */
+    if (standalone) {
+      try {
+        await ensureMcp();
+      } catch {
+        /* status() below carries the error */
+      }
+    } else if (bridge.status().phase === "idle") {
+      void ensureMcp();
+    }
     const mcpState = bridge.status();
-    if (mcpState.phase === "idle") void ensureMcp();
     return {
       ok: listing.error === null,
+      /* The page draws itself from one health answer, and the DSH-only controls
+         have to be absent rather than inert when there is no DSH. Advertising
+         the mode here keeps the decision in one place instead of shipping a
+         second build of client.js. */
+      standalone,
       plugin: { name: PLUGIN_NAME, version: PLUGIN_VERSION, phase: "P7" },
       host: {
         node: process.version,
@@ -3222,6 +3412,7 @@ export function createHost(options = {}) {
         error: mcpState.error,
         tools: mcpState.tools,
         python: mcpState.python,
+        pid: mcpState.pid ?? null,
         command: mcpState.command,
         serverInfo: mcpState.serverInfo,
         startedAt: mcpState.startedAt,
@@ -3282,6 +3473,34 @@ export function createHost(options = {}) {
       }
     }
 
+    /* A permission belongs to the connection it was granted for, exactly like a
+       password does. "This account may write" and "this source may drop tables"
+       were decisions about one endpoint, one database and one account; moving the
+       source to another one keeps neither. Resetting them here — rather than
+       trusting whatever the request carries — is what makes the rule hold for
+       every entry point at once: the panel, the standalone page and the command
+       line all arrive through this function. A name change or a new password does
+       not move the target, so it leaves both flags alone. */
+    const moved =
+      Boolean(existing) &&
+      credentialTarget(existing.kind, existing.config) !==
+        credentialTarget(profile.kind, profile.config);
+
+    let permissions = null;
+    if (moved) {
+      const droppedWrite = existing.readOnly === false;
+      const droppedDdl = existing.allowDdl === true;
+      profile.readOnly = true;
+      profile.allowDdl = false;
+      permissions = {
+        reset: true,
+        readOnly: true,
+        allowDdl: false,
+        droppedWrite,
+        droppedDdl,
+      };
+    }
+
     if (profile.isDefault || list.length === 0) {
       for (const item of list) item.isDefault = false;
       profile.isDefault = true;
@@ -3291,14 +3510,9 @@ export function createHost(options = {}) {
     if (index >= 0) list[index] = profile;
     else list.push(profile);
 
-    /* A password belongs to the connection it was saved for. When an edit moves
-       the source somewhere else, the stored secret is not a password for the new
-       target any more, so it goes — silently keeping it would send the old
-       host's password to the new one on the next Test or query. */
-    const moved =
-      Boolean(existing) &&
-      credentialTarget(existing.kind, existing.config) !==
-        credentialTarget(profile.kind, profile.config);
+    /* The password goes for the same reason the permissions do: silently keeping
+       it would send the old host's password to the new one on the next Test or
+       query. */
 
     await writeRegistry(list);
 
@@ -3338,6 +3552,7 @@ export function createHost(options = {}) {
         ok: true,
         datasource: publicProfile(profile, secrets),
         secret: secretChange,
+        ...(permissions ? { permissions } : {}),
       },
     };
   }
@@ -4016,6 +4231,19 @@ export function createHost(options = {}) {
       });
     }
 
+    /* In standalone mode the DSH-only routes answer even to a hand-written
+       request, not just to a page that no longer draws the control. The list is
+       the feature set DSH owns: publishing tools into a registry, the
+       per-conversation scope, and the HTTP MCP endpoint that exists because a
+       DSH agent otherwise only speaks stdio. */
+    if (standalone && DSH_ONLY_ROUTES.has(route)) {
+      return sendJson(response, 404, {
+        ok: false,
+        error: `this panel runs without DSH, so ${route} is not available here`,
+        code: "dsh_only",
+      });
+    }
+
     try {
       if (method === "GET" || method === "HEAD") {
         if (route === "/" || route === "/health")
@@ -4052,6 +4280,11 @@ export function createHost(options = {}) {
           });
         if (route === "/tools") {
           const settingsNow = await readSettings();
+          /* The catalog is filled by the boot that publishes, so a page that
+             asks before anything published would report "no tools". In DSH the
+             agent has always started the bridge first; standalone, the page is
+             the first thing to ask, so it may start it here. */
+          if (standalone) await ensureMcp().catch(() => null);
           const listing = await bridge.toolCatalog();
           return sendJson(response, 200, {
             ok: true,
@@ -4196,6 +4429,25 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/settings") {
+        /* Three of these fields only mean anything where DSH runs: the tool
+           switch is read by an agent that does not exist here, and the HTTP
+           endpoint is the one DSH's own stdio child would otherwise provide.
+           The runtime directory is shared, so writing them anyway would change
+           the behaviour of the DSH install sharing this directory — a page that
+           runs without DSH must not be able to reconfigure it. Refused before
+           `writeSettings` is called, so nothing reaches the file. */
+        const dshOnly = [
+          ["disabledTools", payload.disabledTools],
+          ["httpEnabled", payload.httpEnabled],
+          ["httpPort", payload.httpPort],
+        ].filter(([, value]) => value !== undefined).map(([field]) => field);
+        if (standalone && dshOnly.length > 0) {
+          return sendJson(response, 400, {
+            ok: false,
+            error: `this panel runs without DSH, so it cannot change ${dshOnly.join(", ")}`,
+            code: "dsh_only",
+          });
+        }
         const settings = await writeSettings({
           allowWrite: payload.allowWrite,
           auditLog: payload.auditLog,
@@ -4556,30 +4808,19 @@ export function createHost(options = {}) {
     handle,
     /* The CLI drives these exact same implementations the panel uses, without
        opening an HTTP server or requiring DSH. The facade is additive: nothing
-       in the panel path changes. */
+       in the panel path changes.
+
+       It is deliberately short. Everything a data source needs — adding one,
+       testing it, changing its permissions, reading the audit log — happens on
+       the page, which reaches these same functions through `handle` and the web
+       routes. Only the four commands that cannot live on a page are here: the
+       Python install, the MCP stdio handoff, the client-config writers and the
+       launcher. */
     cli: {
       dir,
       launcherFile: launcherFile(),
-      installFile: join(dir, INSTALL_POINTER_FILE),
-      auditFile,
-      listDatasources,
-      health,
-      readSettings,
-      writeSettings,
-      readAudit,
-      addDatasource: saveDatasource,
-      removeDatasource: deleteDatasource,
-      testDatasource,
-      importDatasources,
-      scanDbeaver: async () =>
-        scanDBeaver({
-          withSecrets: true,
-          existing: (await readRegistry()).datasources,
-          ...(dbeaverRootsOf ? { roots: dbeaverRootsOf } : {}),
-        }),
       setupPython,
       pythonEnv,
-      callTool,
       configureClient,
       stdioEntry,
       clientTargets: targetsOf(),

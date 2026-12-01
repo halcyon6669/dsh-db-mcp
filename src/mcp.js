@@ -97,6 +97,17 @@ export class McpClient {
     return this.#exitInfo;
   }
 
+  /**
+   * The child's process id, or null when there is no child.
+   *
+   * Exposed so the panel can answer "is anything actually running for me?" —
+   * the standalone page has no DSH to look at, and a test that claims a child
+   * was started is worth nothing unless it can name one.
+   */
+  get pid() {
+    return this.#child?.pid ?? null;
+  }
+
   get stderrTail() {
     return this.#stderr.slice(-40).join('');
   }

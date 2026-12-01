@@ -89,19 +89,23 @@ same sources through the bundled command line:
 ```sh
 npm install -g dsh-db-mcp
 dsh-db-mcp setup                       # finds Python, builds the venv, installs the drivers
-dsh-db-mcp add --kind postgres --host 127.0.0.1 --port 5432 --database demo --user demo
-dsh-db-mcp test demo
+dsh-db-mcp ui                          # the panel, in a browser, on a loopback port
 dsh-db-mcp client-config cursor        # writes ~/.cursor/mcp.json, keeps its other entries
 ```
 
-`setup`, `add`/`list`/`edit`/`remove`, `import dbeaver`, `test`, `allow-write`,
-`read-only`, `allow-ddl`, `audit`, `mcp` and `client-config` all drive the same
-`~/.dsh/db-mcp` files the panel does, so a machine can use either or both and nothing
-needs converting. Passwords never go on a command line — they come from a hidden
-prompt or standard input. Turning writes on needs an interactive terminal and a typed
-confirmation word, and there is no flag to skip it. [cli.md](docs/cli.md) is the full
-page, including where the launcher looks for the package after an upgrade or an
-uninstall.
+Open the link `ui` prints, add or import a source there, press **Test** on it, then come
+back for `client-config`. Sources are managed in the page — adding, importing, editing,
+deleting, testing and every permission change — because that way the rules live in one
+place; the commands that used to shadow those steps are gone, and the terminal answers
+them like any other unknown word. What is left is `setup`, `ui`, `mcp`, `client-config` and
+`help`, all driving the same `~/.dsh/db-mcp` files the panel does, so a machine can use
+either or both and nothing needs converting. Passwords are typed into the page, never
+onto a command line, and every widening of permission there asks for a word to be typed
+back. `ui` is that same panel served from the package with no DSH behind it: it prints a
+one-time link, and the parts of the page that only make sense with a DSH agent are
+absent from it and refused by the server.
+[cli.md](docs/cli.md) is the full page, including where the launcher looks for the
+package after an upgrade or an uninstall.
 
 ## Requirements
 
@@ -274,7 +278,7 @@ that finds nothing is visible before the scene is saved.
 | [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, structure browser |
 | [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
-| [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line: setup, add/list/edit/remove, import, test, permissions, audit, `mcp`, `client-config` — the no-DSH path |
+| [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line — `setup`, `ui`, `mcp`, `client-config` — and the page `ui` opens, which is where sources are managed |
 | [docs/runtime.md](docs/runtime.md) | Runtime directory, Python dependencies, Docker test databases, troubleshooting |
 | [docs/reference.md](docs/reference.md) | HTTP routes, tool contracts, registry and settings files, plugin config |
 | [docs/development.md](docs/development.md) | Repository layout, hot reload, test suites, release flow |

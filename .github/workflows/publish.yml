@@ -181,7 +181,36 @@ jobs:
           fresh="${RUNNER_TEMP}/release-runtime"
           rm -rf "$fresh"
           dsh-db-mcp setup --runtime "$fresh"
-          dsh-db-mcp list --runtime "$fresh"
+          # `list` was retired with the rest of the source commands. The answer
+          # must be the exact one src/cli.js gives for any word it does not
+          # know: exit 2, `unknown command: list`, then the help text. Anything
+          # else — an older package that still answers `list`, a crash (1 or 3),
+          # or a page-pointing sentence this version no longer prints — is a
+          # different failure and has to say so differently.
+          #
+          # `set +e` around the capture is deliberate: `var=$(cmd)` takes cmd's
+          # status, and under `set -e` a non-zero one would end the step before
+          # the comparison.
+          set +e
+          retired_output="$(dsh-db-mcp list --runtime "$fresh" 2>&1)"
+          retired_code=$?
+          set -e
+          if [ "$retired_code" -ne 2 ]; then
+            echo "the retired 'list' command exited ${retired_code}, expected 2"
+            echo "either PATH holds an older package, or the exit code moved:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
+          if ! printf '%s' "$retired_output" | grep -qF 'unknown command: list'; then
+            echo "the retired 'list' command exited 2 but was not answered as an unknown command:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
+          if ! printf '%s' "$retired_output" | grep -qF 'Usage: dsh-db-mcp'; then
+            echo "the retired 'list' command exited 2 without printing the command list:"
+            printf '%s\n' "$retired_output"
+            exit 1
+          fi
           dsh-db-mcp client-config claude-code --print --runtime "$fresh" > "${RUNNER_TEMP}/entry.txt"
           cat "${RUNNER_TEMP}/entry.txt"
           grep -q 'dsh-db-mcp-launcher.mjs' "${RUNNER_TEMP}/entry.txt"

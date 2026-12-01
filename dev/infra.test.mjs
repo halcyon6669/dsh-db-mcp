@@ -171,7 +171,7 @@ check(
    here: every file this checkout would ship from a shipped directory has to be
    named by a `files` pattern, and npm has to agree — a glob that reads correctly
    but that npm matches differently is the same bug one layer down. */
-const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale']
+const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui']
 
 /* The working tree keeps files that must not reach a user. Each rule is here so
    that a new exclusion has to be justified instead of being smuggled in by
@@ -501,6 +501,165 @@ check(
   'probe: the panel test routes say they are manual',
   /manual:\s*true/.test(testBody) && /manual:\s*true/.test(batchBody),
   `single=${/manual:\s*true/.test(testBody)} batch=${/manual:\s*true/.test(batchBody)}`,
+)
+
+/**
+ * The workflows install the packed tarball and then run the installed command.
+ * Those lines are the only place in the repository that names a subcommand or a
+ * flag from outside `src/cli.js`, so retiring either one leaves them behind:
+ * the CI job died at "The installed command runs the installed package" with a
+ * bare `exit code 2`, and the same stale line sat in the release workflow, where
+ * it would have failed a tag push AFTER the version was already spent.
+ *
+ * Both lists are read out of `src/cli.js` — the dispatcher's `case` labels and
+ * the two flag sets — rather than repeated here, so these checks cannot drift
+ * from the real parser. A copy of the list in this file would have the same flaw
+ * as the copy in the workflow.
+ */
+const cliSource = await readFile(join(root, 'src', 'cli.js'), 'utf8')
+const dispatch = cliSource.slice(cliSource.indexOf('async function main()'))
+const commands = new Set([...dispatch.matchAll(/case\s+"([^"]+)":/g)].map((m) => m[1]))
+
+function flagSet(name) {
+  const block = new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`).exec(cliSource)
+  return new Set([...(block ? block[1] : '').matchAll(/"([^"]+)"/g)].map((m) => m[1]))
+}
+const flagsWithValue = flagSet('FLAGS_WITH_VALUE')
+const flagsSwitch = flagSet('FLAGS_SWITCH')
+const knownFlags = new Set([...flagsWithValue, ...flagsSwitch])
+
+check(
+  'workflows: the command list came from the dispatcher, not a copy',
+  commands.size >= 4 && commands.has('setup') && commands.has('client-config'),
+  `found ${commands.size}: ${[...commands].join(', ')}`,
+)
+check(
+  'workflows: the flag lists came from the parser, not a copy',
+  flagsWithValue.has('runtime') && flagsSwitch.has('print') && flagsSwitch.has('help'),
+  `with-value: ${[...flagsWithValue].join(', ')} | switches: ${[...flagsSwitch].join(', ')}`,
+)
+
+/* A workflow line may name a command that no longer exists ON PURPOSE: the
+   retired `list` is invoked precisely so that the step can watch it fail, which
+   is what proves the reader is talking to this package and not an older one. So
+   the deliberate probes are named here, and the reverse is asserted too — a word
+   listed as a probe that is also a real command means the probe has rotted. */
+const DELIBERATE_PROBES = new Set(['list'])
+for (const word of DELIBERATE_PROBES) {
+  check(
+    `workflows: "${word}" is still retired, so probing it still means something`,
+    !commands.has(word),
+    `"${word}" is a real command again — drop it from DELIBERATE_PROBES and stop asserting its failure`,
+  )
+}
+
+/* A bare `dsh-db-mcp <word>` pattern is not enough: these workflows also say
+   `echo "dsh-db-mcp is still on PATH after uninstalling"` and
+   `npm view "dsh-db-mcp@${version}" … --prefer-online`, where the word after the
+   package name is English prose or a flag for npm. So an occurrence only counts
+   when it sits where a command starts — at the beginning of a shell command, or
+   right after `$(`, `|`, `&&` or `;`. Quoted prose never satisfies that. */
+const INVOCATION_LEAD = /(^|[|;]|&&|\$\()\s*$/
+function invocations(text) {
+  const found = []
+  for (const line of text.split('\n')) {
+    for (const match of line.matchAll(/dsh-db-mcp\s+([a-z][a-z-]*)/g)) {
+      if (!INVOCATION_LEAD.test(line.slice(0, match.index))) continue
+      found.push({ command: match[1], tail: line.slice(match.index) })
+    }
+  }
+  return found
+}
+
+for (const file of ['ci.yml', 'publish.yml']) {
+  const text = await readFile(join(root, '.github', 'workflows', file), 'utf8')
+  const calls = invocations(text)
+  const stale = calls
+    .map((call) => call.command)
+    .filter((word) => !commands.has(word) && !DELIBERATE_PROBES.has(word))
+  check(
+    `workflows: ${file} only calls subcommands that exist`,
+    stale.length === 0,
+    stale.length ? `no such command: ${[...new Set(stale)].join(', ')}` : '',
+  )
+
+  /* Flags are read from the invocation itself, not from the whole line: a grep
+     pattern or a comment on the same line names things the CLI never sees. */
+  const usedFlags = new Set(
+    calls.flatMap((call) => [...call.tail.matchAll(/--([a-z][a-z-]*)/g)].map((m) => m[1])),
+  )
+  const unknown = [...usedFlags].filter((flag) => !knownFlags.has(flag))
+  check(
+    `workflows: ${file} only passes flags the parser accepts`,
+    unknown.length === 0,
+    unknown.length ? `unknown flag: --${unknown.join(', --')}` : '',
+  )
+}
+
+/**
+ * Those two steps also assert on TEXT the CLI prints —
+ * `grep -qF 'unknown command: list'` and `grep -qF 'Usage: dsh-db-mcp'`. Text is
+ * the part this file could not see: a reworded HELP or a reshaped unknown-command
+ * line leaves the workflows grepping for a sentence the program no longer says,
+ * and the only place that shows up is the end of a tag push, after the version is
+ * spent. So the strings are read out of the workflows and each one has to match
+ * something `src/cli.js` can actually print: the HELP body, or the unknown-command
+ * template. A hole in a template (`${named}`) stands for anything, because the
+ * asserted string carries the concrete word — which word it is, and that it is
+ * still not a command, is already covered by DELIBERATE_PROBES above.
+ */
+const helpBody = (() => {
+  const opened = /\nconst HELP = `/.exec(cliSource)
+  if (!opened) return ''
+  const start = opened.index + opened[0].length
+  const end = cliSource.indexOf('`;', start)
+  return end === -1 ? '' : cliSource.slice(start, end)
+})()
+/* Only the branch that actually runs matters: `main()` answers an unknown word
+   before the parser, and `default:` further down keeps a backstop that cannot be
+   reached. Reading every `unknown command` template would let a rewording of the
+   reachable one pass on the strength of the unreachable one, so the templates are
+   taken from the decision itself. */
+const unknownTemplates = (() => {
+  const at = cliSource.indexOf('COMMANDS.has(named)')
+  if (at === -1) return []
+  const block = cliSource.slice(at, at + 600)
+  return [...block.matchAll(/stderr\(`([^`]*unknown command[^`]*)`\)/g)].map((m) => m[1])
+})()
+
+/* The hole in the unknown-command template is filled with each deliberate probe
+   word — the words DELIBERATE_PROBES already proved are not commands — and then
+   the workflow's assertion has to be a substring of the result. HELP is a block
+   of prose printed verbatim, so it is searched as it stands. */
+const printedUnknown = [...DELIBERATE_PROBES].flatMap((word) =>
+  unknownTemplates.map((template) => template.replace(/\$\{[^}]*\}/g, word)),
+)
+function cliCanPrint(text) {
+  if (helpBody.includes(text)) return true
+  return printedUnknown.some((line) => line.includes(text))
+}
+
+check(
+  'workflows: cli.js still prints both of those texts',
+  helpBody.length > 100 && unknownTemplates.length === 1,
+  `help body ${helpBody.length} chars, unknown-command templates in the decision: ${unknownTemplates.length}`,
+)
+
+const assertedText = new Set()
+for (const file of ['ci.yml', 'publish.yml']) {
+  const text = await readFile(join(root, '.github', 'workflows', file), 'utf8')
+  for (const match of text.matchAll(/grep -qF '([^']+)'/g)) assertedText.add(match[1])
+}
+check(
+  'workflows: the steps assert at least two different strings',
+  assertedText.size >= 2,
+  `found ${assertedText.size}: ${[...assertedText].join(' | ')}`,
+)
+const unprintable = [...assertedText].filter((text) => !cliCanPrint(text))
+check(
+  'workflows: every asserted string is one cli.js can print',
+  unprintable.length === 0,
+  unprintable.length ? `cli.js never prints: ${unprintable.map((t) => `'${t}'`).join(', ')}` : '',
 )
 
 console.log(`\n${pass}/${pass + fail} checks passed`)

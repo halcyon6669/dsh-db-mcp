@@ -36,7 +36,7 @@ const requireShim = (id) => {
 
 new Function('window', 'require', source)(fakeWindow, requireShim)
 const mod = captured.factory(requireShim)
-const { SourceForm, SchemaView, MainPanel, emptyDraft, draftFromSource } = mod.__test
+const { SourceForm, SchemaView, MainPanel, emptyDraft, draftFromSource, DangerConfirm } = mod.__test
 
 const t = (key) => key
 
@@ -113,7 +113,110 @@ function render(name, factory, options) {
   return tree
 }
 
+/* The accident guard that stands between a stray click and a writable
+   database. With an empty box it must refuse, name the word to type, and offer
+   a way out that is not the confirm button. */
+{
+  let confirmed = 0
+  let cancelled = 0
+  const tree = render('danger confirm', () =>
+    DangerConfirm({
+      t,
+      word: 'sales',
+      title: 'Make sales writable',
+      lines: ['sales will accept writes', 'not a security boundary'],
+      onConfirm: () => {
+        confirmed += 1
+      },
+      onCancel: () => {
+        cancelled += 1
+      },
+    }),
+  )
+  if (tree) {
+    const input = collect(tree, (node) => node.type === 'input')
+    check('danger confirm: one box, empty to start', input.length === 1 && input[0].props.value === '')
+    check('danger confirm: the box does not help autofill', input[0].props.autoComplete === 'off')
+    check('danger confirm: the box starts focused', input[0].props.autoFocus === true)
+    const buttons = collect(tree, (node) => node.type === 'button')
+    check('danger confirm: two buttons', buttons.length === 2, `got ${buttons.length}`)
+    check(
+      'danger confirm: a confirm that is refusing until the word is typed',
+      buttons[0].props.disabled === true && buttons[0].props.className.includes('is-danger'),
+    )
+    check('danger confirm: cancel is not the danger style', !buttons[1].props.className.includes('is-danger'))
+    check('danger confirm: neither button fires on its own', confirmed === 0 && cancelled === 0)
+    check(
+      'danger confirm: the word to type is named',
+      texts(tree).some((line) => line === 'danger.word'),
+    )
+    check(
+      'danger confirm: the title says what is being allowed',
+      texts(tree).includes('Make sales writable'),
+    )
+    check(
+      'danger confirm: every consequence line is shown',
+      texts(tree).includes('sales will accept writes') && texts(tree).includes('not a security boundary'),
+    )
+  }
+}
+
 const noop = () => {}
+
+/* Every door that hands a database over has to be listed, and every listed door
+   has to be reachable. The list lives in the source as data for exactly this
+   reason: the bulk "make writable" button once cleared read-only on a whole
+   selection with no word while the single-row switch beside it asked. */
+{
+  const { POWER_DOORS, powerDoor } = mod.__test
+  check('power doors: the list is exported', Array.isArray(POWER_DOORS))
+  check('power doors: six doors', POWER_DOORS.length === 6, `got ${POWER_DOORS.length}`)
+  check(
+    'power doors: ids are unique',
+    new Set(POWER_DOORS.map((door) => door.id)).size === POWER_DOORS.length,
+  )
+  check(
+    'power doors: every door says what it grants and what to type',
+    POWER_DOORS.every((door) => door.grants && door.word),
+  )
+  let refused = null
+  try {
+    powerDoor('not-a-door')
+  } catch (error) {
+    refused = String((error && error.message) || error)
+  }
+  check('power doors: an unlisted door refuses to ask', refused === 'unlisted power door: not-a-door', String(refused))
+  check('power doors: a listed door is returned', powerDoor('bulk-read-only').word === 'writable')
+
+  /* The guards in the source must all name a listed door — a typo or a new door
+     added in a hurry shows up here rather than in a widening nobody asked for. */
+  const unlisted = [...source.matchAll(/\b(?:setPendingDanger|askDanger)\(\{\s*kind: '([a-z-]+)'/g)]
+    .map((match) => match[1])
+    .filter((kind) => !POWER_DOORS.some((door) => door.id === kind))
+  check('power doors: no prompt uses an unlisted kind', unlisted.length === 0, unlisted.join(', '))
+  check(
+    'power doors: every listed kind is raised somewhere',
+    POWER_DOORS.every((door) => source.includes(`kind: '${door.id}'`)),
+  )
+}
+
+/* The bulk button is the door that was missing its word. It must hand the work
+   to bulkWritable(), which asks, rather than posting the widening itself. */
+{
+  const bulkBlock = source.slice(source.indexOf('const bulkWritable'), source.indexOf('const probe ='))
+  check('bulk writable: the widening is asked about', /askDanger\(\{/.test(bulkBlock))
+  check('bulk writable: the word is writable', /word: 'writable'/.test(bulkBlock))
+  check(
+    'bulk writable: the widening only runs after the word',
+    /run: \(\) => runBulk\('readOnly', \{ readOnly: false \}\)/.test(bulkBlock),
+  )
+  const callsInRenderBulk = source.slice(source.indexOf('const renderBulk'), source.indexOf('const renderSourceRow'))
+  check(
+    'bulk writable: the button no longer posts directly',
+    /onClick: \(\) => void bulkWritable\(\)/.test(callsInRenderBulk) &&
+      !/runBulk\('readOnly', \{ readOnly: false \}\)/.test(callsInRenderBulk),
+  )
+}
 
 const sqliteTree = render(
   'create form (sqlite)',
@@ -173,6 +276,46 @@ if (editTree) {
     Boolean(firstInput) && String(firstInput.props.value || '').includes('chinook.db'),
     JSON.stringify(firstInput && firstInput.props.value),
   )
+}
+
+/* A writable source edited to another target: the two permissions belong to the
+   connection they were granted for, so the form must show them gone rather than
+   keep displaying the old yes. The server resets both on save; this is the half
+   that stops the person from being surprised by it. */
+{
+  const writableSource = {
+    id: 'shop',
+    name: 'Shop',
+    kind: 'postgres',
+    readOnly: false,
+    allowDdl: true,
+    hasSecret: true,
+    config: { host: 'db.internal', port: 5432, database: 'shop', user: 'alice' },
+  }
+  const typed = draftFromSource(writableSource)
+  typed.config = { ...typed.config, host: 'other.internal' }
+  const movedTree = render(
+    'edit form (target moved)',
+    () => SourceForm({ t, draft: typed, editing: writableSource, takenIds: ['shop'], onSaved: noop, onCancel: noop }),
+    {},
+  )
+  if (movedTree) {
+    check('moved target: the withdrawal is said out loud', texts(movedTree).includes('form.permissionsWithdrawn'))
+    const switches = collect(movedTree, (node) => node.type === 'button' && node.props.role === 'switch')
+    check('moved target: the DDL switch is disabled', switches.some((node) => node.props.disabled === true))
+    check('moved target: no DDL switch shows on', !switches.some((node) => node.props.disabled === true && node.props['aria-checked'] === 'true'))
+  }
+
+  const unchangedTree = render(
+    'edit form (target unchanged)',
+    () => SourceForm({ t, draft: draftFromSource(writableSource), editing: writableSource, takenIds: ['shop'], onSaved: noop, onCancel: noop }),
+    {},
+  )
+  if (unchangedTree) {
+    check('unchanged target: nothing is withdrawn', !texts(unchangedTree).includes('form.permissionsWithdrawn'))
+    const switches = collect(unchangedTree, (node) => node.type === 'button' && node.props.role === 'switch')
+    check('unchanged target: the switches stay live', switches.every((node) => node.props.disabled !== true))
+  }
 }
 
 const panel = render('main panel', () => MainPanel({ t: (key) => key, useResource: undefined, useWorkspaces: undefined }))
@@ -840,7 +983,20 @@ check(
 // sent explicitly so the Host does not have to guess from the client's shape.
 const clientsCard = source.slice(source.indexOf('const renderClientRow ='), source.indexOf('const renderTools = ()'))
 check('clients: each row offers both a stdio and an HTTP button', /onClick: \(\) => configureClient\(client, 'stdio'\)/.test(clientsCard) && /onClick: \(\) => configureClient\(client, 'http'\)/.test(clientsCard))
-check('clients: the chosen transport is sent to the Host', /apiPost\('\/clients\/configure', \{ client: client\.id, transport \}\)/.test(source))
+check(
+  'clients: the chosen transport is sent to the Host',
+  /apiPost\('\/clients\/configure', \{\s*client: client\.id,\s*transport,/.test(source),
+)
+/* Standalone writes the launcher-based stdio entry, the same one
+   `dsh-db-mcp client-config` writes: the client has to keep starting the
+   installed package after an upgrade, and an npx cache path would not. The
+   extra field is only ever sent by the standalone page; DSH's request is
+   unchanged, which is why the flag rides on `standalone` and not on the
+   transport. */
+check(
+  'clients: the standalone page asks for the launcher entry',
+  /\.\.\.\(standalone \? \{ launcher: true \} : \{\}\),/.test(source),
+)
 check('clients: the busy state is per client and transport', /clientBusy === `\$\{client\.id\}:stdio`/.test(clientsCard) && /clientBusy === `\$\{client\.id\}:http`/.test(clientsCard))
 check('clients: a configured row shows which transport it uses', /transportLabel\(client\.transport\)/.test(clientsCard) && /const transportLabel = \(transport\) =>\s*\n\s*transport === 'stdio' \? 'stdio' : String\(transport \|\| ''\)\.toUpperCase\(\)/.test(source))
 
@@ -1566,8 +1722,26 @@ if (writeTree) {
    made a feature that only the agent writes invisible until it was already in
    use; the card now always renders and says so in one line. */
 const scopesCard = source.slice(source.indexOf('const renderScopes = ()'), source.indexOf('let body'))
-check('scopes card: it lives on the data source list', /tab !== 'list' \? null : renderScopes\(\)/.test(source))
+check(
+  'scopes card: it lives on the data source list',
+  /tab !== 'list' \|\| standalone \? null : renderScopes\(\)/.test(source),
+)
+/* The card describes a conversation DSH narrowed, so a page with no DSH has
+   nothing to show there — and the route behind it answers 404 rather than
+   letting a hand-written request see an empty list that looks like "no
+   limits". */
 check('scopes card: the tools tab no longer carries it', !/tab !== 'tools' \? null : renderScopes\(\)/.test(source))
+/* A standalone page used to load and then ask for both anyway, so every first
+   paint logged two 404s from routes that are working exactly as intended. The
+   two reads are now behind the same flag the card is. */
+const loadBlock = source.slice(source.indexOf('const load = React.useCallback'), source.indexOf('}, [])', source.indexOf('const load = React.useCallback')))
+check(
+  'scopes card: a standalone page does not ask for the routes it was refused',
+  /const withoutDsh = data\.standalone === true/.test(loadBlock) &&
+    /if \(!withoutDsh\) \{\s*\n\s*void apiGet\('\/scopes'\)/.test(loadBlock) &&
+    loadBlock.indexOf("apiGet('/http/status')") > loadBlock.indexOf('if (!withoutDsh)'),
+  loadBlock.replace(/\s+/g, ' ').slice(0, 160),
+)
 check('scopes card: an empty list still renders the card', !/if \(list\.length === 0\) return null/.test(scopesCard), scopesCard.slice(0, 80))
 check('scopes card: the empty state has a line of its own', /empty \? t\('scopes\.empty'\)/.test(scopesCard))
 check('scopes card: the folded line counts conversations and rules', /fmt\(t\('scopes\.summary'\), \{ n: list\.length, rules \}\)/.test(scopesCard))
