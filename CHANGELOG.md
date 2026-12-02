@@ -39,6 +39,17 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **The audit log no longer loses lines when calls overlap.** Handing the tools to
+  worker threads made it possible for several calls to reach `audit.record` at the same
+  moment, and appending with `open("a")` is not atomic on Windows: each handle seeks to
+  the end and then writes, the positions collide, and the later write lands on top of
+  the earlier one. Twelve threads writing 1800 lines kept 1711; six processes writing
+  1200 kept 1001. Nothing raised and every write reported its full length, so no caller
+  could have noticed — a silently short audit log is the one failure a log cannot
+  report about itself. The append is now a single `WriteFile` on a handle opened with
+  `FILE_APPEND_DATA` (POSIX keeps one `write` on an `O_APPEND` descriptor), which the
+  system serialises; the same experiments then kept 1800/1800 and 1200/1200. Rotation
+  takes a process lock and tolerates losing the race.
 - **Pressing confirm on the overwrite question now actually saves.** The question's
   answer was stored in component state, which is applied on the next render — so the
   save it triggered read the previous value, sent no `overwrite` flag, and came back

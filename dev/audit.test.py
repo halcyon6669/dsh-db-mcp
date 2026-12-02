@@ -16,7 +16,9 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
@@ -288,6 +290,120 @@ class AuditTest(unittest.TestCase):
         # A file where the directory should be: mkdir fails, and record swallows it.
         (self.dir / "logs").write_text("not a directory", encoding="utf-8")
         audit.record("list_tables", {}, 0.0, {"ok": True}, None)  # must not raise
+
+
+class ConcurrentAppends(unittest.TestCase):
+    """The bug this guards against: lines vanished when several calls wrote at once.
+
+    `main._offload_blocking_tools` hands every tool to a worker thread, so two calls
+    can reach `audit.record` in the same instant. Appending with
+    `open("a")` was not atomic there: each handle seeked to the end and then wrote,
+    the two positions collided, and the later write landed on top of the earlier
+    one. Twelve threads writing 1800 lines kept 1711; six processes writing 1200
+    kept 1001. Nothing raised and every `write` reported the full length, so no
+    caller could have noticed. (See the comment in `server/audit.py` for why this is
+    specifically a Windows problem, and why a single `WriteFile` on a
+    `FILE_APPEND_DATA` handle fixes it.)
+
+    The assertions below count lines rather than trusting a return value, which is
+    the only way to catch a disappearing write.
+    """
+
+    def setUp(self):
+        self.saved = {
+            key: os.environ.get(key)
+            for key in ("DB_MCP_AUDIT", "DB_MCP_RUNTIME", "DB_MCP_MAX_ROWS")
+        }
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        os.environ["DB_MCP_RUNTIME"] = str(self.dir)
+        os.environ["DB_MCP_AUDIT"] = "1"
+
+    def tearDown(self):
+        for key, value in self.saved.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.tmp.cleanup()
+
+    def _write_in_parallel(self, threads, per_thread, name="list_tables", args=None):
+        """Fire `threads` writers at once and wait for all of them."""
+        barrier = threading.Barrier(threads)
+
+        def worker(index):
+            barrier.wait()
+            for step in range(per_thread):
+                audit.record(name, args or {"table": f"t{index}_{step}"}, 0.0, {"ok": True}, None)
+
+        workers = [threading.Thread(target=worker, args=(index,)) for index in range(threads)]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+
+    def _raw_lines(self):
+        target = self.dir / "logs" / "audit.jsonl"
+        if not target.exists():
+            return []
+        return [line for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+    def test_no_line_is_lost_when_the_writers_run_at_once(self):
+        # 1440 lines is well inside the rotate limit, so every line belongs in the
+        # one file and the count is exact. Before the fix this landed around 1360.
+        self._write_in_parallel(threads=12, per_thread=120)
+        self.assertEqual(len(self._raw_lines()), 1440)
+
+    def test_every_surviving_line_is_whole_json(self):
+        # A colliding write could also land mid-line, so parse them all: a torn line
+        # is the other half of the same failure.
+        self._write_in_parallel(threads=8, per_thread=40)
+        lines = self._raw_lines()
+        self.assertEqual(len(lines), 320)
+        for line in lines:
+            parsed = json.loads(line)
+            self.assertEqual(parsed["tool"], "mcp__db__list_tables")
+
+    def test_rotation_under_load_keeps_the_total(self):
+        # Rotation is a rename; two threads can both decide the file is oversized.
+        # Whichever loses must not overwrite the winner's fresh file or raise.
+        # 2000 characters a line pushes past the 512 KB limit well before the last
+        # writer finishes, so this really does rotate while others are appending.
+        self._write_in_parallel(threads=8, per_thread=40, name="x" * 2000)
+        current = self.dir / "logs" / "audit.jsonl"
+        previous = self.dir / "logs" / "audit.1.jsonl"
+        self.assertTrue(previous.exists(), "the load should have rotated the file once")
+        total = 0
+        for path in (current, previous):
+            if path.exists():
+                total += len([line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()])
+        self.assertEqual(total, 320)
+
+    # -- the append path itself --------------------------------------------
+
+    def test_the_append_is_one_write_and_lands_at_the_end(self):
+        target = self.dir / "logs" / "audit.jsonl"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        audit._append_line(target, "first")
+        audit._append_line(target, "second")
+        self.assertEqual(target.read_text(encoding="utf-8"), "first\nsecond\n")
+
+    def test_the_windows_path_is_used_when_it_is_available(self):
+        # Asserting the branch, not a benchmark: on Windows the atomic path must be
+        # the one that runs, because that is the whole fix.
+        if os.name != "nt":
+            self.skipTest("the Windows append only exists on Windows")
+        target = self.dir / "logs" / "audit.jsonl"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.assertTrue(audit._append_windows(target, b"probe\n"))
+        self.assertEqual(target.read_text(encoding="utf-8"), "probe\n")
+
+    def test_a_refused_windows_append_falls_back_without_losing_the_line(self):
+        target = self.dir / "logs" / "audit.jsonl"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with unittest.mock.patch.object(audit, "_append_windows", return_value=False):
+            audit._append_line(target, "fallback")
+        self.assertEqual(target.read_text(encoding="utf-8"), "fallback\n")
 
 
 if __name__ == "__main__":

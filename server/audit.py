@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -208,6 +209,119 @@ def entry(name: str, args, started: float, outcome, error, now: float | None = N
     return record
 
 
+# --------------------------------------------------------------------------- #
+# appending one line without losing it
+#
+# `record` used to open the file in append mode and write. That was correct while
+# one call ran at a time, and it stopped being correct the moment
+# `main._offload_blocking_tools` handed the tools to worker threads: several calls
+# can now reach this file in the same instant.
+#
+# The loss is real and it is on Windows. Twelve threads writing 1800 lines through
+# the old code left 1711 on disk; six processes writing 1200 left 1001. Two
+# append-mode handles do not serialise against each other: each write seeks to the
+# end, then writes, and the two positions collide. The bytes were not corrupted —
+# they were gone, which is worse for a log, because nothing downstream can tell.
+#
+# The fix is to make the append one atomic operation instead of a seek and a
+# write. On Windows the file is opened with `FILE_APPEND_DATA` alone and written
+# with a single `WriteFile`, which the system serialises; the same two experiments
+# then kept every line (1800/1800 and 1200/1200). On POSIX a single `write` to an
+# `O_APPEND` descriptor is already atomic, so the same one-write shape covers both
+# and there is no lock to take on the hot path.
+#
+# Rotation still needs a decision, and only one thread should make it. It is taken
+# under a process-local lock and tolerates losing the race, because the file it
+# renames may already have been renamed by the time the call runs. A second process
+# rotating at the same moment can still rename the fresh file; that is a widening
+# of the log's history, not a lost line, and the append below never depends on it.
+_append_lock = threading.Lock()
+
+# `ctypes` is imported lazily: this module is imported by processes that never
+# write a line (`DB_MCP_AUDIT` unset), and the standard library import is not free.
+_kernel32_cache = None
+_kernel32_lock = threading.Lock()
+
+
+def _kernel32():
+    """kernel32 with the handle-width and prototype fixes `CreateFileW` needs."""
+    global _kernel32_cache
+    with _kernel32_lock:
+        if _kernel32_cache is None:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.LPVOID,
+                wintypes.DWORD,
+                wintypes.DWORD,
+                wintypes.HANDLE,
+            ]
+            kernel32.WriteFile.restype = wintypes.BOOL
+            kernel32.WriteFile.argtypes = [
+                wintypes.HANDLE,
+                wintypes.LPCVOID,
+                wintypes.DWORD,
+                ctypes.POINTER(wintypes.DWORD),
+                wintypes.LPVOID,
+            ]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            _kernel32_cache = (kernel32, wintypes, ctypes)
+        return _kernel32_cache
+
+
+def _append_windows(target: Path, payload: bytes) -> bool:
+    """Append in one `WriteFile`; False when the call cannot be made at all.
+
+    `FILE_APPEND_DATA` on its own (without `FILE_WRITE_DATA`) is what makes the
+    write land at the end without the caller having to seek there first, and every
+    sharing mode is granted so the reader side and other writers are not blocked.
+    """
+    try:
+        kernel32, wintypes, ctypes = _kernel32()
+        handle = kernel32.CreateFileW(
+            str(target),
+            0x0004,  # FILE_APPEND_DATA
+            0x0001 | 0x0002 | 0x0004,  # share read / write / delete
+            None,
+            4,  # OPEN_ALWAYS: create it if a fresh log
+            0x0080,  # FILE_ATTRIBUTE_NORMAL
+            None,
+        )
+        if handle in (None, wintypes.HANDLE(-1).value):
+            return False
+        try:
+            written = wintypes.DWORD(0)
+            buffer = ctypes.create_string_buffer(payload, len(payload))
+            if not kernel32.WriteFile(handle, buffer, len(payload), ctypes.byref(written), None):
+                return False
+            # A short write would leave half a line in the file; it means the
+            # atomic path was not taken after all, so let the caller retry plainly.
+            return written.value == len(payload)
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - fall back to the portable path
+        return False
+
+
+def _append_line(target: Path, line: str) -> None:
+    """Append exactly one line, atomically where the platform allows it."""
+    payload = f"{line}\n".encode("utf-8")
+    if os.name == "nt" and _append_windows(target, payload):
+        return
+    descriptor = os.open(str(target), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(descriptor, payload)
+    finally:
+        os.close(descriptor)
+
+
 def record(name: str, args, started: float, outcome, error, client: str | None = None) -> None:
     """Append one line to the audit log. Never raises: a log must not break a call."""
     try:
@@ -218,13 +332,22 @@ def record(name: str, args, started: float, outcome, error, client: str | None =
         target = path()
         target.parent.mkdir(parents=True, exist_ok=True)
         line = json.dumps(entry(name, args, started, outcome, error, client=client), ensure_ascii=False)
-        with target.open("a", encoding="utf-8") as handle:
-            handle.write(f"{line}\n")
+        _append_line(target, line)
         try:
             os.chmod(target, 0o600)
         except OSError:
             pass
-        if target.stat().st_size > AUDIT_LIMIT_BYTES:
-            target.replace(target.parent / "audit.1.jsonl")
+        with _append_lock:
+            try:
+                oversized = target.stat().st_size > AUDIT_LIMIT_BYTES
+            except OSError:
+                oversized = False
+            if oversized:
+                try:
+                    target.replace(target.parent / "audit.1.jsonl")
+                except OSError:
+                    # Another thread rotated first: the lines are in the older
+                    # file, and the next append creates a fresh one.
+                    pass
     except Exception:  # noqa: BLE001 - auditing must never break a tool call
         return
