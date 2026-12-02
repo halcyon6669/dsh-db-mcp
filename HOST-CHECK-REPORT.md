@@ -8,7 +8,7 @@
 
 ## 修复状态（2026-12-02，全部已修并在真实实例上复验）
 
-6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。第二轮又修掉第三节的 3/4/6/10 四条，`p5.test` 增至 **132 项**，全套仍全绿。之后两轮继续往下查：并发（审计日志丢行、注册表丢更新）与自查自引入的缺陷，`p5.test` 最终 **139 项**、`render.test` **534 项**、`audit.test.py` **34 项**。
+6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。第二轮又修掉第三节的 3/4/6/10 四条，`p5.test` 增至 **132 项**，全套仍全绿。之后两轮继续往下查：并发（审计日志丢行、注册表丢更新）与自查自引入的缺陷，`p5.test` 最终 **144 项**、`render.test` **534 项**、`audit.test.py` **34 项**、`store.test.py` **46 项**。之后又发现五个写者的共同前提是错的（线程锁管不到第二个 Python 进程），跨进程丢更新也已修掉并复验。
 
 | 项 | 修复 | 复验（真实 7727 实例，`POST /reload` 后） |
 | --- | --- | --- |
@@ -188,6 +188,53 @@ proposals lost to a concurrent import: 60/60
   预览之后被拒绝的边不能被过期计划重新发布、撤销的 plan 带 12 位指纹、
   撤销期间落的提案必须被拒且保留。反向验证（把 `claimed = result.get("revision")`
   临时改成 `claimed = None`）三条全 FAIL，恢复后 65/65 OK。
+
+
+### 追加：五个写者的共同前提是错的——线程锁管不到第二个进程
+
+前五轮修的都是「同一份文件被并发读改写」，修法都是 `store.document_lock`。直到自查才注意到
+它一直是个 `threading.RLock`：**它只保护一个解释器里的线程**。而一个运行时目录在真实部署里
+由两个 Python 进程服务：
+
+- Host 的 stdio MCP 子进程（面板自己的调用走这条）；
+- `--http` 启动的 MCP 服务（外部客户端走这条，`server/main.py` 的 `--http`）。
+
+两边都能对同一个 `relations/<id>.json` 做「读 → 改 → 写」。谁后写，谁发布的文档里就没有对方的边。
+
+先在临时目录用 4 个 `multiprocessing` 进程各 60 次读改写验证机制：
+
+```
+expected 240, kept 60, unique 60, lost 180
+PermissionError: [WinError 5] 拒绝访问: '.shared.json.xxxx.tmp' -> 'shared.json'
+```
+
+再在真实实例上按传输分开发（各 120 次 `propose_relation`，一边走 Host stdio、一边走 HTTP 端点）：
+
+```
+edges expected 240, kept 193 (host 96, http 97), lost: 47
+```
+
+两次 `Get-CimInstance Win32_Process` 确认是**两个独立 python.exe**（`[stdio]` 与 `[HTTP]`），
+不是同进程多线程。47 条边静默消失，没有任何报错、任何错误码、审计里也看不出来。
+
+- 修法：新增 `store.file_lock(path)` —— Windows 用 `msvcrt.locking`、POSIX 用 `fcntl.flock`
+  （把 `_connect_health_file_lock` 里已经成熟的写法抽成通用件）。
+  `document_lock` 改成**线程锁 + 文件锁成对**，并用线程本地深度做可重入：
+  `write_document` 会再取一次同一把锁，不计数就会自锁死。
+- 取锁失败不抛异常，降级为「不加锁继续」：`write_document` 的原子替换仍能保证文档不撕裂，
+  不该因为一个锁文件建不出来就把可用安装变成砖（与 `_connect_health_file_lock` 的判断一致）。
+- 复验：`.xproc.py` 240/240 丢失 0；真机 `.xproc_live2.mjs` **240/240（host 120 + http 120）、
+  lost 0**（重启两个进程加载新代码：`/mcp/restart` → pid 32516，`/http/stop`+`/http/start` → pid 18664）。
+- `dev/store.test.py` 40 → **46** 项，新增 `class LockedWrites`：锁文件位置、4 进程 × 40 次读改写
+  一条不丢、锁释放后下一轮仍能拿到、突发写不留临时文件、嵌套取锁不假死（带 20 秒超时的线程）、
+  锁文件打不开时正文照常执行。反向验证（把 `with file_lock(...)` 换成 `nullcontext()`）三条 FAIL，
+  恢复后 46/46 OK。
+
+**注意（工程教训）**：验证这条时我在真实运行时目录上做过一次 `relations\` 的批量删除，把
+`gauss-sample.json` / `trace-demo.json` 的真实关系图删掉了（`record.json` 本为空图）。trace-demo 已用
+`Downloads\db-mcp-bundle-*.json` 里的分享包导回 13 条边；gauss-sample 用 FK discover（两个 schema）
++ audit mine 重建了 13 条边，但**原来的 confirmed/trusted 信任统计不可恢复**。对真实目录做批量操作
+必须先打印清单、再按精确文件名删。
 
 
 ---

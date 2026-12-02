@@ -39,6 +39,20 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **The graph is safe across both MCP transports, not just one process.** A thread
+  lock only protects writers inside one interpreter, and one runtime directory is
+  served by two: the Host's stdio MCP child and the `--http` MCP server each run
+  their own Python. A panel save through one and an outside client's call through
+  the other both read, edit and rewrite the same `relations/<id>.json`, so whichever
+  wrote second published a document that never contained the other's edge. Measured
+  on a live install, 240 concurrent `propose_relation` calls split evenly across the
+  two processes left 193 edges on disk with no error anywhere — 47 were silently
+  overwritten. `document_lock` now takes a real file lock (`msvcrt.locking` on
+  Windows, `flock` elsewhere) around the thread lock, in the same order for every
+  caller, so the read-modify-write is safe across processes. A lock file that cannot
+  be created degrades to unlocked instead of failing the call: the atomic replace in
+  `write_document` still keeps a torn document off disk. The pair is reentrant, so
+  `write_document` can take the lock a caller already holds.
 - **Confirming a shared graph no longer deletes an edge the panel just added.**
   `apply_import` computed a whole new pair of documents from the preview and swapped
   them in while holding only `*.bundle.lock`, while `propose`, `feedback` and

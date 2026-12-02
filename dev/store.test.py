@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
@@ -600,6 +603,119 @@ class NoDefaultSource(unittest.TestCase):
         with self.assertRaises(store.StoreError) as caught:
             store.resolve(None)
         self.assertIn("no datasource is configured yet", caught.exception.message)
+
+
+class LockedWrites(unittest.TestCase):
+    """A read-modify-write must survive two Python processes, not just two threads.
+
+    The tools used to run one at a time, so a thread lock was enough. Once they
+    were handed to a worker thread the lock had to be reentrant, and once both
+    MCP transports are in play there are two separate Python processes over one
+    runtime directory — the Host's stdio child and the `--http` server. Threads
+    alone then lose writes silently: 240 concurrent `propose_relation` calls
+    split across the two processes left 193 edges on disk on a live install.
+    """
+
+    WRITER = """
+import json
+import sys
+
+sys.path.insert(0, sys.argv[1])
+
+import store
+
+target = store.runtime_dir() / "shared.json"
+tag = sys.argv[2]
+for _ in range(int(sys.argv[3])):
+    with store.document_lock(target):
+        try:
+            document = json.loads(target.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            document = {"items": []}
+        document["items"].append(tag)
+        store.write_document(target, document)
+"""
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.target = Path(self.tmp.name) / "shared.json"
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def run_writers(self, processes: int, per_process: int) -> list:
+        jobs = [
+            subprocess.Popen(
+                [sys.executable, "-c", self.WRITER, str(PACKAGE / "server"), f"p{index}", str(per_process)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for index in range(processes)
+        ]
+        for job in jobs:
+            out, err = job.communicate(timeout=120)
+            self.assertEqual(job.returncode, 0, f"a writer failed: {err or out}")
+
+    def test_the_lock_file_sits_beside_the_document(self):
+        self.assertEqual(store.document_lock_path(self.target), Path(f"{self.target}.lock"))
+
+    def test_nothing_is_lost_when_two_processes_rewrite_one_document(self):
+        processes, per_process = 4, 40
+        self.run_writers(processes, per_process)
+        document = json.loads(self.target.read_text(encoding="utf-8"))
+        self.assertEqual(
+            len(document["items"]),
+            processes * per_process,
+            "every read-modify-write landed; a lost one means only threads were locked",
+        )
+
+    def test_the_file_lock_is_released_so_the_next_writer_gets_it(self):
+        # A lock left held would show up as the last writer hanging, so the
+        # assertion is simply that two rounds finish at all — plus that the
+        # document reached its expected size both times.
+        self.run_writers(2, 5)
+        self.run_writers(2, 5)
+        document = json.loads(self.target.read_text(encoding="utf-8"))
+        self.assertEqual(len(document["items"]), 20)
+
+    def test_no_temporary_file_survives_the_burst(self):
+        self.run_writers(3, 6)
+        leftovers = [item.name for item in Path(self.tmp.name).iterdir() if item.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [], "each write renames its temp file into place")
+
+    def test_nesting_the_lock_does_not_deadlock(self):
+        # `write_document` takes the same lock the caller already holds, so the
+        # pair has to behave as one reentrant lock. A deadlock would hang here
+        # rather than fail, hence the thread with a deadline.
+        finished = []
+
+        def hold_twice():
+            with store.document_lock(self.target):
+                with store.document_lock(self.target):
+                    store.write_document(self.target, {"items": ["nested"]})
+            finished.append(True)
+
+        worker = threading.Thread(target=hold_twice, daemon=True)
+        worker.start()
+        worker.join(timeout=20)
+        self.assertTrue(finished, "the inner take waited on the lock this thread already held")
+        self.assertEqual(json.loads(self.target.read_text(encoding="utf-8"))["items"], ["nested"])
+
+    def test_a_lock_file_that_cannot_be_opened_does_not_stop_the_write(self):
+        # The atomic replace is what keeps a torn document off disk; a lock the
+        # filesystem refuses must degrade to "unlocked", never to a failed call.
+        ran = []
+        with unittest.mock.patch.object(Path, "open", side_effect=OSError("nope")):
+            with store.file_lock(self.target):
+                ran.append(True)
+        self.assertEqual(ran, [True], "the body still runs without the lock")
 
 
 if __name__ == "__main__":
