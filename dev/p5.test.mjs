@@ -3,7 +3,7 @@
  * real HTTP handler with a throwaway runtime directory.
  */
 import { createServer } from 'node:http'
-import { mkdtemp, rm, readFile, writeFile, mkdir } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile, mkdir, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
@@ -297,6 +297,34 @@ try {
   })
   check('an overwrite that says so is allowed', replaced.status === 200 && replaced.body?.datasource?.config?.file === 'C:/tmp/somebody-else.db', JSON.stringify(replaced.body?.error))
   await post('/datasources/save', { id: 'alpha', name: 'Alpha', kind: 'sqlite', config: { file: 'C:/tmp/alpha.db' }, overwrite: true })
+
+  /* Eight saves that arrive together.
+   *
+   * Each one reads the whole registry, changes its own row and writes the whole
+   * thing back. Released in the same tick they all read the same list, and the
+   * last writer won: eight 200s left a file holding one source, and the temporary
+   * file names collided too, so half of them answered 500 `ENOENT ... rename`.
+   * Both halves are checked here: every save lands, and no temporary file is
+   * left behind. */
+  const burst = await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      post('/datasources/save', {
+        id: `burst-${index}`,
+        name: `Burst ${index}`,
+        kind: 'sqlite',
+        config: { file: `C:/tmp/burst-${index}.db` },
+      }),
+    ),
+  )
+  const burstOk = burst.filter((item) => item.status === 200).length
+  check('eight concurrent saves all answer 200', burstOk === 8, burst.map((item) => `${item.status} ${JSON.stringify(item.body?.error || '')}`).join(' | '))
+  const afterBurst = await get('/datasources')
+  const burstIds = (afterBurst.body?.datasources || []).map((item) => item.id).filter((id) => id.startsWith('burst-'))
+  check('eight concurrent saves all reach the file', burstIds.length === 8, `kept ${burstIds.length}: ${burstIds.join(',')}`)
+  const leftovers = (await readdir(dir)).filter((name) => name.includes('.tmp-'))
+  check('a burst of saves leaves no temporary file behind', leftovers.length === 0, leftovers.join(','))
+  for (const item of burstIds) await post('/datasources/delete', { id: item })
+
   const saved = await post('/scopes', { session: 's-1', datasources: ['alpha', 'beta', 'alpha'] })
   check(
     'POST /scopes stores unique identifiers',

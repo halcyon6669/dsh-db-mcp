@@ -398,9 +398,20 @@ async function readJson(file) {
   }
 }
 
+/* Unique per call, not per millisecond.
+ *
+ * `pid + Date.now()` is not unique: two writes to the same file in the same tick
+ * computed the same temporary name, the first `rename` consumed it, and the second
+ * failed with `ENOENT: no such file or directory, rename …tmp-<pid>-<ms>`. Eight
+ * concurrent `POST /datasources/save` produced four such `500`s. A counter makes
+ * the name unique by construction, which is all this ever needed.
+ */
+let tempSerial = 0;
+
 async function writeJsonAtomic(file, value, mode) {
   await mkdir(join(file, ".."), { recursive: true });
-  const temp = `${file}.tmp-${process.pid}-${Date.now()}`;
+  tempSerial = (tempSerial + 1) % 1e6;
+  const temp = `${file}.tmp-${process.pid}-${Date.now()}-${tempSerial}`;
   await writeFile(temp, `${JSON.stringify(value, null, 2)}\n`, {
     encoding: "utf8",
     mode: mode || 0o600,
@@ -2010,6 +2021,58 @@ export function createHost(options = {}) {
    * Groups are user-created; a group that still holds sources survives even when
    * the caller does not pass the list again, so every existing write keeps them.
    */
+  /**
+   * One writer at a time.
+   *
+   * Every mutator below reads the whole registry, changes its own part of it and
+   * writes the whole thing back. Two of them interleaved lose one side's work:
+   * eight concurrent `POST /datasources/save` answered eight times and left a
+   * file holding a single source, because all eight read the same list before any
+   * of them wrote. `writeJsonAtomic` makes each *write* atomic; it cannot make the
+   * read-modify-write pair one step. This queue does.
+   *
+   * The chain never rejects, so one failed save cannot wedge every later write.
+   * Only the registry travels through here: a route that merely reads, and the
+   * slow part of a route that probes before it writes, stay outside on purpose —
+   * a ten-second connection test must not hold up the Save button.
+   */
+  let registryChain = Promise.resolve();
+
+  function withRegistry(work) {
+    const next = registryChain.then(work, work);
+    registryChain = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  }
+
+  /**
+   * Store what a probe saw, without holding the queue for the probe itself.
+   *
+   * The result is re-read inside the queue and merged then, so a probe that
+   * started before someone else's save cannot write its own stale copy of the
+   * registry back over that save. A failed note must not fail the probe.
+   */
+  async function noteProbe(probes) {
+    const byId = new Map(probes.map((entry) => [entry.id, entry.probe]));
+    if (byId.size === 0) return null;
+    try {
+      return await withRegistry(async () => {
+        const registry = await readRegistry();
+        if (registry.error) return null;
+        const list = registry.datasources.map((item) =>
+          byId.has(item.id) ? { ...item, lastProbe: byId.get(item.id) } : item,
+        );
+        await writeRegistry(list);
+        return list;
+      });
+    } catch {
+      /* the probe result still matters even if the note cannot be stored */
+      return null;
+    }
+  }
+
   async function writeRegistry(datasources, groups) {
     let kept = groups;
     if (!Array.isArray(kept)) {
@@ -2172,6 +2235,10 @@ export function createHost(options = {}) {
    * key is simply removed and nothing reads it by accident.
    */
   async function migrateSchemas() {
+    return withRegistry(migrateSchemasUnlocked);
+  }
+
+  async function migrateSchemasUnlocked() {
     const registry = await readRegistry();
     if (registry.error || registry.missing) return false;
     let changed = false;
@@ -3956,6 +4023,10 @@ export function createHost(options = {}) {
   }
 
   async function saveDatasource(payload) {
+    return withRegistry(() => saveDatasourceUnlocked(payload));
+  }
+
+  async function saveDatasourceUnlocked(payload) {
     const registry = await readRegistry();
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
@@ -4108,8 +4179,19 @@ export function createHost(options = {}) {
   /**
    * One endpoint for the list checkboxes: delete, move to a group, flip the
    * read-only flag, or probe several sources in one call.
+   *
+   * Everything except the probe writes the registry and takes the queue. The
+   * probe only records what it saw, and it can spend ten seconds per source
+   * doing it — holding the queue for that would make every save wait behind a
+   * batch Test, which is exactly what this queue must never do.
    */
   async function bulkDatasources(payload) {
+    if (trimmed(payload.action) === "test")
+      return bulkDatasourcesUnlocked(payload);
+    return withRegistry(() => bulkDatasourcesUnlocked(payload));
+  }
+
+  async function bulkDatasourcesUnlocked(payload) {
     const action = trimmed(payload.action);
     const ids = Array.isArray(payload.ids)
       ? [...new Set(payload.ids.map((id) => trimmed(id)).filter(Boolean))]
@@ -4196,15 +4278,11 @@ export function createHost(options = {}) {
         };
         results.push({ id, probe });
       }
-      const merged = registry.datasources.map((item) => {
-        const hit = results.find((entry) => entry.id === item.id);
-        return hit ? { ...item, lastProbe: hit.probe } : item;
-      });
-      try {
-        await writeRegistry(merged);
-      } catch {
-        /* the probe result still matters even if the note cannot be stored */
-      }
+      /* Outside the queue on purpose: this is the slow part. The result is
+         merged into whatever the registry holds when the queue is free, so a
+         probe that started before someone else's save cannot write its stale
+         copy of the list back over that save. */
+      const merged = (await noteProbe(results)) || registry.datasources;
       const { secrets } = await readSecrets();
       return {
         status: 200,
@@ -4262,6 +4340,10 @@ export function createHost(options = {}) {
 
   /** Reorder the registry so the list keeps the order the user dragged it into. */
   async function reorderDatasources(payload) {
+    return withRegistry(() => reorderDatasourcesUnlocked(payload));
+  }
+
+  async function reorderDatasourcesUnlocked(payload) {
     const ids = Array.isArray(payload.ids)
       ? payload.ids.map((id) => trimmed(id)).filter(Boolean)
       : [];
@@ -4320,6 +4402,10 @@ export function createHost(options = {}) {
   }
 
   async function saveGroup(payload) {
+    return withRegistry(() => saveGroupUnlocked(payload));
+  }
+
+  async function saveGroupUnlocked(payload) {
     const name = groupName(payload.name);
     const from = groupName(payload.from);
     if (!name)
@@ -4377,6 +4463,10 @@ export function createHost(options = {}) {
   }
 
   async function deleteGroup(payload) {
+    return withRegistry(() => deleteGroupUnlocked(payload));
+  }
+
+  async function deleteGroupUnlocked(payload) {
     const name = groupName(payload.name);
     if (!name)
       return {
@@ -4446,6 +4536,10 @@ export function createHost(options = {}) {
   }
 
   async function deleteDatasource(payload) {
+    return withRegistry(() => deleteDatasourceUnlocked(payload));
+  }
+
+  async function deleteDatasourceUnlocked(payload) {
     const id = trimmed(payload.id);
     if (!id)
       return { status: 400, body: { ok: false, error: "id is required" } };
@@ -4671,14 +4765,10 @@ export function createHost(options = {}) {
     };
 
     if (stored) {
-      const list = registry.datasources.map((item) =>
-        item.id === stored.id ? { ...item, lastProbe: probe } : item,
-      );
-      try {
-        await writeRegistry(list);
-      } catch {
-        /* a failed note must not fail the probe itself */
-      }
+      /* Same rule as the batch: the probe happened outside the queue, so the
+         note is merged into the registry as it stands now, not into the copy
+         that was read before the probe started. */
+      await noteProbe([{ id: stored.id, probe }]);
     }
     return {
       status: 200,
@@ -4691,6 +4781,10 @@ export function createHost(options = {}) {
   }
 
   async function importDatasources(payload) {
+    return withRegistry(() => importDatasourcesUnlocked(payload));
+  }
+
+  async function importDatasourcesUnlocked(payload) {
     const ids = Array.isArray(payload.ids)
       ? payload.ids.map((id) => trimmed(id)).filter(Boolean)
       : [];

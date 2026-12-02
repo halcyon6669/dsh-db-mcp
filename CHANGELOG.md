@@ -39,6 +39,18 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **Two saves at once no longer lose one of them.** Every registry route reads
+  `datasources.json`, changes its own row and writes the whole file back. Node runs one
+  statement at a time but `await` yields, so eight `POST /datasources/save` requests
+  released together all read the same list and the last write dropped the other seven:
+  eight `200`s left a file holding one source. The temporary name was
+  `pid + Date.now()` as well, which collides inside one millisecond, so half the
+  requests answered `500 ENOENT … rename`. The writes now go through a queue that
+  makes each read-modify-write one step, and the temporary name carries a counter.
+  The same eight requests now answer eight `200`s and all eight sources are in the
+  file. A probe stays outside the queue — it can spend ten seconds per source, and
+  holding the queue for it would make every save wait; its result is merged into the
+  registry when the queue is free, so it cannot write a stale list back either.
 - **The audit log no longer loses lines when calls overlap.** Handing the tools to
   worker threads made it possible for several calls to reach `audit.record` at the same
   moment, and appending with `open("a")` is not atomic on Windows: each handle seeks to

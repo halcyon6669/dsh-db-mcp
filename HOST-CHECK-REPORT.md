@@ -8,7 +8,7 @@
 
 ## 修复状态（2026-12-02，全部已修并在真实实例上复验）
 
-6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。第二轮又修掉第三节的 3/4/6/10 四条，`p5.test` 增至 **132 项**，全套仍全绿。
+6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。第二轮又修掉第三节的 3/4/6/10 四条，`p5.test` 增至 **132 项**，全套仍全绿。之后两轮继续往下查：并发（审计日志丢行、注册表丢更新）与自查自引入的缺陷，`p5.test` 最终 **139 项**、`render.test` **534 项**、`audit.test.py` **34 项**。
 
 | 项 | 修复 | 复验（真实 7727 实例，`POST /reload` 后） |
 | --- | --- | --- |
@@ -93,6 +93,42 @@
 轮转压力（limit 调到 4000，8 线程×60）→ 两个文件都未超限、`errors 0`。
 `dev/audit.test.py` 新增 `class ConcurrentAppends` 6 条（28 → **34** 项）守这件事，其中
 `test_no_line_is_lost_when_the_writers_run_at_once` 在旧写法下实测 FAIL（丢行）、修好后 PASS。
+
+### 追加：Host 侧的同类问题——注册表写入会丢更新
+
+审计日志修完后按同样的思路查 Host（Node）侧：`datasources.json` 是每个写路由都「读→改→写」的文件，
+而 HTTP 服务天然并发。对真实实例同时发 8 个 `POST /datasources/save`（`.regrace.mjs`，一次性 `Promise.all` 放出）：
+
+```
+save statuses { '200': 4, '500': 4 }
+  500 ENOENT: no such file or directory, rename '…datasources.json.tmp-28540-1796223169500' -> '…datasources.json'
+asked for 8, registry holds 1
+missing: ['race8wbsv0','race8wbsv1','race8wbsv2','race8wbsv3','race8wbsv4','race8wbsv5','race8wbsv6']
+```
+
+两个彼此独立的缺陷：
+
+1. **临时文件名不唯一。** `writeJsonAtomic` 用的是 `${file}.tmp-${process.pid}-${Date.now()}`，
+   同一毫秒内的两次写算出同一个名字，第一个 `rename` 把它消费掉，第二个报 `ENOENT` —— 用户看到的是
+   「no such file or directory」，完全无法归因。修法是加一个进程内计数器（`tempSerial`），名字按构造唯一。
+2. **丢更新。** 每条路由都是 `const registry = await readRegistry()` 再各自 `writeRegistry(...)`。
+   Node 一次只跑一条语句，但 `await` 会 yield：八个请求都读到同一份旧列表，最后一个写入覆盖前面七个。
+   `writeJsonAtomic` 只保证单次「写」是原子的，管不住「读—改—写」这一对。
+   修法是在注册表上加一条串行队列 `withRegistry(work)`，把所有 mutator 的读改写整段纳入同一临界区
+   （`saveDatasource` / `bulkDatasources` / `reorderDatasources` / `saveGroup` / `deleteGroup` /
+   `deleteDatasource` / `importDatasources` / `migrateSchemas`）。
+
+**刻意留在队列外的东西**：只读路由，以及每条路由里「探测」那一段。一次 `Test` 每个源可能花 10 秒，
+把它关进队列会让所有保存按钮排在它后面慢慢等 —— 那正好是这个队列最不该造成的事。代价是探测结果
+不能直接写回它出发时读到的那份列表，所以 `bulkDatasources` 的 `test` 分支与 `testDatasource` 都改成
+调用新的 `noteProbe(probes)`：**结果在队列空闲时重新读一次注册表再合并**，因此一个「开始于别人保存之前」
+的探测不会把它那份过期列表写回去。`test` 分支本身不进队列（它只写 `lastProbe`，且耗时不可控）。
+
+复验（`POST /reload` 到 generation 13 之后重跑同一脚本）：`save statuses { '200': 8 }`、`registry holds 8`、
+`missing: []`；随后清理干净，真实注册表仍是 3 条（`gauss-sample,record,trace-demo`），无 `.tmp-` 残留。
+`dev/p5.test.mjs` 新增 3 条守这件事（136 → **139** 项）：八条并发全部 200、八个 id 全部落盘、
+burst 后目录里没有 `.tmp-` 文件。把 `withRegistry` 临时改回直接调用，三条全部 FAIL
+（`500 EPERM … rename`、`kept 1`、残留临时文件），恢复后 PASS。
 
 ---
 
