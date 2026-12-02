@@ -1767,6 +1767,73 @@ check('failure: messageOf reads an envelope', messageOf({ error: { code: 'x', me
 check('failure: messageOf reads a plain string error', messageOf({ error: 'outer' }, 400) === 'outer')
 check('failure: messageOf keeps the status when there is no body', messageOf(null, 503) === 'HTTP 503')
 
+/* Two refusals answer with `existingId`, and they mean opposite things. The
+ * duplicate one says "this address is already in use, open that row"; the
+ * overwrite one says "that id belongs to a source pointing somewhere else".
+ * Reading them off the code is the only thing keeping the first sentence from
+ * being shown for the second — which is exactly what happened before. */
+{
+  const formCatch = source.slice(source.indexOf('const payload = (caught && caught.payload) || {}'), source.indexOf('} finally {'))
+  check(
+    'save form: an overwrite refusal gets its own sentence',
+    formCatch.includes("payload.code === 'would_overwrite'") && formCatch.includes("t('form.overwriteRefused')"),
+    formCatch.slice(0, 120),
+  )
+  check(
+    'save form: the duplicate sentence is kept for the other case',
+    /else if \(existingId\)[\s\S]{0,80}t\('form\.duplicate'\)/.test(formCatch),
+  )
+  check(
+    'save form: the overwrite refusal is translated, not left as a bare key',
+    codeText(t, 'would_overwrite') === 'code.wouldOverwrite' &&
+      source.includes("'form.overwriteRefused'") &&
+      source.indexOf("'form.overwriteRefused'") !== source.lastIndexOf("'form.overwriteRefused'"),
+    codeText(t, 'would_overwrite'),
+  )
+}
+
+/* The overwrite door's answer used to live only in state, which is set on the
+ * next render — so the save it immediately triggered still read the old value
+ * and came back 409. The answer now travels as an argument. */
+{
+  const doorRun = source.slice(source.indexOf("kind: 'form-overwrite'"), source.indexOf("kind: 'form-read-only'", source.indexOf("kind: 'form-overwrite'")))
+  check(
+    'overwrite door: pressing confirm re-submits with the approval in hand',
+    /run: \(\) => \{[\s\S]*?submit\(true\)/.test(doorRun),
+  )
+  /* The writable and DDL doors sit between the two, so the approval has to
+     travel through them as well or it is dropped on the way. */
+  const wideningDoors = source.slice(source.indexOf('const wasReadOnly'), source.indexOf('const doSubmit'))
+  check(
+    'overwrite door: the approval survives the two permission doors',
+    (wideningDoors.match(/askDdlIfWidening\(overwriteOk\)/g) || []).length === 2 &&
+      (wideningDoors.match(/doSubmit\(overwriteOk\)/g) || []).length === 2,
+    wideningDoors.match(/askDdlIfWidening\([^)]*\)/g)
+      ? wideningDoors.match(/askDdlIfWidening\([^)]*\)/g).join(', ')
+      : 'none',
+  )
+  check(
+    'overwrite door: doSubmit accepts the approval',
+    /const doSubmit = async \(overwriteOk = false\) =>/.test(source),
+  )
+  check(
+    'overwrite door: the body sends the approval',
+    /overwrite: Boolean\(editing\) \|\| overwriteOk === true \|\| overwriteFor === draft\.id\.trim\(\)/.test(source),
+  )
+}
+
+/* The paste box is a shortcut, not a second copy of the form: a source filled
+ * in under "more settings" could be tested but never saved, because the save
+ * demanded a connection string the Test button never asked for. */
+{
+  check('save form: the connection string is only demanded when nothing else says where', /url: !raw\.trim\(\) && incomplete/.test(source), 'gaps.url')
+  const submitBlock = source.slice(source.indexOf('const submit = (overwriteOk = false)'), source.indexOf('const wasReadOnly'))
+  check(
+    'save form: the paste box is not a second required field',
+    !/url: !raw\.trim\(\),/.test(submitBlock),
+  )
+}
+
 check('problems: no report means no banner', ProblemsCard({ t, report: null, onSelect: noop }) === null)
 check(
   'problems: warnings alone do not open a banner',

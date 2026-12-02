@@ -209,6 +209,7 @@
       if (value === 'weak_bad_column') return t('code.weakBadColumn')
       if (value === 'weak_needs_confirm') return t('code.weakNeedsConfirm')
       if (value === 'weak_timeout') return t('code.weakTimeout')
+      if (value === 'would_overwrite') return t('code.wouldOverwrite')
       return ''
     }
 
@@ -1174,8 +1175,17 @@
       const submit = (overwriteOk = false) => {
         setError(null)
         const needsCredentials = draft.kind !== 'sqlite'
+        const needsTarget =
+          draft.kind === 'oracle' ? !draft.config.serviceName.trim() && !draft.config.sid.trim() : !draft.config.database.trim()
+        const incomplete = draft.kind === 'sqlite' ? !draft.config.file.trim() : !draft.config.host.trim() || needsTarget
+        /* The paste box is a shortcut, not a second copy of the form. A draft
+           whose structured fields already say where to connect has everything
+           the save needs, so the connection string is only demanded when it is
+           the only thing that could have supplied the address — otherwise a
+           source filled in under "more settings" could be tested but never
+           saved, and the complaint named the file field that was already full. */
         const gaps = {
-          url: !raw.trim(),
+          url: !raw.trim() && incomplete,
           user: needsCredentials && !String(draft.config.user || '').trim(),
           password: needsCredentials && !draft.password.trim() && (targetMoved || (!editing && !draft.hasSecret)),
         }
@@ -1187,9 +1197,6 @@
           setError(needsCredentials ? t('form.requiredHint') : t('form.requiredPath'))
           return
         }
-        const needsTarget =
-          draft.kind === 'oracle' ? !draft.config.serviceName.trim() && !draft.config.sid.trim() : !draft.config.database.trim()
-        const incomplete = draft.kind === 'sqlite' ? !draft.config.file.trim() : !draft.config.host.trim() || needsTarget
         if (incomplete) {
           setError(t('form.invalid'))
           return
@@ -1235,21 +1242,21 @@
             ],
             run: () => {
               setPendingDanger(null)
-              askDdlIfWidening()
+              askDdlIfWidening(overwriteOk)
             },
           })
           return
         }
-        askDdlIfWidening()
+        askDdlIfWidening(overwriteOk)
       }
 
       /* Second question, after the writable one: schema changes are a further
          step, so they are asked about on their own rather than folded into the
          first sentence. */
-      const askDdlIfWidening = () => {
+      const askDdlIfWidening = (overwriteOk = false) => {
         const wasDdl = editing ? editing.allowDdl === true : false
         if (!standalone || draft.allowDdl !== true || wasDdl) {
-          void doSubmit()
+          void doSubmit(overwriteOk)
           return
         }
         const word = String(draft.id || '').trim() || 'allow-ddl'
@@ -1264,12 +1271,12 @@
           ],
           run: () => {
             setPendingDanger(null)
-            void doSubmit()
+            void doSubmit(overwriteOk)
           },
         })
       }
 
-      const doSubmit = async () => {
+      const doSubmit = async (overwriteOk = false) => {
         setBusy(true)
         try {
           const body = {
@@ -1288,8 +1295,11 @@
                refuses a target change otherwise, because an id typed on the "new
                source" page must not quietly take over an existing source. An edit
                is deliberate, and the overwrite door already asked on the new
-               page, so both send the flag; a plain create does not. */
-            overwrite: Boolean(editing) || overwriteFor === draft.id.trim(),
+               page, so both send the flag; a plain create does not. The door's
+               answer travels here as an argument — the state it also stores is
+               only set on the next render, so reading it back would still see
+               the old value and refuse the very save the person just approved. */
+            overwrite: Boolean(editing) || overwriteOk === true || overwriteFor === draft.id.trim(),
           }
           if (!body.id) delete body.id
           const data = await apiPost('/datasources/save', body)
@@ -1302,8 +1312,20 @@
              answer says whether the write permission was withdrawn. */
           props.onSaved(data.datasource, data.secret || null, data.permissions || null)
         } catch (caught) {
-          const existingId = caught && caught.payload && caught.payload.existingId
-          setError(existingId ? fmt(t('form.duplicate'), { name: existingId }) : String((caught && caught.message) || caught))
+          /* Two refusals share `existingId`, and they mean opposite things: the
+             duplicate sentence says "this address and user are already in use,
+             just use that row", while an overwrite conflict says the id belongs
+             to a source pointing somewhere else. Telling them apart by `code`
+             keeps the first from being shown for the second. */
+          const payload = (caught && caught.payload) || {}
+          const existingId = payload.existingId
+          if (existingId && payload.code === 'would_overwrite') {
+            setError(fmt(t('form.overwriteRefused'), { name: existingId }))
+          } else if (existingId) {
+            setError(fmt(t('form.duplicate'), { name: existingId }))
+          } else {
+            setError(failureText(t, payload.error || payload, String((caught && caught.message) || caught)))
+          }
         } finally {
           setBusy(false)
         }

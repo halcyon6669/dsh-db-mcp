@@ -125,6 +125,7 @@
         'form.probeFail': 'Connection failed:',
         'form.probeUnknown': 'no message',
         'form.duplicate': 'A data source already uses this connection and user: {name}. Open that row instead of adding a second one.',
+    'form.overwriteRefused': '{name} already exists and points at another connection. Change the identifier, or tick the overwrite box that the page offers before saving.',
         'form.userPlaceholder': 'e.g. root or postgres',
         'form.pasteHintEdit': 'Paste a new connection string to overwrite the fields below; the identifier stays fixed.',
         'form.pastePlaceholder': 'postgresql://user:pass@localhost:5432/app',
@@ -763,6 +764,7 @@
         'code.weakBadColumn': 'a weak-match column does not exist',
         'code.weakNeedsConfirm': 'a weak match needs a confirmation first',
         'code.weakTimeout': 'looking for weak matches ran past its deadline',
+    'code.wouldOverwrite': 'that identifier belongs to a source pointing somewhere else',
         'code.detail': '{text} ({detail})',
       },
       zh: {
@@ -881,6 +883,7 @@
         'form.probeFail': '连接失败：',
         'form.probeUnknown': '无返回信息',
         'form.duplicate': '已经有一个数据源在用同一个地址和用户：{name}。直接用那一条即可，不必重复添加。',
+    'form.overwriteRefused': '{name} 已经存在，而且指向另一个连接。换一个标识符，或者保存前在页面上勾选覆盖确认。',
         'form.userPlaceholder': '例如 root 或 postgres',
         'form.pasteHintEdit': '粘贴新的连接串会覆盖下面的字段；标识符保持不变。',
         'form.pastePlaceholder': 'postgresql://用户:密码@localhost:5432/库名',
@@ -1519,6 +1522,7 @@
         'code.weakBadColumn': '有一列弱关联的列不存在',
         'code.weakNeedsConfirm': '弱关联需要先确认',
         'code.weakTimeout': '查找弱关联超过了时限',
+    'code.wouldOverwrite': '这个标识符属于一个指向别处的数据源',
         'code.detail': '{text}（{detail}）',
       },
     }

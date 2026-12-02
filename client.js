@@ -202,6 +202,7 @@ window.__ModuleLoader__.load({
         'form.probeFail': 'Connection failed:',
         'form.probeUnknown': 'no message',
         'form.duplicate': 'A data source already uses this connection and user: {name}. Open that row instead of adding a second one.',
+    'form.overwriteRefused': '{name} already exists and points at another connection. Change the identifier, or tick the overwrite box that the page offers before saving.',
         'form.userPlaceholder': 'e.g. root or postgres',
         'form.pasteHintEdit': 'Paste a new connection string to overwrite the fields below; the identifier stays fixed.',
         'form.pastePlaceholder': 'postgresql://user:pass@localhost:5432/app',
@@ -840,6 +841,7 @@ window.__ModuleLoader__.load({
         'code.weakBadColumn': 'a weak-match column does not exist',
         'code.weakNeedsConfirm': 'a weak match needs a confirmation first',
         'code.weakTimeout': 'looking for weak matches ran past its deadline',
+    'code.wouldOverwrite': 'that identifier belongs to a source pointing somewhere else',
         'code.detail': '{text} ({detail})',
       },
       zh: {
@@ -958,6 +960,7 @@ window.__ModuleLoader__.load({
         'form.probeFail': '连接失败：',
         'form.probeUnknown': '无返回信息',
         'form.duplicate': '已经有一个数据源在用同一个地址和用户：{name}。直接用那一条即可，不必重复添加。',
+    'form.overwriteRefused': '{name} 已经存在，而且指向另一个连接。换一个标识符，或者保存前在页面上勾选覆盖确认。',
         'form.userPlaceholder': '例如 root 或 postgres',
         'form.pasteHintEdit': '粘贴新的连接串会覆盖下面的字段；标识符保持不变。',
         'form.pastePlaceholder': 'postgresql://用户:密码@localhost:5432/库名',
@@ -1596,6 +1599,7 @@ window.__ModuleLoader__.load({
         'code.weakBadColumn': '有一列弱关联的列不存在',
         'code.weakNeedsConfirm': '弱关联需要先确认',
         'code.weakTimeout': '查找弱关联超过了时限',
+    'code.wouldOverwrite': '这个标识符属于一个指向别处的数据源',
         'code.detail': '{text}（{detail}）',
       },
     }
@@ -4973,6 +4977,7 @@ window.__ModuleLoader__.load({
       if (value === 'weak_bad_column') return t('code.weakBadColumn')
       if (value === 'weak_needs_confirm') return t('code.weakNeedsConfirm')
       if (value === 'weak_timeout') return t('code.weakTimeout')
+      if (value === 'would_overwrite') return t('code.wouldOverwrite')
       return ''
     }
 
@@ -5938,8 +5943,17 @@ window.__ModuleLoader__.load({
       const submit = (overwriteOk = false) => {
         setError(null)
         const needsCredentials = draft.kind !== 'sqlite'
+        const needsTarget =
+          draft.kind === 'oracle' ? !draft.config.serviceName.trim() && !draft.config.sid.trim() : !draft.config.database.trim()
+        const incomplete = draft.kind === 'sqlite' ? !draft.config.file.trim() : !draft.config.host.trim() || needsTarget
+        /* The paste box is a shortcut, not a second copy of the form. A draft
+           whose structured fields already say where to connect has everything
+           the save needs, so the connection string is only demanded when it is
+           the only thing that could have supplied the address — otherwise a
+           source filled in under "more settings" could be tested but never
+           saved, and the complaint named the file field that was already full. */
         const gaps = {
-          url: !raw.trim(),
+          url: !raw.trim() && incomplete,
           user: needsCredentials && !String(draft.config.user || '').trim(),
           password: needsCredentials && !draft.password.trim() && (targetMoved || (!editing && !draft.hasSecret)),
         }
@@ -5951,9 +5965,6 @@ window.__ModuleLoader__.load({
           setError(needsCredentials ? t('form.requiredHint') : t('form.requiredPath'))
           return
         }
-        const needsTarget =
-          draft.kind === 'oracle' ? !draft.config.serviceName.trim() && !draft.config.sid.trim() : !draft.config.database.trim()
-        const incomplete = draft.kind === 'sqlite' ? !draft.config.file.trim() : !draft.config.host.trim() || needsTarget
         if (incomplete) {
           setError(t('form.invalid'))
           return
@@ -5999,21 +6010,21 @@ window.__ModuleLoader__.load({
             ],
             run: () => {
               setPendingDanger(null)
-              askDdlIfWidening()
+              askDdlIfWidening(overwriteOk)
             },
           })
           return
         }
-        askDdlIfWidening()
+        askDdlIfWidening(overwriteOk)
       }
 
       /* Second question, after the writable one: schema changes are a further
          step, so they are asked about on their own rather than folded into the
          first sentence. */
-      const askDdlIfWidening = () => {
+      const askDdlIfWidening = (overwriteOk = false) => {
         const wasDdl = editing ? editing.allowDdl === true : false
         if (!standalone || draft.allowDdl !== true || wasDdl) {
-          void doSubmit()
+          void doSubmit(overwriteOk)
           return
         }
         const word = String(draft.id || '').trim() || 'allow-ddl'
@@ -6028,12 +6039,12 @@ window.__ModuleLoader__.load({
           ],
           run: () => {
             setPendingDanger(null)
-            void doSubmit()
+            void doSubmit(overwriteOk)
           },
         })
       }
 
-      const doSubmit = async () => {
+      const doSubmit = async (overwriteOk = false) => {
         setBusy(true)
         try {
           const body = {
@@ -6052,8 +6063,11 @@ window.__ModuleLoader__.load({
                refuses a target change otherwise, because an id typed on the "new
                source" page must not quietly take over an existing source. An edit
                is deliberate, and the overwrite door already asked on the new
-               page, so both send the flag; a plain create does not. */
-            overwrite: Boolean(editing) || overwriteFor === draft.id.trim(),
+               page, so both send the flag; a plain create does not. The door's
+               answer travels here as an argument — the state it also stores is
+               only set on the next render, so reading it back would still see
+               the old value and refuse the very save the person just approved. */
+            overwrite: Boolean(editing) || overwriteOk === true || overwriteFor === draft.id.trim(),
           }
           if (!body.id) delete body.id
           const data = await apiPost('/datasources/save', body)
@@ -6066,8 +6080,20 @@ window.__ModuleLoader__.load({
              answer says whether the write permission was withdrawn. */
           props.onSaved(data.datasource, data.secret || null, data.permissions || null)
         } catch (caught) {
-          const existingId = caught && caught.payload && caught.payload.existingId
-          setError(existingId ? fmt(t('form.duplicate'), { name: existingId }) : String((caught && caught.message) || caught))
+          /* Two refusals share `existingId`, and they mean opposite things: the
+             duplicate sentence says "this address and user are already in use,
+             just use that row", while an overwrite conflict says the id belongs
+             to a source pointing somewhere else. Telling them apart by `code`
+             keeps the first from being shown for the second. */
+          const payload = (caught && caught.payload) || {}
+          const existingId = payload.existingId
+          if (existingId && payload.code === 'would_overwrite') {
+            setError(fmt(t('form.overwriteRefused'), { name: existingId }))
+          } else if (existingId) {
+            setError(fmt(t('form.duplicate'), { name: existingId }))
+          } else {
+            setError(failureText(t, payload.error || payload, String((caught && caught.message) || caught)))
+          }
         } finally {
           setBusy(false)
         }
