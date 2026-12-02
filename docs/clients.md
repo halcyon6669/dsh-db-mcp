@@ -55,7 +55,10 @@ works even with the HTTP endpoint stopped. **Write HTTP** writes the shared
 endpoint URL and needs that endpoint running — the button reports an error and a
 hint if it is not. Writing one form replaces the other in the same file, and the
 configured pill shows which form is currently in place (`stdio` stays lowercase,
-`HTTP` is capitalised). Every client reads the same `datasources.json`, `secrets.json`
+`HTTP` is capitalised). The pill means the entry points at *this* runtime: a file
+that names another directory — an old install, a temporary path — reads as
+*points at another runtime* instead, because that client would start something
+else. Every client reads the same `datasources.json`, `secrets.json`
 and `settings.json`; sources and panel switches are re-read per call, so a change made
 in the panel is in force for the next call in a client that is already running — no
 process has to be restarted.

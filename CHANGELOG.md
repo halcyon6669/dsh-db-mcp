@@ -21,6 +21,90 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Added
+- **The scene form finally has a stage editor.** A scene's `stages` are the reading
+  order a business question implies (order, payment, shipment), and a weak link is
+  keyed by a stage name — so without a way to declare stages, the *from stage*
+  picker in the weak-link block only ever offered its own placeholder and weak links
+  could never be filled in. Each stage row now takes a name, a member table, a
+  `locate` kind (`edge`, `alias`, `weak`) and up to four display columns; deleting a
+  stage also drops the weak links that named it, so no dangling reference is left
+  behind. The host-side limits are unchanged (50 stages, four columns each) and the
+  Python side still trims anything past them.
+- **`GET /clients` says when an entry points somewhere else.** A client config that
+  exists but names another runtime — an installed entry left pointing at a temporary
+  directory, or at a second checkout — now comes back `configured: false,
+  elsewhere: true` instead of counting as configured, and the panel shows
+  *points at another runtime*. For TOML clients the comparison unescapes the basic
+  string first, so a Windows path written as `C:\\Users\\…` still compares equal.
+
+### Fixed
+- **The Share page's preview and import no longer report zero.** The Python side
+  answers `/bundle/preview` with `{ ok, plan }` and `/bundle/import` with
+  `{ ok, applied, importId }`; the panel read every field off the envelope, so a
+  package carrying one join and one scene previewed as *"0 joins, 0 scenes"* and
+  then imported as *"imported 0"* — while the import really did write them. The
+  unwrap now happens in one place and both routes use it, and a flat answer is still
+  accepted so an older or newer host keeps rendering.
+- **Undo says how much it actually removed.** `undo_import` reported the remaining
+  totals as if they were the deletions and `bundle_cli` passed that through with
+  `ok: true`, so an `importId` that matched nothing answered with a success and
+  rewrote both documents on the way. It now reports `removedEdges` /
+  `removedScenes` and refuses an id that matches nothing.
+- **`dryRun` writes nothing, including for clients that use the HTTP endpoint.**
+  The early return lived only in the stdio branch; the HTTP branch written for
+  cursor, VS Code, JetBrains and Claude Code ignored the flag and wrote the file
+  anyway. `client-config --print` is a true preview again.
+- **Deleting a data source deletes its files too.** The relation graph, the scenes
+  and the cached catalog are stored per source id and were left behind, so a new
+  source registered under the same id inherited a graph whose tables may not exist
+  in its database. Deleting now removes `relations/<id>.json`, `scenes/<id>.json`
+  and every `catalog/<id>*.json`, and the response lists what went under
+  `forgotten`. A removal that fails is reported rather than thrown: the deletion
+  itself has already happened.
+- **A boolean setting sent as something else is refused, not read as off.**
+  `allowWrite: "yes"` used to be written as `false` with `ok: true` — a typo silently
+  turned the global write switch off. The stored value is now kept and the request
+  answers `400 bad_setting`.
+- **The restart window answers `503`, not `500`.** Between stopping the old Python
+  child and the new one becoming ready, a tool call came back `500` with
+  `db-mcp (…python.exe) stopped`, which reads like a broken data source. That window
+  is `503` with `code: "restarting"`; a failure that waiting cannot fix is still
+  `500`. `/mcp/restart` colliding with someone else's restart is a `503` too.
+- **`reorder` refuses an id no source carries.** It filtered the list and answered
+  `ok: true`, so a stale id from another tab produced *"already ordered"* while
+  nothing moved. It is now `400 unknown datasources: …`, the same as `bulk`.
+- **An empty trace value is refused before the connection is opened.** `/trace` used
+  to try to connect first, so the panel waited out a ten-second connect to be told
+  the box was empty.
+- **An edge with no resolved target no longer renders as `[object Object]`.**
+  `wouldReach` is a `{ table, column }` object and was interpolated into a template
+  string; it now renders as `table.column`, `—` for a missing side, and nothing at
+  all when there is no target.
+- **The Relations search box no longer blanks the tab on the first keystroke.** The
+  handler wrapped a curried setter and handed it the event object instead of the
+  text, which threw on the first character typed — and because the same wrapper also
+  wrote the bad value to `localStorage`, the tab kept failing after a refresh.
+- **A failed connection only mentions the timeout setting when it timed out.** A
+  refused port or a reset socket came back advising `raise catalog.connectTimeoutMs`,
+  advice that cannot fix either. A real timeout still names the limit; anything else
+  says the connection was refused or the handshake failed, and asks for host, port,
+  database and credentials.
+- **The panel's wording, counts and empty states match what is on screen.** The
+  DBeaver import page labels *select all (2)* while the button says *import selected
+  (4)* — one counts what the filter shows, the other counts every tick; they are now
+  two labels and the second one says how many are outside the filter. A failed
+  catalog read is no longer also described as *"this data source listed no tables"*.
+  A SQLite form missing its file asks for the path instead of credentials. An
+  unsupported connection-string scheme is named (`scheme` / `jdbc`) instead of being
+  called a bad format. Mining that found nothing no longer says *imported*. A
+  proposal that already existed says so. A pending green notice is cleared when the
+  page changes. Scanning with no root says a directory is needed. And `trace_by_key`
+  no longer advises *"name the entry table"* to a call that already did.
+- **Saving over an existing source id asks first.** The New data source form used to
+  replace a source with the same id without a word; the id now has to be typed into
+  the confirmation, like the panel's other destructive actions.
+
 ## [3.0.0] - 2026-12-01
 
 ### Breaking

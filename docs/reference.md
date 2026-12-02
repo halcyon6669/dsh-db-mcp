@@ -19,7 +19,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /mcp/status` | Python server phase, tool list, last error, stderr tail |
 | `GET /http/status` | streamable-HTTP endpoint state: running, host, port, `url` (`http://host:port/dsh-db-mcp`), `sseUrl`, stderr tail |
 | `POST /http/start` · `POST /http/stop` | start (optional `{ port }`) or stop the HTTP endpoint |
-| `GET /clients` | the endpoint URL plus every supported outside client: config file, detected, configured, and the configured `transport` (`stdio` or `http`) |
+| `GET /clients` | the endpoint URL plus every supported outside client: config file, detected, configured, and the configured `transport` (`stdio` or `http`). `configured` means the entry points at *this* runtime — an entry that exists but names another directory comes back `configured: false, elsewhere: true` |
 | `GET /tools` | every tool the Python server offers, with its `enabled` state and row-limit metadata, plus the current `limits`, `textPolicy` and `cost` thresholds, so the panel can switch them |
 | `POST /clients/configure` | write this server into one client's config (`{ client, transport? }`); `transport` is `stdio` (command/args/env, no endpoint needed) or `http` (shared endpoint, must be running). Omitting it keeps the old per-client default; writing one form replaces the other. `dryRun: true` returns the entry and writes nothing — not the client file, not the launcher, not `secret.key`, not the runtime directory. VS Code is written to the Copilot harness file (`$COPILOT_HOME/mcp-config.json`) with the portable entry shape (`type`, `tools`) |
 | `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, trustSamples?, bigTableRows? } }`; a partial patch keeps the rest) |
@@ -30,10 +30,10 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
 | `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409` |
-| `POST /datasources/delete` | remove a source and its stored secret |
+| `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `scenes/`, `catalog/`); the response lists what it removed under `forgotten` |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
-| `POST /datasources/reorder` | rewrite the row order given `ids`; sources it does not name keep their place at the end |
+| `POST /datasources/reorder` | rewrite the row order given `ids`; sources it does not name keep their place at the end. An id no source carries is refused with `400 unknown datasources: …` rather than silently skipped |
 | `POST /groups/save` · `POST /groups/delete` | create, rename (`from`) or delete a group |
 | `POST /dbeaver/import` | copy selected DBeaver connections into the registry |
 | `POST /mcp/start` · `POST /mcp/restart` | start or restart the Python MCP server |
@@ -106,7 +106,7 @@ uses.
 | 405 | method not GET/HEAD/POST |
 | 409 | a source already uses this host + port + database + user; the body carries `existingId` |
 | 500 | unexpected failure, including a Host module that failed to load |
-| 503 | MCP server not ready (`start the MCP server from the panel and try again`) |
+| 503 | not "try again in a moment": the Python server is not ready yet — including the window right after `/mcp/restart`, where the old child has stopped and the new one is still booting. The body carries `code: "restarting"`. A failure the server cannot recover from by waiting is still `500` |
 
 ## Tools
 
@@ -325,6 +325,9 @@ stdio and HTTP.
 `allowWrite` counts only when it is exactly `true`; `httpEnabled` defaults to `true`, and
 `httpPort` must fall between 1024 and 65535 (the server moves to the next free port when
 Windows refuses the requested one, and the panel shows the port actually in use).
+A boolean field sent as something other than `true`/`false` is not read as `false`: the
+value already stored is kept and the request is refused with `400 bad_setting`, so a typo
+cannot silently turn the write switch off.
 
 `sessions.json` holds the conversation limits:
 
@@ -810,7 +813,8 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   reader; it is never copied into the local graph as trust.
 - `import_bundle(...)` is also pure and returns the *plan* — `imported`,
   `updated`, `skipped`, `conflicts`, `unknown`, stale keys, the `downgraded` list,
-  the fingerprint and whether it matches the local graph — plus the two documents
+  `scenes` (how many the package carries), the fingerprint and whether it matches
+  the local graph — plus the two documents
   it *would* write. It ignores any per-edge fingerprint in the file and recomputes
   each edge id from the normalized endpoints, reusing the local `edge_id` rule, so
   a forged id cannot smuggle an edge in. Imported scenes get a fresh id. Strings,
@@ -944,7 +948,11 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   file is created with mode `0600` (on POSIX). If the second write fails, the
   first file is restored, so a failed import leaves both originals untouched and
   no temp files behind. `undo_import(...)` filters by `importId`, removing only
-  that import's edges and scenes. A preview carries a `revision`; if the graph
+  that import's edges and scenes, and reports how many it actually removed
+  (`removedEdges`, `removedScenes`). An `importId` that matches nothing is
+  refused rather than answered with a success — an undo of an undo, or of an id
+  typed from memory, would otherwise rewrite both documents and report that
+  everything went back. A preview carries a `revision`; if the graph
   changes between preview and import, the import detects the stale revision,
   refuses to write, and asks the reader to preview again.
 

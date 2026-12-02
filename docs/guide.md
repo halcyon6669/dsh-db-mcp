@@ -465,6 +465,12 @@ The right-hand pane edits the set:
   form is still one click away. The join is written to the relation graph, never to the
   scene: deleting a scene deletes the name and the table list and leaves every edge
   where it was — the confirmation says so before it happens.
+- **Stages** are edited under the members: one row per stage with its name, its member
+  table, its locate kind and up to four display columns. A business key and a weak link
+  both name a stage, so this is where those pickers get their choices — without a stage
+  there is nothing for a weak link to start from. Removing a stage also removes the weak
+  links that named it, so no row is left pointing at a stage that no longer exists. The
+  host accepts at most 50 stages, four display columns each.
 
 The same set is what `trace_by_key` accepts as `scene`; a walk then stays inside those
 tables and reports every table it could not enter under `outside`. An agent can read a
