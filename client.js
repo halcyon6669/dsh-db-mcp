@@ -676,6 +676,18 @@ window.__ModuleLoader__.load({
         'scene.needValue': 'Type a value to try.',
         'scene.zeroHitsNeedAck': 'These keys found no row: {keys}. Tick the box to save them anyway.',
         'scene.zeroAck': 'I know these keys find nothing here — save anyway',
+        'scene.stageTitle': 'Stages',
+        'scene.stageHint': 'The order the question actually reads in — order, payment, shipment — which is not always the order a walk reaches the tables. A weak link is attached to one of these stages, so declare them first.',
+        'scene.stageEmpty': 'No stage declared. A scene can be read as one graph; stages only matter when a stage-by-stage reading is wanted.',
+        'scene.stageAdd': 'Add a stage',
+        'scene.stageName': 'Stage name',
+        'scene.stageTable': 'Table it reads',
+        'scene.stageLocate': 'How the stage is reached',
+        'scene.stageLocateEdge': 'by a confirmed join',
+        'scene.stageLocateAlias': 'by a business key',
+        'scene.stageLocateWeak': 'by a weak link',
+        'scene.stageColumns': 'Columns to show, comma separated (at most 4)',
+        'scene.stageRemove': 'Remove this stage',
         'scene.weakTitle': 'Weak links',
         'scene.weakHint': 'A column pair that often holds, but is not a join: same customer on the same day, same code within the hour. A weak row is shown beside the walk and never feeds it.',
         'scene.weakEmpty': 'No weak link declared.',
@@ -1384,6 +1396,18 @@ window.__ModuleLoader__.load({
         'scene.needValue': '请填一个要试的值。',
         'scene.zeroHitsNeedAck': '这些键没有找到任何行：{keys}。确认无误请勾选后再保存。',
         'scene.zeroAck': '我知道这些键在这里查不到行——仍然保存',
+        'scene.stageTitle': '阶段',
+        'scene.stageHint': '业务问题真正的阅读顺序——下单、付款、发货——它不一定等于遍历恰好到达这些表的顺序。弱关联要挂在一个阶段上，所以先声明阶段。',
+        'scene.stageEmpty': '还没有声明阶段。场景也可以整张图一次读完；只有需要按阶段读时才需要它。',
+        'scene.stageAdd': '添加阶段',
+        'scene.stageName': '阶段名',
+        'scene.stageTable': '读哪张表',
+        'scene.stageLocate': '怎么到达这个阶段',
+        'scene.stageLocateEdge': '靠已确认的连接',
+        'scene.stageLocateAlias': '靠业务键',
+        'scene.stageLocateWeak': '靠弱关联',
+        'scene.stageColumns': '要显示的列，逗号分隔（最多 4 个）',
+        'scene.stageRemove': '删除这个阶段',
         'scene.weakTitle': '弱关联',
         'scene.weakHint': '一组经常成立、但不是 join 的列对：同一天同一个客户、一小时内同一个编码。弱关联只显示在追踪旁边，从不参与追踪。',
         'scene.weakEmpty': '还没有声明弱关联。',
@@ -11686,6 +11710,122 @@ function groupTables(tables) {
           ),
         )
 
+        /* Stages: the reading order a business question implies (order, payment,
+           shipment), independent of the order a breadth-first walk happens to
+           reach those tables. Weak links are keyed by a stage name, so without a
+           way to declare stages a weak link could never be filled in — the
+           `From stage` picker in the weak block only ever offered its own
+           placeholder. Each row here is one {name, table, locate, ...}. */
+        const stageRows = ((draft && draft.stages) || []).map((item, index) => ({ ...item, index }))
+        const patchStage = (index, changes) => {
+          const next = ((draft && draft.stages) || []).map((item, at) => (at === index ? { ...item, ...changes } : item))
+          patchScene({ stages: next })
+        }
+        const stageNameAt = (item) => String(item.name || '').trim()
+        const stageBlock = h(
+          'div',
+          { className: 'dbmcp-scene-block' },
+          h('p', { className: 'dbmcp-label' }, t('scene.stageTitle')),
+          h('p', { className: 'dbmcp-hint' }, t('scene.stageHint')),
+          stageRows.length === 0
+            ? h('p', { className: 'dbmcp-hint' }, t('scene.stageEmpty'))
+            : h(
+                'div',
+                { className: 'dbmcp-scene-weak' },
+                stageRows.map((item) =>
+                  h(
+                    'div',
+                    { key: item.index, className: 'dbmcp-scene-weak-row' },
+                    h('input', {
+                      className: 'dbmcp-input is-small',
+                      defaultValue: String(item.name || ''),
+                      'aria-label': t('scene.stageName'),
+                      placeholder: t('scene.stageName'),
+                      onBlur: (event) => patchStage(item.index, { name: String(event.target.value || '').trim() }),
+                    }),
+                    h(
+                      'select',
+                      {
+                        className: 'dbmcp-select is-small',
+                        value: String(item.table || ''),
+                        'aria-label': t('scene.stageTable'),
+                        onChange: (event) => patchStage(item.index, { table: event.target.value }),
+                      },
+                      h('option', { value: '' }, t('scene.stageTable')),
+                      members.map((table) => h('option', { key: table, value: table }, table)),
+                    ),
+                    h(
+                      'select',
+                      {
+                        className: 'dbmcp-select is-small',
+                        value: String(item.locate || 'edge'),
+                        'aria-label': t('scene.stageLocate'),
+                        onChange: (event) => patchStage(item.index, { locate: event.target.value }),
+                      },
+                      h('option', { value: 'edge' }, t('scene.stageLocateEdge')),
+                      h('option', { value: 'alias' }, t('scene.stageLocateAlias')),
+                      h('option', { value: 'weak' }, t('scene.stageLocateWeak')),
+                    ),
+                    h('input', {
+                      className: 'dbmcp-input is-small',
+                      defaultValue: (item.displayColumns || []).join(', '),
+                      'aria-label': t('scene.stageColumns'),
+                      placeholder: t('scene.stageColumns'),
+                      /* The server keeps at most four and reads a comma list, so
+                         the box takes the same shape rather than an array editor. */
+                      onBlur: (event) =>
+                        patchStage(item.index, {
+                          displayColumns: String(event.target.value || '')
+                            .split(',')
+                            .map((piece) => piece.trim())
+                            .filter(Boolean)
+                            .slice(0, 4),
+                        }),
+                    }),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dbmcp-btn is-small',
+                        'aria-label': t('scene.stageRemove'),
+                        onClick: () => {
+                          const next = ((draft && draft.stages) || []).filter((row, at) => at !== item.index)
+                          /* A weak link points at a stage by name, and the server
+                             refuses one that names a stage the scene does not have.
+                             Dropping the stage drops the links that depended on it. */
+                          const gone = foldName(stageNameAt(item))
+                          const weakMatch = ((draft && draft.weakMatch) || []).filter(
+                            (row) => !gone || foldName(row.fromStage) !== gone,
+                          )
+                          patchScene({ stages: next, weakMatch })
+                        },
+                      },
+                      t('scene.stageRemove'),
+                    ),
+                  ),
+                ),
+              ),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dbmcp-btn is-small',
+                disabled: sceneBusy || members.length === 0,
+                onClick: () =>
+                  patchScene({
+                    stages: ((draft && draft.stages) || []).concat([
+                      { name: '', table: members[0] || '', locate: 'edge', displayColumns: [], statusLabels: {} },
+                    ]),
+                  }),
+              },
+              t('scene.stageAdd'),
+            ),
+          ),
+        )
+
         /* The preview: the only place a key is proven. It reads a few rows to
            show what the value would locate, which is why it runs on a button and
            never on every keystroke. */
@@ -11996,6 +12136,7 @@ function groupTables(tables) {
                 : null,
               draft.id ? aliasBlock : null,
               previewBlock,
+              stageBlock,
               draft.id ? weakBlock : null,
               draft.id ? costlyBlock : null,
               draft.id ? isolatedBlock : null,

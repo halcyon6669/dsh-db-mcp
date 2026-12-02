@@ -7018,6 +7018,122 @@ function groupTables(tables) {
           ),
         )
 
+        /* Stages: the reading order a business question implies (order, payment,
+           shipment), independent of the order a breadth-first walk happens to
+           reach those tables. Weak links are keyed by a stage name, so without a
+           way to declare stages a weak link could never be filled in — the
+           `From stage` picker in the weak block only ever offered its own
+           placeholder. Each row here is one {name, table, locate, ...}. */
+        const stageRows = ((draft && draft.stages) || []).map((item, index) => ({ ...item, index }))
+        const patchStage = (index, changes) => {
+          const next = ((draft && draft.stages) || []).map((item, at) => (at === index ? { ...item, ...changes } : item))
+          patchScene({ stages: next })
+        }
+        const stageNameAt = (item) => String(item.name || '').trim()
+        const stageBlock = h(
+          'div',
+          { className: 'dbmcp-scene-block' },
+          h('p', { className: 'dbmcp-label' }, t('scene.stageTitle')),
+          h('p', { className: 'dbmcp-hint' }, t('scene.stageHint')),
+          stageRows.length === 0
+            ? h('p', { className: 'dbmcp-hint' }, t('scene.stageEmpty'))
+            : h(
+                'div',
+                { className: 'dbmcp-scene-weak' },
+                stageRows.map((item) =>
+                  h(
+                    'div',
+                    { key: item.index, className: 'dbmcp-scene-weak-row' },
+                    h('input', {
+                      className: 'dbmcp-input is-small',
+                      defaultValue: String(item.name || ''),
+                      'aria-label': t('scene.stageName'),
+                      placeholder: t('scene.stageName'),
+                      onBlur: (event) => patchStage(item.index, { name: String(event.target.value || '').trim() }),
+                    }),
+                    h(
+                      'select',
+                      {
+                        className: 'dbmcp-select is-small',
+                        value: String(item.table || ''),
+                        'aria-label': t('scene.stageTable'),
+                        onChange: (event) => patchStage(item.index, { table: event.target.value }),
+                      },
+                      h('option', { value: '' }, t('scene.stageTable')),
+                      members.map((table) => h('option', { key: table, value: table }, table)),
+                    ),
+                    h(
+                      'select',
+                      {
+                        className: 'dbmcp-select is-small',
+                        value: String(item.locate || 'edge'),
+                        'aria-label': t('scene.stageLocate'),
+                        onChange: (event) => patchStage(item.index, { locate: event.target.value }),
+                      },
+                      h('option', { value: 'edge' }, t('scene.stageLocateEdge')),
+                      h('option', { value: 'alias' }, t('scene.stageLocateAlias')),
+                      h('option', { value: 'weak' }, t('scene.stageLocateWeak')),
+                    ),
+                    h('input', {
+                      className: 'dbmcp-input is-small',
+                      defaultValue: (item.displayColumns || []).join(', '),
+                      'aria-label': t('scene.stageColumns'),
+                      placeholder: t('scene.stageColumns'),
+                      /* The server keeps at most four and reads a comma list, so
+                         the box takes the same shape rather than an array editor. */
+                      onBlur: (event) =>
+                        patchStage(item.index, {
+                          displayColumns: String(event.target.value || '')
+                            .split(',')
+                            .map((piece) => piece.trim())
+                            .filter(Boolean)
+                            .slice(0, 4),
+                        }),
+                    }),
+                    h(
+                      'button',
+                      {
+                        type: 'button',
+                        className: 'dbmcp-btn is-small',
+                        'aria-label': t('scene.stageRemove'),
+                        onClick: () => {
+                          const next = ((draft && draft.stages) || []).filter((row, at) => at !== item.index)
+                          /* A weak link points at a stage by name, and the server
+                             refuses one that names a stage the scene does not have.
+                             Dropping the stage drops the links that depended on it. */
+                          const gone = foldName(stageNameAt(item))
+                          const weakMatch = ((draft && draft.weakMatch) || []).filter(
+                            (row) => !gone || foldName(row.fromStage) !== gone,
+                          )
+                          patchScene({ stages: next, weakMatch })
+                        },
+                      },
+                      t('scene.stageRemove'),
+                    ),
+                  ),
+                ),
+              ),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'dbmcp-btn is-small',
+                disabled: sceneBusy || members.length === 0,
+                onClick: () =>
+                  patchScene({
+                    stages: ((draft && draft.stages) || []).concat([
+                      { name: '', table: members[0] || '', locate: 'edge', displayColumns: [], statusLabels: {} },
+                    ]),
+                  }),
+              },
+              t('scene.stageAdd'),
+            ),
+          ),
+        )
+
         /* The preview: the only place a key is proven. It reads a few rows to
            show what the value would locate, which is why it runs on a button and
            never on every keystroke. */
@@ -7328,6 +7444,7 @@ function groupTables(tables) {
                 : null,
               draft.id ? aliasBlock : null,
               previewBlock,
+              stageBlock,
               draft.id ? weakBlock : null,
               draft.id ? costlyBlock : null,
               draft.id ? isolatedBlock : null,
