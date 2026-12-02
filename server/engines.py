@@ -1526,41 +1526,85 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
                 cursor.execute(base + " order by table_schema, table_name")
             rows = [[name, "view" if "VIEW" in str(kind_of).upper() else "table", owner] for owner, name, kind_of in cursor.fetchall()]
         elif kind == "mysql":
-            cursor.execute(
-                "select table_schema, table_name, table_type from information_schema.tables "
-                "where table_schema = coalesce(%s, database()) order by table_name",
-                (effective,),
-            )
+            # An unpinned listing covers every schema the account can read, not
+            # just the one the connection happens to have selected: `database()`
+            # made a server with `shop` and `reporting` look like it only had
+            # `shop`, so nothing else was browsable. MySQL's own four schemas are
+            # excluded — they are catalogue, not the user's data.
+            if effective:
+                cursor.execute(
+                    "select table_schema, table_name, table_type from information_schema.tables "
+                    "where table_schema = %s order by table_schema, table_name",
+                    (str(effective),),
+                )
+            else:
+                cursor.execute(
+                    "select table_schema, table_name, table_type from information_schema.tables "
+                    "where table_schema not in ('information_schema','mysql','performance_schema','sys') "
+                    "order by table_schema, table_name"
+                )
             rows = [[name, "view" if "VIEW" in str(kind_of).upper() else "table", owner] for owner, name, kind_of in cursor.fetchall()]
         elif kind == "oracle":
-            owner = (effective or config.get("user") or "").upper() or None
+            pinned = bool(effective)
+            owner = (effective or "").upper() or None
             # Oracle keeps its own catalogue objects (MVIEW$_ADV_* and friends) in
             # the same namespace as the user's tables, so `all_tables` alone lists
             # mostly Oracle's bookkeeping. `ALL_OBJECTS.ORACLE_MAINTAINED = 'N'`
             # is the flag that separates them, and it is what a browser of the
             # schema wants. Pre-12c catalogues have no such column, so that query
             # falls back to the plain listing rather than failing.
+            #
+            # An unpinned listing asks for every owner the account may read; the
+            # same `oracle_maintained` filter is what keeps SYS and SYSTEM out of
+            # it. Pinning an owner (`schema` argument, or the source's `schema`
+            # setting) narrows it, which is what a source tied to one application
+            # schema wants.
             try:
-                cursor.execute(
-                    "select t.owner, t.table_name, 'TABLE' from all_tables t "
-                    "join all_objects o on o.owner = t.owner and o.object_name = t.table_name "
-                    "  and o.object_type = 'TABLE' "
-                    "where o.owner = :1 and o.oracle_maintained = 'N' "
-                    "union all "
-                    "select v.owner, v.view_name, 'VIEW' from all_views v "
-                    "join all_objects o on o.owner = v.owner and o.object_name = v.view_name "
-                    "  and o.object_type = 'VIEW' "
-                    "where o.owner = :2 and o.oracle_maintained = 'N' "
-                    "order by 1, 2",
-                    [owner, owner],
-                )
+                if pinned:
+                    cursor.execute(
+                        "select t.owner, t.table_name, 'TABLE' from all_tables t "
+                        "join all_objects o on o.owner = t.owner and o.object_name = t.table_name "
+                        "  and o.object_type = 'TABLE' "
+                        "where o.owner = :1 and o.oracle_maintained = 'N' "
+                        "union all "
+                        "select v.owner, v.view_name, 'VIEW' from all_views v "
+                        "join all_objects o on o.owner = v.owner and o.object_name = v.view_name "
+                        "  and o.object_type = 'VIEW' "
+                        "where o.owner = :2 and o.oracle_maintained = 'N' "
+                        "order by 1, 2",
+                        [owner, owner],
+                    )
+                else:
+                    cursor.execute(
+                        "select t.owner, t.table_name, 'TABLE' from all_tables t "
+                        "join all_objects o on o.owner = t.owner and o.object_name = t.table_name "
+                        "  and o.object_type = 'TABLE' "
+                        "where o.oracle_maintained = 'N' "
+                        "union all "
+                        "select v.owner, v.view_name, 'VIEW' from all_views v "
+                        "join all_objects o on o.owner = v.owner and o.object_name = v.view_name "
+                        "  and o.object_type = 'VIEW' "
+                        "where o.oracle_maintained = 'N' "
+                        "order by 1, 2",
+                        [],
+                    )
             except Exception:  # noqa: BLE001 - a catalogue older than 12c
-                cursor.execute(
-                    "select owner, table_name, 'TABLE' from all_tables where owner = :1 "
-                    "union all select owner, view_name, 'VIEW' from all_views where owner = :2 "
-                    "order by 1, 2",
-                    [owner, owner],
-                )
+                if pinned:
+                    cursor.execute(
+                        "select owner, table_name, 'TABLE' from all_tables where owner = :1 "
+                        "union all select owner, view_name, 'VIEW' from all_views where owner = :2 "
+                        "order by 1, 2",
+                        [owner, owner],
+                    )
+                else:
+                    cursor.execute(
+                        "select owner, table_name, 'TABLE' from all_tables "
+                        "where owner not in ('SYS','SYSTEM','OUTLN','XDB','DBSNMP','APPQOSSYS','WMSYS') "
+                        "union all select owner, view_name, 'VIEW' from all_views "
+                        "where owner not in ('SYS','SYSTEM','OUTLN','XDB','DBSNMP','APPQOSSYS','WMSYS') "
+                        "order by 1, 2",
+                        [],
+                    )
             rows = [[name, "view" if kind_of == "VIEW" else "table", owner_name] for owner_name, name, kind_of in cursor.fetchall()]
         else:
             raise DbError("user_error", f"unsupported datasource kind: {kind}")
@@ -1570,14 +1614,20 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
     # they are not part of the schema a user browses.
     rows = [item for item in rows if not str(item[0]).startswith("BIN$")]
     truncated = len(rows) > limit
+    # Every schema the catalog returned, with the write switch each one would
+    # get: the structure view asks which schemas this source may write to.
+    #
+    # Computed from the full row list, not from the trimmed one. A catalogue with
+    # more tables than `limit` used to lose whole schemas here — the tables were
+    # cut and the schema list, built from the survivors, silently agreed with the
+    # cut, so the panel could not even offer a filter for what it had dropped.
+    schemas = sorted({str(item[2]) for item in rows if item[2]})
     result = {
         "schema": effective,
         "tables": [{"schema": item[2], "name": item[0], "type": item[1]} for item in rows[:limit]],
         "truncated": truncated,
         "total": len(rows),
-        # Every schema the catalog returned, with the write switch each one would
-        # get: the structure view asks which schemas this source may write to.
-        "schemas": sorted({str(item[2]) for item in rows if item[2]}),
+        "schemas": schemas,
     }
     return result
 

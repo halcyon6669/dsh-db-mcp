@@ -454,6 +454,32 @@ function describeTarget(kind, config) {
 }
 
 /**
+ * What a `list_tables` reply means for a browser: the tables, the schemas the
+ * catalog named, and whether the list was cut off.
+ *
+ * The schemas come from `value.schemas`, not from the tables, because a
+ * catalogue with more tables than the reply keeps names no listed table belongs
+ * to — deriving schemas from the trimmed list made the tree agree with the cut
+ * and hid every schema past it. Older Python builds only send the tables, so
+ * their schemas are read off those.
+ */
+function schemaListing(value) {
+  const tables = Array.isArray(value.tables) ? value.tables : [];
+  const listed =
+    Array.isArray(value.schemas) && value.schemas.length > 0
+      ? value.schemas
+      : tables.map((table) => table && table.schema).filter(Boolean);
+  return {
+    tables,
+    schemas: Array.from(new Set(listed.map((name) => String(name)))),
+    // Saying so is the difference between "this database has 500 tables" and
+    // "this database has more than 500".
+    truncated: value.truncated === true,
+    total: typeof value.total === "number" ? value.total : tables.length,
+  };
+}
+
+/**
  * What makes two entries "the same connection": the engine, the endpoint, the
  * database (or file) and the account. Names do not count, so a DBeaver entry
  * that was already imported under another name is still a duplicate.
@@ -4184,22 +4210,17 @@ export function createHost(options = {}) {
             },
           ];
         }
-        const tables = value.tables || [];
-        // Every schema the catalog returned: the unlock dialog draws one
-        // checkbox per row, so this is what the user picks from. Older Python
-        // builds only send the tables, so fall back to their schema names.
-        const listed =
-          Array.isArray(value.schemas) && value.schemas.length > 0
-            ? value.schemas
-            : tables.map((table) => table && table.schema).filter(Boolean);
+        const listed = schemaListing(value);
         return [
           200,
           {
             ok: true,
             datasource: id,
             target,
-            tables,
-            schemas: Array.from(new Set(listed.map((name) => String(name)))),
+            tables: listed.tables,
+            schemas: listed.schemas,
+            truncated: listed.truncated,
+            total: listed.total,
           },
         ];
       }
@@ -5108,6 +5129,7 @@ export function createHost(options = {}) {
       sourceIdentity,
       credentialTarget,
       probeCredential,
+      schemaListing,
       hostsOf,
       endpointLabel,
       groupsAfterDelete,

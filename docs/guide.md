@@ -320,6 +320,16 @@ cannot run SQL, and nothing is cached. The header row keeps the way back to the
 list, the connection target and the same identifier chip, so the handle the agent
 needs is in view while you read the tables.
 
+One reply carries at most 500 tables. A database with more than that is cut, and
+the tree still shows every schema the catalog named: a schema whose tables all
+fell past the cut keeps its header and says so, and typing its name in the filter
+finds it. The header counts the tables you can see against the total the server
+reported (`Showing 500 of 1 204 tables…`), so a shortened list never looks like a
+small database. MySQL and Oracle used to be asked for one schema only — the
+database you connected to, or the account you connected as — which made every
+other schema look absent; both now list what the account may read, and naming a
+schema in the source configuration still narrows the listing to it.
+
 Catalog names can outrun the rail — GaussDB alone has views like
 `global_plancache_status`. A long name truncates with an ellipsis and keeps its
 full value in the tooltip; the kind pill beside it keeps its width. When the

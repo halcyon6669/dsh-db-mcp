@@ -61,6 +61,21 @@ report of each version in more detail.
   everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
 
 ### Fixed
+- **The structure tree shows every schema, and says when the list was cut.** Three
+  things hid schemas, all of them invisible to a caller that only reads `tables`.
+  MySQL was asked for `table_schema = coalesce(<schema>, database())`, so a server
+  holding `shop` and `reporting` looked like it only had `shop`; Oracle fell back to
+  the account it logged in as, so every other owner looked absent. Both now list what
+  the account may read, and a schema named on the source still narrows the answer.
+  On every engine the reply holds at most 500 tables, but `schemas` was computed after
+  the cut, so a schema whose tables all fell past it disappeared from the reply
+  entirely and the tree agreed with the cut. The schema list is now taken from the
+  whole catalogue, and the tree keeps a header for every schema the reply names: a
+  schema with no listed table shows its header with the reason, is findable by name
+  in the filter, and the rail counts the tables shown against the total reported.
+  (`server/engines.py`, `src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `dev/engines.test.py`, `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`.)
+
 - **A configuration file that will not read is now said out loud on the page.**
   Only a problem belonging to one source reached the banner, so an unparsable
   `datasources.json`, an unparsable `settings.json` or an unparsable `secrets.json`

@@ -1645,6 +1645,90 @@ class OracleCatalogueFallback(unittest.TestCase):
         self.assertEqual([len(binds) for binds in cursor.binds], [2, 2])
 
 
+class EverySchemaIsListed(unittest.TestCase):
+    """A source that can see more than one schema says so.
+
+    Two different things went wrong here and both are invisible to a caller that
+    only reads `tables`: MySQL and Oracle were pinned to one schema by the query
+    itself, and on PostgreSQL a schema whose tables fell past `limit` vanished
+    from the reply entirely, because `schemas` was computed from the trimmed
+    rows. The panel draws its structure tree from the reply, so a schema it
+    cannot see is a schema the user cannot browse.
+    """
+
+    def test_postgres_lists_tables_from_every_schema_the_catalog_returns(self):
+        cursor = RoutingCursor(
+            {
+                "table_schema not in": [
+                    ("public", "orders", "BASE TABLE"),
+                    ("sales", "quotes", "BASE TABLE"),
+                    ("audit", "events", "VIEW"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("postgres"), FakeConnection(cursor), None)
+        self.assertEqual(
+            [(table["schema"], table["name"]) for table in result["tables"]],
+            [("public", "orders"), ("sales", "quotes"), ("audit", "events")],
+        )
+        self.assertEqual(result["schemas"], ["audit", "public", "sales"])
+        self.assertFalse(result["truncated"])
+
+    def test_a_schema_past_the_limit_still_names_itself(self):
+        # The bug: 500 tables fit, the 501st schema does not, and the caller is
+        # never told that schema exists. `truncated` flags the table list; the
+        # schema list has to survive it, or the panel cannot offer a filter.
+        rows = [("public", f"t{index}", "BASE TABLE") for index in range(3)]
+        rows.append(("late", "only_one", "BASE TABLE"))
+        cursor = RoutingCursor({"table_schema not in": rows})
+        result = engines.list_tables(profile("postgres"), FakeConnection(cursor), None, limit=3)
+        self.assertEqual(len(result["tables"]), 3)
+        self.assertTrue(result["truncated"])
+        self.assertIn("late", result["schemas"])
+
+    def test_mysql_no_longer_pins_itself_to_one_database(self):
+        cursor = RecordingCursor(
+            {
+                "information_schema.tables": [
+                    ("shop", "orders", "BASE TABLE"),
+                    ("reporting", "daily", "BASE TABLE"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("mysql"), FakeConnection(cursor), None)
+        self.assertEqual(result["schemas"], ["reporting", "shop"])
+        # An unpinned listing must not bind the current database either: that
+        # bind is what silently reduced the answer to one schema.
+        self.assertNotIn("database()", cursor.executed[0])
+        self.assertEqual(cursor.binds, [[]])
+
+    def test_mysql_still_honours_an_explicit_schema(self):
+        cursor = RecordingCursor({"information_schema.tables": [("shop", "orders", "BASE TABLE")]})
+        result = engines.list_tables(profile("mysql"), FakeConnection(cursor), "shop")
+        self.assertEqual(result["schemas"], ["shop"])
+        self.assertIn("table_schema = %s", cursor.executed[0])
+        self.assertEqual(cursor.binds, [["shop"]])
+
+    def test_oracle_asks_for_every_owner_it_may_read(self):
+        cursor = RecordingCursor(
+            {
+                "all_tables": [
+                    ("APP", "ORDERS", "TABLE"),
+                    ("REPORTING", "DAILY", "TABLE"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("oracle"), FakeConnection(cursor), None)
+        self.assertEqual(result["schemas"], ["APP", "REPORTING"])
+        self.assertIn("oracle_maintained", cursor.executed[0])
+        self.assertNotIn("o.owner = :1", cursor.executed[0])
+
+    def test_an_explicit_owner_still_narrows_oracle(self):
+        cursor = RecordingCursor({"all_tables": [("APP", "ORDERS", "TABLE")]})
+        engines.list_tables(profile("oracle"), FakeConnection(cursor), "app")
+        self.assertIn("o.owner = :1", cursor.executed[0])
+
+
 class RelationTruncation(unittest.TestCase):
     """`limit` trims the reply, and `truncated` says it did.
 

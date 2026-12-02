@@ -1707,6 +1707,40 @@ function groupTables(tables) {
       )
     }
 
+    /**
+     * The schema tree to draw: the groups the reply carried, plus a header for
+     * every schema the catalog named that no listed table belongs to.
+     *
+     * Those extra headers are the whole point. A catalogue with more tables
+     * than one reply can carry is cut, and a schema whose tables all fall past
+     * the cut used to leave no trace — the tree agreed with the cut and the
+     * schema looked like it did not exist.
+     */
+    function mergeSchemaGroups(groups, schemas) {
+      const known = new Set(groups.map(([schema]) => schema))
+      const extra = (schemas || [])
+        .map((name) => String(name))
+        .filter((name) => !known.has(name))
+        .sort((left, right) => left.localeCompare(right))
+        .map((name) => [name, []])
+      return groups.concat(extra).sort((left, right) => (left[0] || '').localeCompare(right[0] || ''))
+    }
+
+    /**
+     * Apply the filter. A group with tables is kept when one of them matches; an
+     * empty group has no table to match, so it is kept when its own NAME matches
+     * — which is how a schema whose tables were cut off stays findable.
+     */
+    function filterSchemaGroups(groups, needle) {
+      return groups
+        .map(([schema, items]) => {
+          const matched = (items || []).filter((table) => tableMatches(table, needle))
+          const keepEmpty = (items || []).length === 0 && (!needle || String(schema || '').toLowerCase().includes(needle))
+          return [schema, matched, keepEmpty]
+        })
+        .filter(([, matched, keepEmpty]) => matched.length > 0 || keepEmpty)
+    }
+
     function connectionMatches(item, needle) {
       if (!needle) return true
       return [item.name, item.id, item.target, item.user, item.kind].some((value) =>
@@ -1996,6 +2030,11 @@ function groupTables(tables) {
     function SchemaView(props) {
       const { t, source, onBack } = props
       const [tables, setTables] = React.useState(null)
+      // Every schema the catalog named, including the ones whose tables did not
+      // fit under the list limit. Without this the tree silently showed only
+      // what survived, and a schema past the cut looked like it did not exist.
+      const [schemas, setSchemas] = React.useState([])
+      const [cut, setCut] = React.useState({ truncated: false, total: 0 })
       // A table is identified by schema + name: the same name can live in two
       // schemas, and describe_table needs the schema to find the right one.
       const [picked, setPicked] = React.useState(null)
@@ -2024,6 +2063,11 @@ function groupTables(tables) {
             const data = await refresh()
             if (alive) {
               setTables(data.tables || [])
+              setSchemas(Array.isArray(data.schemas) ? data.schemas.map((name) => String(name)) : [])
+              setCut({
+                truncated: data.truncated === true,
+                total: typeof data.total === 'number' ? data.total : (data.tables || []).length,
+              })
               setError(null)
             }
           } catch (failure) {
@@ -2031,6 +2075,8 @@ function groupTables(tables) {
             const payload = (failure && failure.payload) || {}
             setError(payload.hint ? `${payload.error || failure.message} — ${payload.hint}` : String((failure && failure.message) || failure))
             setTables([])
+            setSchemas([])
+            setCut({ truncated: false, total: 0 })
           } finally {
             if (alive) setBusy(false)
           }
@@ -2069,10 +2115,12 @@ function groupTables(tables) {
 
       const groups = React.useMemo(() => groupTables(tables), [tables])
 
+      // Groups to draw: the tables that came back, plus a header for every
+      // schema the catalog named but whose tables fell past the reply limit.
+      const groupsWithEmpties = React.useMemo(() => mergeSchemaGroups(groups, schemas), [groups, schemas])
+
       const needle = filter.trim().toLowerCase()
-      const visible = groups
-        .map(([schema, items]) => [schema, items.filter((table) => tableMatches(table, needle))])
-        .filter(([, items]) => items.length > 0)
+      const visible = filterSchemaGroups(groupsWithEmpties, needle)
       const visibleCount = visible.reduce((sum, [, items]) => sum + items.length, 0)
       const groupLabel = (schema) => (schema ? schema : t('schema.defaultSchema'))
 
@@ -2083,6 +2131,9 @@ function groupTables(tables) {
           'div',
           { className: 'dbmcp-schema-head' },
           h('span', null, fmt(t('schema.tables'), { n: tables ? tables.length : 0 })),
+          visible.length > 0
+            ? h('span', { className: 'dbmcp-hint' }, fmt(t('schema.schemas'), { n: visible.length }))
+            : null,
           needle ? h('span', { className: 'dbmcp-hint' }, fmt(t('schema.matching'), { n: visibleCount })) : null,
         ),
         h(TextInput, {
@@ -2091,11 +2142,12 @@ function groupTables(tables) {
           label: t('schema.search'),
           onChange: setFilter,
         }),
-        !tables || tables.length === 0
-          ? h('div', { className: 'dbmcp-empty' }, t('schema.empty'))
-          : visibleCount === 0
-            ? h('div', { className: 'dbmcp-empty' }, t('schema.noMatch'))
-            : h(
+        cut.truncated
+          ? h('div', { className: 'dbmcp-hint dbmcp-schema-truncated' }, fmt(t('schema.truncated'), { shown: tables ? tables.length : 0, total: cut.total }))
+          : null,
+        visible.length === 0
+          ? h('div', { className: 'dbmcp-empty' }, needle ? t('schema.noMatch') : t('schema.empty'))
+          : h(
                 'div',
                 { className: 'dbmcp-schema-groups' },
                 visible.map(([schema, items]) => {
@@ -2117,27 +2169,29 @@ function groupTables(tables) {
                     ),
                     closed
                       ? null
-                      : h(
-                          'ul',
-                          { className: 'dbmcp-schema-tables' },
-                          items.map((table) => {
-                            const active = pickedName === table.name && pickedSchema === (table.schema || '')
-                            return h(
-                              'li',
-                              { key: `${table.schema || ''}.${table.name}` },
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'dbmcp-schema-table' + (active ? ' is-active' : ''),
-                                  onClick: () => setPicked({ schema: table.schema || '', name: table.name }),
-                                },
-                                h('span', { className: 'dbmcp-schema-name', title: table.name }, table.name),
-                                table.type ? h('span', { className: 'dbmcp-pill' }, table.type) : null,
-                              ),
-                            )
-                          }),
-                        ),
+                      : items.length === 0
+                        ? h('div', { className: 'dbmcp-empty dbmcp-schema-cut' }, t('schema.cutOff'))
+                        : h(
+                            'ul',
+                            { className: 'dbmcp-schema-tables' },
+                            items.map((table) => {
+                              const active = pickedName === table.name && pickedSchema === (table.schema || '')
+                              return h(
+                                'li',
+                                { key: `${table.schema || ''}.${table.name}` },
+                                h(
+                                  'button',
+                                  {
+                                    type: 'button',
+                                    className: 'dbmcp-schema-table' + (active ? ' is-active' : ''),
+                                    onClick: () => setPicked({ schema: table.schema || '', name: table.name }),
+                                  },
+                                  h('span', { className: 'dbmcp-schema-name', title: table.name }, table.name),
+                                  table.type ? h('span', { className: 'dbmcp-pill' }, table.type) : null,
+                                ),
+                              )
+                            }),
+                          ),
                   )
                 }),
               ),
@@ -9006,6 +9060,8 @@ function groupTables(tables) {
         SchemaView,
         ImportView,
         groupTables,
+        mergeSchemaGroups,
+        filterSchemaGroups,
         tableMatches,
         connectionMatches,
         /* Scene join suggestions: pure, so the offline tests can check every case. */

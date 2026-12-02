@@ -713,6 +713,46 @@ check('schema filter matches table names', tableMatches({ name: 'Orders' }, 'ord
 check('schema filter matches schema names', tableMatches({ name: 'x', schema: 'Sales' }, 'sales') === true)
 check('schema filter drops non-matches', tableMatches({ name: 'x', schema: 'y' }, 'zzz') === false)
 
+// A catalogue with more tables than one reply can carry is cut, and a schema
+// whose tables all fell past the cut used to vanish with them: the tree showed
+// only what survived and silently agreed with the cut. The schema list has to
+// outlive the truncation, so these two helpers are what carries it.
+const { mergeSchemaGroups, filterSchemaGroups } = mod.__test
+const merged = mergeSchemaGroups(grouped, ['public', 'sales', 'archive', 'billing'])
+check(
+  'schema merge: a schema with no surviving table still gets a header',
+  merged.map(([schema]) => schema).join(',') === ',archive,billing,public,sales',
+  merged.map(([schema]) => schema).join(','),
+)
+check(
+  'schema merge: the empty header really is empty',
+  merged.find(([schema]) => schema === 'archive')[1].length === 0,
+  JSON.stringify(merged.find(([schema]) => schema === 'archive')),
+)
+check(
+  'schema merge: no schema is listed twice',
+  merged.filter(([schema]) => schema === 'sales').length === 1,
+  String(merged.filter(([schema]) => schema === 'sales').length),
+)
+check(
+  'schema filter: a truncated schema stays visible with no filter',
+  filterSchemaGroups(merged, '').some(([schema]) => schema === 'archive'),
+)
+check(
+  'schema filter: a truncated schema is found by its name',
+  filterSchemaGroups(merged, 'arch').map(([schema]) => schema).join(',') === 'archive',
+  filterSchemaGroups(merged, 'arch').map(([schema]) => schema).join(','),
+)
+check(
+  'schema filter: a truncated schema is dropped when the filter names something else',
+  filterSchemaGroups(merged, 'orders').every(([schema]) => schema !== 'archive'),
+)
+check(
+  'schema filter: a table match keeps its group',
+  filterSchemaGroups(merged, 'custom').map(([schema]) => schema).join(',') === 'sales',
+  filterSchemaGroups(merged, 'custom').map(([schema]) => schema).join(','),
+)
+
 // The scene page offers join candidates from column names and types only — it
 // never reads rows. These four cases are the whole contract a reader relies on.
 const { foldName, columnFamily, typesJoin, linkCandidates } = mod.__test
