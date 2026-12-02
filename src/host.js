@@ -3183,6 +3183,7 @@ export function createHost(options = {}) {
             file: target.file,
             transport,
             entry,
+            preview: true,
           },
         };
       }
@@ -3245,6 +3246,32 @@ export function createHost(options = {}) {
       };
     }
 
+    /* A preview writes nothing either — the same promise the stdio branch keeps
+       above. It comes first so `client-config --print` works on a machine where
+       the endpoint is not started, which is exactly when someone reads the
+       entry instead of using it. */
+    if (payload.dryRun) {
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          client: target.id,
+          label: target.label,
+          file: target.file,
+          transport: "http",
+          url,
+          entry:
+            target.shape === "toml"
+              ? { url }
+              : portable
+                ? { type: "http", url, tools: ["*"] }
+                : { type: "http", url },
+          preview: true,
+          endpointRunning: live.running,
+          cleaned: [],
+        },
+      };
+    }
     // HTTP: every client can use the shared endpoint, but it must be running.
     if (!live.running) {
       return {

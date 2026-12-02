@@ -617,6 +617,23 @@ try {
       !vscodeHttpEntry?.command,
     JSON.stringify(vscodeHttpEntry),
   )
+  /* A preview must not write. Only the stdio branch returned early; the HTTP
+     branch wrote the file anyway, so `client-config --print` quietly
+     reconfigured the very client it was only supposed to describe. */
+  {
+    const beforeDry = await readFile(clientFiles.copilot, 'utf8')
+    const dry = await post('/clients/configure', { client: 'vscode', transport: 'http', dryRun: true })
+    const afterDry = await readFile(clientFiles.copilot, 'utf8')
+    check(
+      'a dry run answers with the HTTP entry and writes nothing',
+      dry.status === 200 &&
+        dry.body?.preview === true &&
+        dry.body?.transport === 'http' &&
+        String(dry.body?.entry?.url || '').endsWith('/dsh-db-mcp') &&
+        beforeDry === afterDry,
+      `status=${dry.status} preview=${dry.body?.preview} changed=${beforeDry !== afterDry}`,
+    )
+  }
   await post('/http/stop', {})
 
   const limits = await get('/tools')
