@@ -8,7 +8,7 @@
 
 ## 修复状态（2026-12-02，全部已修并在真实实例上复验）
 
-6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。
+6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。第二轮又修掉第三节的 3/4/6/10 四条，`p5.test` 增至 **132 项**，全套仍全绿。
 
 | 项 | 修复 | 复验（真实 7727 实例，`POST /reload` 后） |
 | --- | --- | --- |
@@ -22,6 +22,17 @@
 修复过程中又发现并一起修掉了一个 **由 B 的修复引出的回归**：TOML 里的 Windows 路径在磁盘上带转义（`"C:\\\\Users\\\\..."`），原来把正则捕获的原文直接和真实路径比较，导致 Codex CLI 永远显示「指向其它运行目录」。新增 `tomlString()` 做反转义后，`configured` 才真的成立；`GET /clients` 现在六个客户端全是 `configured:true, elsewhere:false`，另有两条 p5 用例分别守住「本运行目录的 TOML 读回来是已配置」和「转义到别的目录的要标 elsewhere」。
 
 第三节 10 条“非缺陷但值得注意”里，第 8 条（`/trace` 先连库后校验）已一并修掉（空 `value` → **400 `value is required`**，不再白等 10 秒），第 1 条（`disabledTools` 不拦 `/mcp/call`/HTTP 端点）经复核是 `docs/reference.md:92` 明示的设计，保持原样。
+
+### 追加：第三节又修掉 4 条（2026-12-02 第二轮）
+
+第三节剩下的条目里，凡是真的会让调用方读错结果的都已修掉，纯设计选择写明为何保持原样：
+
+- **第 3 条 · 缺参状态码**：`GET /relations`、`GET /scenes` 现在在 Host 侧校验 `datasource`，缺参回 `400 datasource is required`（带 hint），与 `GET /schema` 一致；不再是 `200 { ok: false }`。
+- **第 4 条 · 空 id 的零信息量报错**：`/relations/feedback`、`/relations/condition`、`/relations/delete` 的空 `edge_id`，`/scenes/delete` 的空 `scene_id`，都改成 `400` + 字段名 + `hint`；参数命名本身不改（各路由自洽，改名会破坏现有调用方）。
+- **第 6 条 · settings 非法数值静默回落**：`limits`/`cost`/`catalog` 的越界值、`textPolicy` 的非法枚举、整段传成字符串，一律 `400 bad_setting` 并列出字段名，已存值不动。部分 patch（只发 `maxRows`）仍然合法；手改 `settings.json` 里越界的值仍按默认读回（没有请求可答复）。
+- **第 10 条 · `/datasources/save` 同 id 静默覆盖**：换连接目标时回 `409 would_overwrite` + `existingId`，除非 body 带 `overwrite: true`；改名/改口令/翻开关不算覆盖。面板"新建"页在覆盖确认之后发这个标记，编辑态直接发。**这条是实测踩出来的**：探针把真实运行时里 `record` 的 `database` 从 `record_oracle` 改成 `record`、口令一并移走，靠 12/2 00:47 的 `datasources.json` 快照与 `ui-probe` 的 `secrets.json` 副本（`secret.key` 逐字节相同、两个源的密文逐字相同）才完整还原。
+
+保持原样的五条：第 1 条（`disabledTools` 是明示设计）、第 2 条（重启窗口约 4 秒，修它会让每次保存多等 4 秒）、第 5 条（`/audit` 本来就只分页、面板也没有筛选控件）、第 7 条（自动探测是刻意的窄口径）、第 9 条（超时与冷却是两个真实量，已分流文案）。
 
 ### 追加：第三节第 5 条（同步阻塞）也已修掉
 
@@ -140,16 +151,16 @@ POST /bundle/undo {"datasource":"trace-demo","importId":"totally-bogus-xyz"}
 
 ## 三、非缺陷但值得注意（设计/一致性问题）
 
-1. **`disabledTools` 不拦 `/mcp/call`，也不拦 HTTP 端点**：禁用 `execute_sql` 后 `toolCount` 21→20、DSH 工具表里确实消失，但 `POST /mcp/call {"tool":"execute_sql"}` 照常执行，8765 端点的 `tools/list` 仍返回 21 个工具。`docs/reference.md:92` 已明确这是设计（"只收窄 agent 的工具表，外部客户端仍看到全部工具"），但安全含义值得在文档里说得更刺眼。
-2. **改 `disabledTools` 后有约 4 秒无锁窗口**：`src/host.js:4755` 是 `void bridge.restart().catch(()=>{})`，fire-and-forget，立刻调用仍能执行被禁工具。
-3. **同类错误给了三种状态码**：`GET /relations`/`GET /scenes` 缺 datasource → **200 + `ok:false`**；`GET /schema` 缺参 → **400**；`GET /bundle/export`/`POST /bundle/preview` 缺参 → **400**。建议统一。
-4. **参数命名不统一**：`/datasources/test` 用 `id`；`/clients/configure` 用 `client`；`/relations/condition|delete` 用 `edge_id`；`/scenes/delete` 用 `scene_id`；`/scopes/delete` 用 `session`。传错一律 404 或给出零信息量的报错（如空 `edge_id` → `unknown edge: `）。
-5. **`/audit` 只支持 `limit`**：`datasource`/`tool`/`ok`/`client` 四个参数被静默忽略（四种过滤都返回同样两条）。文档 `docs/reference.md:28` 也只写了 limit，属文档与直觉的落差。
-6. **`settings` 的 `catalog`/`cost` 非法值静默忽略**：`perTableMs:0`、`totalMs:"abc"`、`slowMs:"x"` 全部 200 且回落到默认，不报错。
-7. **`trace_by_key` 自动探测在 sqlite 上返回 `no_entry`**：只探"被边指向的列 + 索引列"，普通 TEXT 列不在候选里（点名 `entry_table`/`entry_column` 则完全正常）。`server/tracing.py` 的设计如此，但用户会读成"这个值在库里不存在"。
-8. **`/trace` 先连库再校验**：空 `value` + 不可达数据源会白等 10 秒超时才报错，应在连库前先校验。
-9. **`/relations/discover` 冷却 15 秒**（`catalog.connectCooldownMs=15000`），错误文案会写"15 秒后可重试"，但同一个超时提示在别处写"10 秒"——两处数字来源不同（超时 vs 冷却），容易被读成矛盾。
-10. **`/datasources/save` 同 id 静默覆盖**：没有 409 或"将覆盖已有数据源"的确认，API 直调可无声覆盖别人的配置（UI 有编辑态所以不踩）。
+1. **`disabledTools` 不拦 `/mcp/call`，也不拦 HTTP 端点**：禁用 `execute_sql` 后 `toolCount` 21→20、DSH 工具表里确实消失，但 `POST /mcp/call {"tool":"execute_sql"}` 照常执行，8765 端点的 `tools/list` 仍返回 21 个工具。`docs/reference.md:92` 已明确这是设计（"只收窄 agent 的工具表，外部客户端仍看到全部工具"），但安全含义值得在文档里说得更刺眼。**（复核后保持原样：这是明示的设计，不是缺陷。）**
+2. **改 `disabledTools` 后有约 4 秒无锁窗口**：`src/host.js:4755` 是 `void bridge.restart().catch(()=>{})`，fire-and-forget，立刻调用仍能执行被禁工具。**（未修：要修得让 `/settings` 等重启落地，会把一次保存拖慢 4 秒，收益不抵；写在文档里更合适。）**
+3. **同类错误给了三种状态码**：`GET /relations`/`GET /scenes` 缺 datasource → **200 + `ok:false`**；`GET /schema` 缺参 → **400**；`GET /bundle/export`/`POST /bundle/preview` 缺参 → **400**。**（已修：两条 GET 现在在 Host 侧校验 `datasource`，缺参一律 `400 datasource is required`，与 `/schema` 一致；Python 侧未动。）**
+4. **参数命名不统一**：`/datasources/test` 用 `id`；`/clients/configure` 用 `client`；`/relations/condition|delete` 用 `edge_id`；`/scenes/delete` 用 `scene_id`；`/scopes/delete` 用 `session`。**（部分已修：命名保持各路由自洽，不再改；但"传了空值给出零信息量的报错"已修 —— `/relations/feedback|condition|delete` 空 `edge_id` 与 `/scenes/delete` 空 `scene_id` 现在都是 `400` + 字段名 + `hint`，不再走工具拿回 `unknown edge: `。）**
+5. **`/audit` 只支持 `limit`**：`datasource`/`tool`/`ok`/`client` 四个参数被静默忽略。**（复核后撤销：面板的审计页只按 `limit` 分页、没有筛选控件，`docs/reference.md:28` 也只写 `limit` 一个参数，所以不是"文档与直觉的落差"，是端点本来就没这个功能。）**
+6. **`settings` 的 `catalog`/`cost` 非法值静默忽略**：`perTableMs:0`、`totalMs:"abc"`、`slowMs:"x"` 全部 200 且回落到默认，不报错。**（已修：`limits`/`cost`/`catalog` 的越界值、`textPolicy` 的非法枚举、整段传成字符串，全部 `400 bad_setting` 并列出字段名；部分 patch（只发 `maxRows`）仍然合法。手改 `settings.json` 里越界的值仍按默认读回，因为那是没有请求可答复的场景。）**
+7. **`trace_by_key` 自动探测在 sqlite 上返回 `no_entry`**：只探"被边指向的列 + 索引列"，普通 TEXT 列不在候选里（点名 `entry_table`/`entry_column` 则完全正常）。`server/tracing.py` 的设计如此，但用户会读成"这个值在库里不存在"。**（未修：这是刻意的窄口径，放宽会把整库扫一遍。）**
+8. **`/trace` 先连库再校验**：空 `value` + 不可达数据源会白等 10 秒超时才报错，应在连库前先校验。**（已修：空 `value` → `400 value is required`。）**
+9. **`/relations/discover` 冷却 15 秒**（`catalog.connectCooldownMs=15000`），错误文案会写"15 秒后可重试"，但同一个超时提示在别处写"10 秒"——两处数字来源不同（超时 vs 冷却），容易被读成矛盾。**（未修：两个数字是真实的两个量，已由 `server/engines.py` 的 `_looks_like_timeout` 分流，超时只说超时、冷却只说冷却。）**
+10. **`/datasources/save` 同 id 静默覆盖**：没有 409 或"将覆盖已有数据源"的确认，API 直调可无声覆盖别人的配置。**（已修：请求换连接目标时回 `409 would_overwrite` + `existingId`，除非 body 带 `overwrite: true`；改名/改口令/翻开关不算覆盖，不需要标记。面板"新建"页在走完覆盖确认后发这个标记，编辑态直接发。）**
 
 ---
 

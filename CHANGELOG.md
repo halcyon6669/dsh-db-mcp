@@ -39,6 +39,30 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **A save can no longer take over another source by id.** Saving under an id that
+  already exists and points at a different connection replaced that row wholesale —
+  another type, another host, another password — behind an ordinary-looking `200`.
+  It now answers `409 would_overwrite` with `existingId` unless the body says
+  `overwrite: true`; a rename, a new password or a flipped flag keeps the target and
+  needs no flag. The panel's "new source" page sends the flag after its overwrite
+  question, and an edit sends it because the user picked that row on purpose.
+- **`GET /relations` and `GET /scenes` answer `400` when they name no source.** They
+  used to reach the Python tool, which refuses the call as a *tool error*, and the
+  Host turned that into `200 { ok: false }` — so a request that was simply
+  incomplete looked like a request that had an answer. `datasource` is now checked
+  in the Host, the same way `/schema` does it.
+- **A graph write with an empty id is refused before it reaches the tool.**
+  `/relations/feedback`, `/relations/condition` and `/relations/delete` answered
+  `200 unknown edge: ` (an empty id), and `/scenes/delete` the same for a scene;
+  each now answers `400` naming the field it needs.
+- **A settings value the field cannot hold is refused, not bent.** A switch sent as
+  `"yes"` was read as `false` and turned the plugin's global write ban on; an
+  out-of-range row limit was silently reset to its default; a section sent as a
+  string was read as an empty object and wiped the four thresholds inside it. All of
+  them now answer `400 bad_setting` with the field names, and the stored value is
+  left alone. A partial patch still keeps the fields it does not mention, and a
+  hand-edited file with an unusable value is still read back with defaults (there is
+  no request to answer).
 - **The Share page's preview and import no longer report zero.** The Python side
   answers `/bundle/preview` with `{ ok, plan }` and `/bundle/import` with
   `{ ok, applied, importId }`; the panel read every field off the envelope, so a

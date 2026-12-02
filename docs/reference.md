@@ -22,14 +22,14 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /clients` | the endpoint URL plus every supported outside client: config file, detected, configured, and the configured `transport` (`stdio` or `http`). `configured` means the entry points at *this* runtime — an entry that exists but names another directory comes back `configured: false, elsewhere: true` |
 | `GET /tools` | every tool the Python server offers, with its `enabled` state and row-limit metadata, plus the current `limits`, `textPolicy` and `cost` thresholds, so the panel can switch them |
 | `POST /clients/configure` | write this server into one client's config (`{ client, transport? }`); `transport` is `stdio` (command/args/env, no endpoint needed) or `http` (shared endpoint, must be running). Omitting it keeps the old per-client default; writing one form replaces the other. `dryRun: true` returns the entry and writes nothing — not the client file, not the launcher, not `secret.key`, not the runtime directory. VS Code is written to the Copilot harness file (`$COPILOT_HOME/mcp-config.json`) with the portable entry shape (`type`, `tools`) |
-| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, trustSamples?, bigTableRows? } }`; a partial patch keeps the rest) |
+| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, trustSamples?, bigTableRows? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone |
 | `GET /scopes` · `POST /scopes` | per-conversation data-source limits (`{ session, datasources }`; an empty list lifts the limit). `GET` returns `{ sessions, archived }`, each row `{ session, ids, updatedAt, title }` — `title` is the conversation's folded title when the host can read it, else `null`; `archived` holds the limits parked by archiving |
 | `POST /scopes/delete` · `POST /scopes/clear` | drop one conversation's limit (`{ session }`) or every limit at once; both return what they removed. Deleting also drops the parked copy, so unarchiving cannot resurrect it |
 | `GET /audit?limit=N` | tail of the tool-call audit log (default 20, max 200) |
 | `GET /python/env` · `GET /python/status` | interpreter, venv path, installed driver versions |
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
-| `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409` |
+| `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409`. Saving under an id that already exists **and** pointing it somewhere else is refused with `409 would_overwrite` unless the body carries `overwrite: true`; a rename, a new password or a flipped flag keeps the target and needs no flag |
 | `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `scenes/`, `catalog/`); the response lists what it removed under `forgotten` |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
@@ -37,17 +37,17 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /groups/save` · `POST /groups/delete` | create, rename (`from`) or delete a group |
 | `POST /dbeaver/import` | copy selected DBeaver connections into the registry |
 | `POST /mcp/start` · `POST /mcp/restart` | start or restart the Python MCP server |
-| `GET /relations?datasource=…[&status=…][&source=…]` | the relation graph of one datasource: every edge with its endpoints, source, status, condition, counters and history, plus `counts` over the whole graph (the filter never shrinks the counters) |
+| `GET /relations?datasource=…[&status=…][&source=…]` | the relation graph of one datasource: every edge with its endpoints, source, status, condition, counters and history, plus `counts` over the whole graph (the filter never shrinks the counters). `datasource` is required: a call without one is `400`, the same as `GET /schema` |
 | `POST /relations/discover` | import the foreign keys the catalog declares (`{ datasource, schema? }`) |
 | `POST /relations/propose` | record a join the catalog does not declare (`{ from_table, from_column, to_table, to_column, datasource?, condition?, note? }`); it starts out `pending` |
-| `POST /relations/feedback` | move one edge (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `ok`, `too_many`, `missing` or `irrelevant` |
-| `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it) |
-| `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`) |
+| `POST /relations/feedback` | move one edge (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `ok`, `too_many`, `missing` or `irrelevant`. `edge_id` is required (`400` when empty) |
+| `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it, an empty `edge_id` is `400`) |
+| `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`; `edge_id` is required) |
 | `POST /relations/mine` | mine joins out of the audit log (`{ datasource?, schema?, limit? }`) |
 | `POST /relations/scan` | mine joins out of a project's source tree (`{ root, datasource?, schema?, limit? }`) |
-| `GET /scenes?datasource=…` | the scenes of one datasource: `{ scenes, total }`; each scene also carries `edges` and `isolated` (see `list_scenes` above) |
+| `GET /scenes?datasource=…` | the scenes of one datasource: `{ scenes, total }`; each scene also carries `edges` and `isolated` (see `list_scenes` above). `datasource` is required, like `GET /relations` |
 | `POST /scenes/save` | create or update a scene (`{ name, tables, datasource?, note?, scene_id? }`) |
-| `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay |
+| `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay; `scene_id` is required (`400` when empty) |
 | `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, scene?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `scene` narrows it to that scene's tables and reports the rest under `outside`; `confirm_slow` allows a step that would scan a whole table |
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
 | `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH |
@@ -310,22 +310,25 @@ them preserves any other key it finds — a knob a newer version added, or somet
 hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
 nothing to preserve, so it is rewritten from these defaults.
 `limits` holds `{ "sampleRows": 20, "maxRows": 200 }`: the row counts handed to `sample_rows`
-and `execute_sql` when the model does not name one. Out-of-range values fall back to those
-defaults. The Host injects them into the agent's calls, and the Python server re-reads the same
+and `execute_sql` when the model does not name one. A value out of range is refused with
+`400 bad_setting` rather than clamped, so a limit that is stored is a limit that will be used.
+The Host injects them into the agent's calls, and the Python server re-reads the same
 two numbers out of this file as its own default, so an outside client that names no limit gets
 the panel's number too.
 `cost` holds `{ "slowMs": 200, "timingWindow": 5, "trustSamples": 3, "bigTableRows": 1000000 }`:
 the four thresholds that decide what a traced step may cost. They are set on the relation
 graph page and read by the Python server on every decision, so a change applies to the next
-trace without a restart. Out-of-range values fall back to those defaults; see
-[How an edge earns trust](#how-an-edge-earns-trust).
+trace without a restart. Out-of-range values are refused by `POST /settings`; a file edited by
+hand is read back with the out-of-range entries replaced by these defaults, since there is no
+request to answer. See [How an edge earns trust](#how-an-edge-earns-trust).
 `textPolicy` is `auto` (default) or `full`: how a cell longer than 200 characters is
 rendered into the model context. `auto` keeps the first and last 50 characters around a
 `…(N chars)…` marker, `full` returns the value untouched, and blob cells are compressed to a
 size tag either way. The marker is English like every other string the Python server emits:
 it has no locale service to ask, and a reader that is a model does not need one. The policy
-is applied when the result is rendered, so the rows themselves are never truncated. An
-unknown value falls back to `auto`; the Python server re-reads it out of this file on every
+is applied when the result is rendered, so the rows themselves are never truncated.
+`POST /settings` refuses a value that is neither; a hand-edited file with an unknown value is
+read as `auto`. The Python server re-reads it out of this file on every
 call, so changing it applies to the next statement without a restart.
 `disabledTools` lists tool names without the `mcp__db__` prefix (for example `["get_ddl"]`):
 those are left out of the agent's registry, while the Python server keeps serving them over
