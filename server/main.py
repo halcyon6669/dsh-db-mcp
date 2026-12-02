@@ -245,48 +245,50 @@ def _remember_catalog(profile: dict, tables=(), columns=()) -> None:
     """
     touched: list = []
     payload: dict | None = None
+    schema = store.catalog_schema(profile)
     try:
-        catalog = store.load_catalog(profile) or {"tables": {}}
-        known = catalog.get("tables")
-        if not isinstance(known, dict):
-            known = {}
-            catalog["tables"] = known
-        typed: dict[str, dict] = {}
-        for name in tables or ():
-            entry = known.setdefault(str(name), {})
-            if not isinstance(entry, dict):
-                entry = {}
-                known[str(name)] = entry
-            entry.setdefault("columns", {})
-            touched.append(str(name))
-        for table, column, type_name in columns or ():
-            entry = known.setdefault(str(table), {})
-            if not isinstance(entry, dict):
-                entry = {}
-                known[str(table)] = entry
-            cols = entry.get("columns")
-            if not isinstance(cols, dict):
-                cols = {}
-                entry["columns"] = cols
-            key = str(column)
-            # A union from foreign keys has no type; never let it erase a type
-            # a describe_table call already recorded for the same column.
-            if key not in cols or cols[key] is None or type_name is not None:
-                cols[key] = type_name
-            typed.setdefault(str(table), {})[key] = cols[key]
-        payload = typed
+        # Read, merge and write under one lock: two describe_table calls running
+        # on different worker threads would otherwise each load the cache, each
+        # merge their own table, and the second write would drop the first.
+        # `document_lock` is reentrant, so save_catalog may take it again.
+        with store.document_lock(store.catalog_path(profile, schema)):
+            catalog = store.load_catalog(profile) or {"tables": {}}
+            known = catalog.get("tables")
+            if not isinstance(known, dict):
+                known = {}
+                catalog["tables"] = known
+            typed: dict[str, dict] = {}
+            for name in tables or ():
+                entry = known.setdefault(str(name), {})
+                if not isinstance(entry, dict):
+                    entry = {}
+                    known[str(name)] = entry
+                entry.setdefault("columns", {})
+                touched.append(str(name))
+            for table, column, type_name in columns or ():
+                entry = known.setdefault(str(table), {})
+                if not isinstance(entry, dict):
+                    entry = {}
+                    known[str(table)] = entry
+                cols = entry.get("columns")
+                if not isinstance(cols, dict):
+                    cols = {}
+                    entry["columns"] = cols
+                key = str(column)
+                # A union from foreign keys has no type; never let it erase a type
+                # a describe_table call already recorded for the same column.
+                if key not in cols or cols[key] is None or type_name is not None:
+                    cols[key] = type_name
+                typed.setdefault(str(table), {})[key] = cols[key]
+            payload = typed
+            # `read` names exactly what this call saw, so save_catalog restamps
+            # those tables and leaves every other table's read time alone.
+            read = [(name, payload.get(name) if payload else None) for name in touched]
+            for table, columns_seen in (payload or {}).items():
+                if all(name != table for name in touched):
+                    read.append((table, columns_seen))
+            store.save_catalog(profile, catalog, schema=schema, read=read)
     except Exception as error:  # noqa: BLE001 - the cache is an aid, never the answer
-        store.note_catalog_failure(f"{type(error).__name__}: {error}")
-        return
-    # `read` names exactly what this call saw, so save_catalog restamps those
-    # tables and leaves every other table's read time alone.
-    read = [(name, payload.get(name) if payload else None) for name in touched]
-    for table, columns_seen in (payload or {}).items():
-        if all(name != table for name in touched):
-            read.append((table, columns_seen))
-    try:
-        store.save_catalog(profile, catalog, schema=store.catalog_schema(profile), read=read)
-    except Exception as error:  # noqa: BLE001 - report, do not fail the read
         store.note_catalog_failure(f"{type(error).__name__}: {error}")
         return
     store.note_catalog_success()
@@ -1323,11 +1325,54 @@ def get_ddl(table: str, datasource: Optional[str] = None, schema: Optional[str] 
         return _error(error)
 
 
+def _offload_blocking_tools() -> int:
+    """Run every synchronous tool on a worker thread instead of the event loop.
+
+    FastMCP awaits an async tool but calls a synchronous one directly
+    (`func_metadata.call_fn_with_arg_validation`), so a plain `def` tool blocks
+    the whole server for as long as it runs. That is fine when the work is
+    microseconds; it is not fine here, where one `list_tables` against an
+    unreachable host sits in a driver for the full connect deadline. Measured
+    before this change: a `list_datasources` issued 300ms after a slow
+    `list_tables` still took 10.2s, because it was queued behind it on the one
+    thread that serves every tool.
+
+    The tools stay synchronous functions — they call blocking drivers, which is
+    what a thread is for. This just swaps the callable FastMCP invokes for an
+    async one that hands the real function to a worker thread, so the event loop
+    stays free to accept and answer the next request. The tool's schema, name and
+    description are untouched: `fn_metadata` is built once at registration and is
+    not consulted for the callable itself.
+    """
+    manager = getattr(mcp, "_tool_manager", None)
+    if manager is None:  # pragma: no cover - a FastMCP without a tool manager
+        return 0
+    try:
+        import anyio.to_thread
+    except ImportError:  # pragma: no cover - mcp depends on anyio, but never fail here
+        return 0
+    swapped = 0
+    for tool in manager.list_tools():
+        if getattr(tool, "is_async", False):
+            continue
+        function = tool.fn
+
+        async def _offloaded(*args, _fn=function, **kwargs):
+            return await anyio.to_thread.run_sync(functools.partial(_fn, *args, **kwargs))
+
+        functools.update_wrapper(_offloaded, function)
+        tool.fn = _offloaded
+        tool.is_async = True
+        swapped += 1
+    return swapped
+
+
 def main() -> None:
     args = _transport_args(sys.argv[1:])
     if args["help"]:
         print(USAGE)
         return
+    _offload_blocking_tools()
     mcp.run(transport=args["transport"])
 
 

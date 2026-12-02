@@ -1600,5 +1600,185 @@ class NoDefaultSourceReachesTheTools(unittest.TestCase):
             self.assertNotIn("isDefault", source)
 
 
+class ToolThreads(unittest.TestCase):
+    """The tools must not run on the event loop.
+
+    FastMCP awaits an async tool and calls a synchronous one inline, so a plain
+    `def` tool blocks the one thread that serves every tool. Measured against a
+    real unreachable host: a `list_datasources` issued 300ms after a slow
+    `list_tables` still took 10.2 seconds, because it was queued behind it.
+    `_offload_blocking_tools` swaps the callable FastMCP invokes for an async
+    wrapper that runs the real function on a worker thread. These cases pin the
+    two things that can silently break: the swap happening at all, and the answer
+    being unchanged once it has.
+    """
+
+    def setUp(self):
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        import json
+
+        payload = {"schemaVersion": 1, "datasources": []}
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_every_synchronous_tool_is_handed_to_a_worker_thread(self):
+        import asyncio
+
+        main._offload_blocking_tools()
+        tools = main.mcp._tool_manager.list_tools()
+        self.assertEqual(len(tools), 21, "the tool surface changed size")
+        for tool in tools:
+            self.assertTrue(tool.is_async, f"{tool.name} would still block the event loop")
+
+    def test_an_offloaded_tool_answers_exactly_like_the_plain_function(self):
+        import asyncio
+        import json
+
+        expected = main.list_datasources()
+        main._offload_blocking_tools()
+        tools = {tool.name: tool for tool in main.mcp._tool_manager.list_tools()}
+        actual = asyncio.run(tools["list_datasources"].run({}))
+        self.assertEqual(
+            json.dumps(actual, sort_keys=True, ensure_ascii=False),
+            json.dumps(expected, sort_keys=True, ensure_ascii=False),
+        )
+
+    def test_the_tool_schema_survives_the_swap(self):
+        main._offload_blocking_tools()
+        tools = {tool.name: tool for tool in main.mcp._tool_manager.list_tools()}
+        schema = tools["describe_table"].parameters
+        self.assertIn("table", schema.get("properties") or {})
+        self.assertIn("table", schema.get("required") or [])
+
+    def test_a_slow_tool_does_not_stall_a_fast_one(self):
+        """The whole point: a blocked call must not hold the event loop hostage.
+
+        A half-second sleep stands in for a driver stuck in a connect deadline.
+        A plain `def` is registered as the slow tool — exactly the shape every
+        tool had before the fix — and then the production wrapper is asked to
+        take it off the loop. What is compared is *when* the two calls finish:
+        the fast one starts 50ms later, so it must land well before the slow one.
+        Run against the same setup with the wrapper removed, the fast call
+        finished 0.065s *after* the slow one, because nothing else got a turn
+        during the sleep. Comparing total elapsed time would prove nothing: the
+        batch lasts as long as the slow call either way.
+        """
+        import asyncio
+        import time
+
+        main._offload_blocking_tools()
+        manager = main.mcp._tool_manager
+        fast = manager.get_tool("list_datasources")
+        slow = manager.get_tool("describe_table")
+        original_fn = slow.fn
+        original_async = slow.is_async
+
+        def blocking(table=None, **kwargs):
+            time.sleep(0.5)
+            return {"ok": True}
+
+        slow.fn = blocking
+        slow.is_async = False
+        swapped = main._offload_blocking_tools()
+
+        async def scenario():
+            marks = {}
+
+            async def run_slow():
+                await slow.run({"table": "t"})
+                marks["slow_done"] = time.perf_counter()
+
+            async def run_fast():
+                await asyncio.sleep(0.05)
+                await fast.run({})
+                marks["fast_done"] = time.perf_counter()
+
+            await asyncio.gather(run_slow(), run_fast())
+            return marks
+
+        try:
+            marks = asyncio.run(scenario())
+        finally:
+            slow.fn = original_fn
+            slow.is_async = original_async
+        self.assertEqual(swapped, 1, "the wrapper should have picked up the plain def")
+        lead = marks["slow_done"] - marks["fast_done"]
+        self.assertGreater(
+            lead,
+            0.2,
+            f"the fast call finished only {lead:.3f}s before the slow one — it waited",
+        )
+
+
+class ConcurrentWrites(unittest.TestCase):
+    """Two tools editing one datasource must not lose an update.
+
+    The graph and the scene list are read-modify-write JSON files. With the tools
+    on a worker pool, two calls against one datasource interleave: both load the
+    file, both add their own row, and the second save overwrites the first. That
+    was measured, not theorised — eight threads making 320 proposals left 40
+    edges on disk, and 280 updates were gone.
+    """
+
+    def setUp(self):
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_no_proposal_is_lost_when_threads_write_at_once(self):
+        import threading
+
+        profile = {"id": "racy", "kind": "sqlite"}
+        main.relations.save(profile, main.relations._blank(profile))
+
+        def add(index):
+            for step in range(20):
+                main.relations.propose(profile, f"t{index}_{step}", "id", "t_parent", "id")
+
+        threads = [threading.Thread(target=add, args=(index,)) for index in range(6)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        doc = main.relations.load(profile)
+        self.assertEqual(len(doc["edges"]), 120, "an edge was lost to a concurrent save")
+        self.assertEqual(len({edge["id"] for edge in doc["edges"]}), 120)
+
+    def test_a_save_leaves_no_temporary_files_behind(self):
+        from pathlib import Path as _Path
+
+        profile = {"id": "leftover", "kind": "sqlite"}
+        main.relations.save(profile, main.relations._blank(profile))
+        directory = _Path(self.tmp.name) / "relations"
+        leftovers = [item.name for item in directory.iterdir() if item.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

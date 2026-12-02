@@ -18,9 +18,9 @@ a transaction to its order".
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
-import os
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -200,20 +200,33 @@ def load(profile: dict) -> dict:
 
 
 def save(profile: dict, doc: dict) -> None:
-    """Write the graph atomically, so a crash mid-write cannot truncate it."""
-    target = path_of(profile)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Write the graph atomically, so a crash mid-write cannot truncate it.
+
+    Goes through `store.write_document`, which takes this file's thread lock and
+    uses a unique temporary name: the tools now run on worker threads, so two
+    traces against one datasource can save at the same moment.
+    """
     doc["schemaVersion"] = SCHEMA_VERSION
     doc["updatedAt"] = _now()
-    temporary = target.with_suffix(".json.tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(doc, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(temporary, target)
-    try:
-        os.chmod(target, 0o600)
-    except OSError:  # pragma: no cover - a filesystem without POSIX modes
-        pass
+    store.write_document(path_of(profile), doc)
+
+
+def _serialized(function):
+    """Hold one datasource's graph lock across a whole read-modify-write.
+
+    Every mutator below loads the document, edits it in memory and saves it back.
+    On one thread that is fine. With the MCP tools on a worker pool, two calls
+    against the same datasource can interleave and the later save silently drops
+    the earlier call's edge — the classic lost update. The lock is reentrant, so
+    `save` taking it again is free.
+    """
+
+    @functools.wraps(function)
+    def wrapper(profile, *args, **kwargs):
+        with store.document_lock(path_of(profile)):
+            return function(profile, *args, **kwargs)
+
+    return wrapper
 
 
 def _endpoint(table: str, column: str, side: str) -> dict:
@@ -356,6 +369,7 @@ def list_edges(
     }
 
 
+@_serialized
 def note_timings(profile: dict, measured: dict[str, float]) -> int:
     """Fold the step durations of one trace into the edges they belong to.
 
@@ -390,6 +404,7 @@ def note_timings(profile: dict, measured: dict[str, float]) -> int:
     return touched
 
 
+@_serialized
 def propose(
     profile: dict,
     from_table: str,
@@ -514,6 +529,7 @@ def _carry_cost(edge: dict, row: dict) -> None:
         stats["rowEstimate"] = int(estimate)
 
 
+@_serialized
 def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
     """Merge discovered joins into the graph.
 
@@ -766,6 +782,7 @@ def cost_of(edge: dict) -> dict:
     }
 
 
+@_serialized
 def feedback(
     profile: dict,
     target_id: str,
@@ -860,6 +877,7 @@ def feedback(
     return {"edge": edge, "previousStatus": previous}
 
 
+@_serialized
 def set_condition(profile: dict, target_id: str, condition: str | None) -> dict:
     """Attach (or clear) the extra predicate an edge needs to be true.
 
@@ -877,6 +895,7 @@ def set_condition(profile: dict, target_id: str, condition: str | None) -> dict:
     return {"edge": edge, "changed": True}
 
 
+@_serialized
 def delete_edge(profile: dict, target_id: str) -> dict:
     doc, edge = find(profile, target_id)
     doc["edges"] = [candidate for candidate in doc["edges"] if candidate.get("id") != edge.get("id")]

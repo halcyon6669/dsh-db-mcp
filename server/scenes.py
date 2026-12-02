@@ -14,9 +14,9 @@ means deleting a scene can never lose a join somebody confirmed.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
-import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -117,20 +117,14 @@ def load(profile: dict) -> dict:
 
 
 def save(profile: dict, doc: dict) -> None:
-    """Write the scene file atomically, so a crash cannot truncate it."""
-    target = path_of(profile)
-    target.parent.mkdir(parents=True, exist_ok=True)
+    """Write the scene file atomically, so a crash cannot truncate it.
+
+    Shared with the relation graph: `store.write_document` holds a per-file
+    thread lock, which the tools need now that they run on worker threads.
+    """
     doc["schemaVersion"] = SCHEMA_VERSION
     doc["updatedAt"] = _now()
-    temporary = target.with_suffix(".json.tmp")
-    with temporary.open("w", encoding="utf-8") as handle:
-        json.dump(doc, handle, indent=2, ensure_ascii=False)
-        handle.write("\n")
-    os.replace(temporary, target)
-    try:
-        os.chmod(target, 0o600)
-    except OSError:  # pragma: no cover - a filesystem without POSIX modes
-        pass
+    store.write_document(path_of(profile), doc)
 
 
 def _uuid(name: str) -> str:
@@ -584,6 +578,23 @@ def table_set(scene: dict | None) -> set[str] | None:
     return {str(table).casefold() for table in scene.get("tables") or [] if str(table).strip()}
 
 
+def _serialized(function):
+    """Hold one datasource's scene lock across a whole read-modify-write.
+
+    `save_scene` and `delete_scene` both load the file, edit it and save it back;
+    on a worker pool two of those can interleave and the later save drops the
+    earlier call's scene. The lock is reentrant, so `save` taking it again is free.
+    """
+
+    @functools.wraps(function)
+    def wrapper(profile, *args, **kwargs):
+        with store.document_lock(path_of(profile)):
+            return function(profile, *args, **kwargs)
+
+    return wrapper
+
+
+@_serialized
 def save_scene(
     profile: dict,
     name: str,
@@ -776,6 +787,7 @@ def save_scene(
     return {"scene": scene, "created": True}
 
 
+@_serialized
 def delete_scene(profile: dict, scene_id: str) -> dict:
     """Remove one scene. The relation graph is untouched — it never lived here."""
     doc = load(profile)

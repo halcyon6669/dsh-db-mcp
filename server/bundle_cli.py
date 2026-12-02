@@ -121,26 +121,31 @@ def _timing_summary(elapsed: list[int]) -> dict:
 
 def _write_catalog(profile: dict, schema: str | None, read: list,
                    checked: list, not_checked: list) -> dict:
-    """Merge this run's reads into the cache; never reset what another read kept."""
-    catalog = store.load_catalog(profile, schema) or {"tables": {}}
-    tables = catalog.get("tables")
-    if not isinstance(tables, dict):
-        tables = {}
-        catalog["tables"] = tables
-    for name, columns in read:
-        entry = tables.get(name)
-        if not isinstance(entry, dict):
-            entry = {}
-            tables[name] = entry
-        known = entry.get("columns")
-        if not isinstance(known, dict):
-            known = {}
-            entry["columns"] = known
-        known.update(columns)
-    previous = [str(item) for item in (catalog.get("unread") or []) if item]
-    keep = [item for item in previous if item.casefold() not in {name.casefold() for name in checked}]
-    catalog["unread"] = sorted({*keep, *not_checked}, key=str.casefold)
-    return store.save_catalog(profile, catalog, schema=schema, read=read)
+    """Merge this run's reads into the cache; never reset what another read kept.
+
+    Load, merge and save under one lock: a refresh running beside a
+    describe_table on another worker thread would otherwise lose one merge.
+    """
+    with store.document_lock(store.catalog_path(profile, schema)):
+        catalog = store.load_catalog(profile, schema) or {"tables": {}}
+        tables = catalog.get("tables")
+        if not isinstance(tables, dict):
+            tables = {}
+            catalog["tables"] = tables
+        for name, columns in read:
+            entry = tables.get(name)
+            if not isinstance(entry, dict):
+                entry = {}
+                tables[name] = entry
+            known = entry.get("columns")
+            if not isinstance(known, dict):
+                known = {}
+                entry["columns"] = known
+            known.update(columns)
+        previous = [str(item) for item in (catalog.get("unread") or []) if item]
+        keep = [item for item in previous if item.casefold() not in {name.casefold() for name in checked}]
+        catalog["unread"] = sorted({*keep, *not_checked}, key=str.casefold)
+        return store.save_catalog(profile, catalog, schema=schema, read=read)
 
 
 def refresh(profile: dict, payload: dict | None = None, schema: str | None = None,

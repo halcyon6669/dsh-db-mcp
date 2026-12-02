@@ -189,6 +189,70 @@ def _source_key(profile: dict) -> str:
     return str(profile.get("id") or "default")
 
 
+# One lock per document path, so two threads writing the same graph do not
+# interleave inside a single write. The MCP tools used to run one at a time
+# because FastMCP called them straight from the event loop; now they are handed
+# to a worker thread (see `main.py`), and two traces against the same datasource
+# can land at once. A per-path lock is enough for that: different datasources
+# write different files and should not wait on each other.
+#
+# This is not a substitute for `bundle.acquire_lock`, which is a real file lock
+# and covers the cross-process case (a panel save racing an outside client). It
+# only keeps the threads of one process from fighting over one temporary file.
+_document_locks: dict[str, threading.RLock] = {}
+_document_locks_guard = threading.Lock()
+
+
+@contextlib.contextmanager
+def document_lock(path) -> "object":
+    """Serialize writes to one document file within this process.
+
+    Reentrant, so a caller can hold the lock across a read-modify-write and let
+    `write_document` take it again for the actual write.
+    """
+    key = str(Path(path))
+    with _document_locks_guard:
+        lock = _document_locks.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _document_locks[key] = lock
+    with lock:
+        yield
+
+
+def write_document(path, document: dict) -> None:
+    """Write a JSON document atomically, under this file's thread lock.
+
+    The temporary name is derived from the target rather than fixed: a fixed
+    `<name>.json.tmp` is what made two concurrent writers trample each other
+    (one truncates the file the other is still dumping into), and `os.replace`
+    then publishes whichever half finished last. A per-write suffix means a
+    collision can only happen across processes, which the callers guard with a
+    file lock.
+    """
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with document_lock(target):
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent)
+        )
+        try:
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                json.dump(document, handle, indent=2, ensure_ascii=False)
+                handle.write("\n")
+            os.replace(temporary, target)
+            try:
+                os.chmod(target, 0o600)
+            except OSError:  # pragma: no cover - a filesystem without POSIX modes
+                pass
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+
+
 def catalog_path(profile: dict, schema: str | None = None) -> Path:
     """Where one datasource's cached directory lives.
 
@@ -313,13 +377,7 @@ def save_catalog(profile: dict, catalog: dict, schema: str | None = None, read=(
     if isinstance(unread, list) and touched:
         doc["unread"] = [name for name in unread if str(name).casefold() not in touched]
     path = catalog_path(profile, schema)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", encoding="utf-8") as handle:
-        json.dump(doc, handle, indent=2, ensure_ascii=False)
-    try:
-        os.chmod(path, 0o600)
-    except OSError:
-        pass
+    write_document(path, doc)
     return doc
 
 
