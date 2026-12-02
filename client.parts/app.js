@@ -8631,16 +8631,21 @@ function groupTables(tables) {
                 { className: 'dbmcp-trace-aside' },
                 h('p', { className: 'dbmcp-label' }, t('trace.pendingTitle')),
                 h('p', { className: 'dbmcp-hint' }, t('trace.pendingHint')),
-                pending.map((item, index) =>
-                  h(
+                pending.map((item, index) => {
+                  // `wouldReach` is `{table, column}` from the server, not a
+                  // string: interpolating it printed “[object Object]” where the
+                  // reader needed to know which table the trace would reach.
+                  const reach = item.wouldReach || null
+                  const reachText = reach && reach.table ? `${reach.table}.${reach.column || '—'}` : ''
+                  return h(
                     'p',
-                    { key: `${item.wouldReach}:${index}`, className: 'dbmcp-hint dbmcp-trace-pending' },
+                    { key: `${reachText}:${index}`, className: 'dbmcp-hint dbmcp-trace-pending' },
                     h('span', { className: edgeStatusClass('pending') }, edgeStatusLabel('pending')),
                     ' ',
                     item.edge ? `${item.edge.from.table}.${item.edge.from.column} → ${item.edge.to.table}.${item.edge.to.column}` : '',
-                    item.wouldReach ? ` → ${item.wouldReach}` : '',
-                  ),
-                ),
+                    reachText ? ` （→ ${reachText}）` : '',
+                  )
+                }),
               )
             : null,
           warnings.length > 0

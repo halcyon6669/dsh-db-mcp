@@ -1452,7 +1452,10 @@ const walked = renderResult({
   pending: [
     {
       edge: { from: { table: 't_line', column: 'trans_id' }, to: { table: 't_trans', column: 'id' }, status: 'pending' },
-      wouldReach: 't_trans',
+      /* The server hands `wouldReach` over as `{table, column}`, not as a table
+         name — a fixture that used the friendlier string is what let
+         "[object Object]" reach the page unnoticed. */
+      wouldReach: { table: 't_trans', column: 'order_id' },
       reason: 'not confirmed',
     },
   ],
@@ -1465,6 +1468,15 @@ check('renderer: every step is a numbered line', walked.includes('1. t_order.id'
 check('renderer: a broken step says the chain stops there', walked.includes('the chain stops here'), walked)
 check('renderer: a step names the edge it followed', walked.includes('fk · confirmed'), walked)
 check('renderer: an unfollowed pending edge is reported, not walked', walked.includes('was not followed'), walked)
+/* The card is the other renderer for the same field, and it reads it as the
+   object the server sends. A string fixture here said nothing about that. */
+const tracePendingCard = source.slice(source.indexOf('const renderTrace = () =>'), source.indexOf('const renderTrace = () =>') + 40000)
+check(
+  'trace page: an unfollowed edge names the object it would reach',
+  /const reach = item\.wouldReach \|\| null/.test(tracePendingCard) &&
+    /reach && reach\.table \? `\$\{reach\.table\}\.\$\{reach\.column \|\| '—'\}`/.test(tracePendingCard) &&
+    !/\$\{item\.wouldReach\}/.test(source),
+)
 check('renderer: warnings and stop reasons are listed', walked.includes('warning [depth_limit]') && walked.includes('stopped at t_trans'), walked)
 check('renderer: the traced value is never printed', !walked.includes('A001'), walked)
 

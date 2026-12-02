@@ -5208,6 +5208,15 @@ export function createHost(options = {}) {
         });
       }
       if (route === "/trace") {
+        /* Asked before the connection is opened: an empty value cannot be traced,
+           and without this check the panel waited out a ten-second connect just
+           to be told what it could have said immediately. */
+        if (!trimmed(payload.value))
+          return sendJson(response, 400, {
+            ok: false,
+            error: "value is required",
+            hint: "type the key you want to follow, for example an order number",
+          });
         // The panel is the one caller allowed to say "I approve this step": it
         // shows the costs as checkboxes and sends back the edge ids the user
         // ticked. The agent's tool path never gets the boolean shorthand, so a
