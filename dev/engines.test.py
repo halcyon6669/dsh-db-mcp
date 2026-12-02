@@ -1961,6 +1961,20 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         self.assertIn("catalog.connectTimeoutMs", hint)
         self.assertIn("3s", hint)
 
+    def test_a_refused_connection_does_not_blame_the_timeout_setting(self):
+        # A refused port, a reset or a wrong password used to carry the timeout
+        # hint too, so the panel advised raising connectTimeoutMs — advice that
+        # cannot fix any of them. Only a real timeout names that setting.
+        refused = engines._connect_failure_hint(
+            "connection to server at \"127.0.0.1\", port 5432 failed: Connection refused", 10
+        )
+        self.assertNotIn("catalog.connectTimeoutMs", refused)
+        self.assertIn("refused", refused)
+        reset = engines._connect_failure_hint("server closed the connection unexpectedly", 10)
+        self.assertNotIn("catalog.connectTimeoutMs", reset)
+        real = engines._connect_failure_hint("connection timed out after 10000 ms", 10)
+        self.assertIn("catalog.connectTimeoutMs", real)
+
     def test_a_statement_limit_touches_only_the_connection_it_was_given(self):
         # `set_statement_timeout` changes session state, so it must never leak
         # into a second connection (no pool here — every call opens its own).

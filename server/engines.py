@@ -524,7 +524,7 @@ def _connect_timeout_seconds(timeout_ms: int | None) -> int:
 
 
 def _connect_timeout_hint(seconds: int) -> str:
-    """The hint carried by every connection failure, naming the adjustable limit.
+    """The hint carried by a connection that really did time out, naming the limit.
 
     A socket that accepts but never answers used to look like a hung plugin with
     no way out. The failure now says how long the driver waited and where to
@@ -533,6 +533,41 @@ def _connect_timeout_hint(seconds: int) -> str:
     return (
         f"连接超时（{seconds} 秒），可在设置里调整 / "
         f"connection timed out after {seconds}s; raise catalog.connectTimeoutMs in settings"
+    )
+
+
+# Wording a driver uses when the socket never answered. Everything else — a
+# refused port, a reset, a wrong password — is a different problem.
+_TIMEOUT_WORDS = (
+    "timeout",
+    "timed out",
+    "time out",
+    "does not answer",
+    "did not answer",
+    "etimedout",
+    "connect timeout",
+)
+
+
+def _looks_like_timeout(error: object) -> bool:
+    text = str(error or "").lower()
+    return bool(text) and any(word in text for word in _TIMEOUT_WORDS)
+
+
+def _connect_failure_hint(error: object, seconds: int) -> str:
+    """The hint for a failed connection — "timeout" only when it was one.
+
+    The timeout hint used to be attached to every driver exception, so a refused
+    port or a wrong password came back advising "raise catalog.connectTimeoutMs",
+    advice that cannot fix either and sends the reader down the wrong path. The
+    adjustable limit is named only for a real timeout; anything else says what
+    kind of failure it was.
+    """
+    if _looks_like_timeout(error):
+        return _connect_timeout_hint(seconds)
+    return (
+        "服务器拒绝连接或握手失败，请检查主机、端口、库名与凭据 / "
+        "the connection was refused or the handshake failed; check host, port, database and credentials"
     )
 
 
@@ -1079,7 +1114,7 @@ def _connect_postgres(profile: dict, config: dict, password: str | None, connect
             **({"sslmode": sslmode} if sslmode else {}),
         )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"PostgreSQL connection failed: {error}", _connect_timeout_hint(connect_seconds))
+        raise DbError("db_error", f"PostgreSQL connection failed: {error}", _connect_failure_hint(error, connect_seconds))
     return connection, connection.close
 
 
@@ -1298,7 +1333,7 @@ def _connect_gauss(profile: dict, config: dict, password: str | None, connect_se
     raise DbError(
         "db_error",
         "GaussDB connection failed: " + " | ".join(errors),
-        _connect_timeout_hint(connect_seconds)
+        _connect_failure_hint(" ".join(errors), connect_seconds)
         + " / openGauss SHA256 authentication needs py_opengauss; reinstall the plugin dependencies if missing",
     )
 
@@ -1334,7 +1369,11 @@ def _connect_mysql(profile: dict, config: dict, password: str | None, connect_se
         except Exception as error:  # noqa: BLE001 - driver specific exception types
             attempts.append(f"{host}:{port} {error}")
     if connection is None:
-        raise DbError("db_error", f"MySQL connection failed: {'; '.join(attempts)}", _connect_timeout_hint(connect_seconds))
+        raise DbError(
+            "db_error",
+            f"MySQL connection failed: {'; '.join(attempts)}",
+            _connect_failure_hint(" ".join(attempts), connect_seconds),
+        )
     if STATEMENT_TIMEOUT_MS > 0:
         # `max_execution_time` is the only server-side limit MySQL offers, and it
         # applies to SELECT statements alone — an UPDATE that runs for an hour is
@@ -1376,7 +1415,7 @@ def _connect_oracle(profile: dict, config: dict, password: str | None, connect_s
             tcp_connect_timeout=connect_seconds,
         )
     except Exception as error:  # noqa: BLE001 - driver specific exception types
-        raise DbError("db_error", f"Oracle connection failed: {error}", _connect_timeout_hint(connect_seconds))
+        raise DbError("db_error", f"Oracle connection failed: {error}", _connect_failure_hint(error, connect_seconds))
     if STATEMENT_TIMEOUT_MS > 0:
         # oracledb takes the limit per call (`Connection.call_timeout`, in
         # milliseconds), and it covers the round trip rather than the server's
