@@ -3683,6 +3683,19 @@ function groupTables(tables) {
           return null
         }
       }
+      /* The Python side answers `/bundle/preview` with `{ok, plan}` and
+         `/bundle/import` with `{ok, applied, importId}`; every field the panel
+         shows lives one level down. Reading them off the envelope made a preview
+         of one join and one scene say "0 joins, 0 scenes" while the import below
+         it really did write them. Unwrapping in one place keeps the two routes
+         from drifting apart again, and still accepts a flat answer so an older
+         or newer host still renders. */
+      const sharePlan = (data) => {
+        if (!data || typeof data !== 'object') return {}
+        const inner = data.plan && typeof data.plan === 'object' ? data.plan : null
+        const applied = data.applied && typeof data.applied === 'object' ? data.applied : null
+        return { ...data, ...(inner || {}), ...(applied || {}) }
+      }
       const previewBundle = async () => {
         const payload = parseBundle()
         if (!payload) {
@@ -3704,7 +3717,8 @@ function groupTables(tables) {
             return
           }
           setSharePreview(data)
-          setShareNotice(fmt(t('share.previewDone'), { imported: data.imported || 0, scenes: (data.scenes || []).length || 0 }))
+          const plan = sharePlan(data)
+          setShareNotice(fmt(t('share.previewDone'), { imported: plan.imported || 0, scenes: plan.scenes || 0 }))
         } catch (error) {
           setShareError(String((error && error.message) || error))
         } finally {
@@ -3724,7 +3738,7 @@ function groupTables(tables) {
             datasource: shareTarget,
             payload,
             respectStatus: shareRespectStatus,
-            expectedRevision: sharePreview && sharePreview.revision,
+            expectedRevision: sharePlan(sharePreview).revision,
           })
           if (!data || data.ok === false) {
             setShareError(bundleFailure(data))
@@ -3735,7 +3749,8 @@ function groupTables(tables) {
             return
           }
           setShareLastImport(data.importId || '')
-          setShareNotice(fmt(t('share.importDone'), { imported: data.imported || 0, scenes: (data.scenes || []).length || 0 }))
+          const done = sharePlan(data)
+          setShareNotice(fmt(t('share.importDone'), { imported: done.imported || 0, scenes: done.scenes || 0 }))
           setSharePreview(null)
           setShareBundle('')
           await loadGraph()
@@ -5290,10 +5305,13 @@ function groupTables(tables) {
 
       /** Share a graph with another machine: one JSON bundle, a preview, then a confirm. */
       const renderShare = () => {
-        const conflicts = (sharePreview && sharePreview.conflicts) || []
-        const stale = (sharePreview && sharePreview.stale) || []
-        const scenes = (sharePreview && sharePreview.scenes) || []
-        const downgraded = (sharePreview && sharePreview.downgraded) || []
+        // One unwrap for every field below: the preview answer carries them under
+        // `plan`, and reading the envelope is what made this page claim "0 joins".
+        const plan = sharePlan(sharePreview)
+        const conflicts = plan.conflicts || []
+        const stale = plan.stale || []
+        const planScenes = plan.scenes || 0
+        const downgraded = plan.downgraded || []
         // Literal t() calls so the i18n dead-key check can see every reason.
         // The first eight are the *import* reasons: why a sender's confirmation
         // was lowered to pending. The last three are a refresh's own reasons and
@@ -5323,20 +5341,20 @@ function groupTables(tables) {
         // How old is the cached directory? The server stamps it on every write;
         // a stamp older than seven days is only a hint, never enough to vouch
         // for a sender's confirmation.
-        const catalogSavedAt = sharePreview && sharePreview.catalogSavedAt
+        const catalogSavedAt = plan.catalogSavedAt
         const catalogAge = (() => {
           if (!catalogSavedAt) return null
           const saved = Date.parse(catalogSavedAt)
           if (!Number.isFinite(saved)) return null
           return Math.max(0, Date.now() - saved)
         })()
-        const catalogStale = Boolean(sharePreview && sharePreview.catalogStale)
+        const catalogStale = Boolean(plan.catalogStale)
         // Which schema answered. The server says so explicitly because a table
         // may have been found in another cached schema than the configured one.
-        const catalogSchema = sharePreview && sharePreview.catalogSchema
+        const catalogSchema = plan.catalogSchema
         // Tables the last refresh could not reach at all. They are unknown, not
         // absent, and the preview must not call them missing.
-        const catalogUnread = (sharePreview && sharePreview.catalogNotChecked) || []
+        const catalogUnread = plan.catalogNotChecked || []
         const catalogAgeText = (() => {
           if (catalogAge === null) return t('share.noCatalog')
           const minutes = Math.floor(catalogAge / 60000)
@@ -5570,11 +5588,11 @@ function groupTables(tables) {
                   'p',
                   { className: 'dbmcp-hint' },
                   h('span', { className: 'dbmcp-label' }, `${t('share.fingerprint')}: `),
-                  h('code', null, sharePreview.fingerprint || '—'),
+                  h('code', null, plan.fingerprint || '—'),
                   ' — ',
-                  sharePreview.fingerprintMatches ? t('share.fingerprintMatch') : t('share.fingerprintMismatch'),
+                  plan.fingerprintMatches ? t('share.fingerprintMatch') : t('share.fingerprintMismatch'),
                 ),
-                sharePreview.catalogHint
+                plan.catalogHint
                   ? h('p', { className: 'dbmcp-hint is-warn' }, t('share.noCatalog'))
                   : h('p', { className: 'dbmcp-hint' }, catalogAgeText),
                 catalogSchema
@@ -5612,8 +5630,8 @@ function groupTables(tables) {
                       ),
                     )
                   : null,
-                sharePreview.importId
-                  ? h('p', { className: 'dbmcp-hint' }, h('span', { className: 'dbmcp-label' }, `${t('share.undo')}: `), h('code', null, sharePreview.importId))
+                plan.importId
+                  ? h('p', { className: 'dbmcp-hint' }, h('span', { className: 'dbmcp-label' }, `${t('share.undo')}: `), h('code', null, plan.importId))
                   : null,
                 conflicts.length
                   ? h(
@@ -5633,9 +5651,13 @@ function groupTables(tables) {
                       stale.map((item, index) => h('p', { key: index, className: 'dbmcp-hint' }, String(item))),
                     )
                   : null,
-                scenes.length
-                  ? h('p', { className: 'dbmcp-hint' }, fmt(t('share.previewDone'), { imported: sharePreview.imported || 0, scenes: scenes.length }))
-                  : null,
+                // The counts belong to the preview as a whole, so they show even
+                // when the answer was "nothing to add" — that is a number too.
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  fmt(t('share.previewDone'), { imported: plan.imported || 0, scenes: planScenes }),
+                ),
               )
             : null,
         )

@@ -603,6 +603,10 @@ def import_bundle(
         "unknown": unknown,
         "stale": stale,
         "downgraded": downgraded,
+        # How many scenes this preview would add. The panel used to read a
+        # top-level `scenes` array that the plan never carried, so it always
+        # reported zero; the count belongs in the plan beside `imported`.
+        "scenes": len([wire for wire in raw_scenes if isinstance(wire, dict)]),
         "catalogChecked": catalog_checked,
         "catalogHint": not catalog_checked,
         "catalogStale": catalog_stale,

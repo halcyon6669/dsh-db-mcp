@@ -961,7 +961,14 @@ check('audit refresh: the button reports the busy state', /disabled: auditBusy,\
 // it back through a preview/confirm two-step; an import can be undone by id.
 check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))
 check('share: export downloads the bundle through the host CLI route', /apiGet\(`\/bundle\/export\?datasource=\$\{encodeURIComponent\(shareTarget\)\}`\)/.test(source) && /createObjectURL/.test(source))
-check('share: import is a two-step preview then confirm', /apiPost\('\/bundle\/preview', \{/.test(source) && /respectStatus: shareRespectStatus/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePreview && sharePreview\.revision/.test(source))
+check('share: import is a two-step preview then confirm', /apiPost\('\/bundle\/preview', \{/.test(source) && /respectStatus: shareRespectStatus/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePlan\(sharePreview\)\.revision/.test(source))
+check(
+  'share: the plan is unwrapped from the envelope, not read off its top level',
+  /const sharePlan = \(data\) =>/.test(source) &&
+    /\.\.\.\(inner \|\| \{\}\),/.test(source) &&
+    /\.\.\.\(applied \|\| \{\}\)/.test(source) &&
+    !/sharePreview\.(conflicts|stale|downgraded|catalogSavedAt|catalogSchema|catalogHint|importId|fingerprint)\b/.test(source),
+)
 check(
   'share: a bundle can be chosen as a file, not only pasted',
   /h\('input', \{\s*[\s\S]{0,200}type: 'file'/.test(source) &&
@@ -984,15 +991,15 @@ check(
     /setShareError\(fmt\(t\('share\.fileUnreadable'\), \{ name: file\.name \|\| '—' \}\)\)/.test(source) &&
     /setShareFile\(''\)/.test(source),
 )
-check('share: the preview names conflicts and stale keys before applying', /sharePreview\.conflicts/.test(source) && /sharePreview\.stale/.test(source) && /sharePreview\.importId/.test(source))
+check('share: the preview names conflicts and stale keys before applying', /plan\.conflicts/.test(source) && /plan\.stale/.test(source) && /plan\.importId/.test(source))
 check('share: an import can be undone by its importId', /apiPost\('\/bundle\/undo', \{ datasource: shareTarget, importId: shareLastImport \}\)/.test(source))
 check('share: status mode toggles between original status and all pending', /share\.statusOriginal/.test(source) && /share\.statusPendingAll/.test(source) && /setShareRespectStatus\(event\.target\.value !== 'pending'\)/.test(source))
-check('share: a preview with no catalog or downgrades says why', /sharePreview\.catalogHint/.test(source) && /t\('share\.noCatalog'\)/.test(source) && /sharePreview\.downgraded/.test(source) && /share\.reason\./.test(source))
+check('share: a preview with no catalog or downgrades says why', /plan\.catalogHint/.test(source) && /t\('share\.noCatalog'\)/.test(source) && /plan\.downgraded/.test(source) && /share\.reason\./.test(source))
 check('share: a stale preview is reported and cleared', /stale_preview/.test(source) && /setShareNotice\(t\('share\.stalePreview'\)\)/.test(source))
 // The directory is a cache, not a fact: a person refreshes it explicitly (the
 // only action that opens a connection), and a preview says how old it is.
 check('share: refreshing the directory is a person-triggered CLI call', /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget/.test(source) && /share\.refreshCatalog/.test(source))
-check('share: the preview says how old the cached directory is', /sharePreview\.catalogSavedAt/.test(source) && /t\('share\.catalogAge'\)/.test(source) && /share\.staleCatalog/.test(source))
+check('share: the preview says how old the cached directory is', /plan\.catalogSavedAt/.test(source) && /t\('share\.catalogAge'\)/.test(source) && /share\.staleCatalog/.test(source))
 check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(source) && /t\('share\.reason\.stale_cache'\)/.test(source))
 // A refresh reads the tables the bundle mentions, not "the first 500", and three
 // outcomes are reported apart: read, absent, and not read (timed out or failed).
@@ -1023,7 +1030,7 @@ check(
   /column_in_other_schema: t\('share\.reason\.column_in_other_schema'\)/.test(source) &&
     /item\.detail \? ` \(\$\{item\.detail\}\)`/.test(source),
 )
-check('share: the preview names the schema it was checked against', /sharePreview\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
+check('share: the preview names the schema it was checked against', /plan\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
 // A hung refresh must not look like a finished one, and every notChecked reason
 // the server can emit must have a label — the watchdog adds budget, connection
 // and statement on top of the catalog reasons.
