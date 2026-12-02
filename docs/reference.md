@@ -52,6 +52,37 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
 | `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH |
 
+### Which key names the row
+
+Almost every route takes a body, and the key that says *which* row is acted on is
+not the same word everywhere. This table is the whole list; a caller that guesses
+`id` for a relation gets `400 edge_id is required`, and one that guesses `target`
+for a client gets `404`.
+
+| Route | Key that names the row | Also |
+| --- | --- | --- |
+| `POST /datasources/save` · `/datasources/delete` | `id` | `save` also takes `overwrite: true` |
+| `POST /datasources/test` | `id`, or `kind` + `config` + `password` for a draft | |
+| `POST /datasources/bulk` · `/datasources/reorder` · `/dbeaver/import` | `ids` (array) | |
+| `POST /groups/save` · `/groups/delete` | `name` | `save` takes `from` to rename |
+| `POST /scopes` · `/scopes/delete` | `session` | |
+| `POST /reveal` | `which` (`docs` or `runtime`) | |
+| `POST /clients/configure` | `client` | plus `transport`, `dryRun` |
+| `POST /relations/feedback` · `/relations/condition` · `/relations/delete` | `edge_id` | |
+| `POST /scenes/save` · `/scenes/delete` · `/scenes/preview-aliases` | `scene_id` | `save` also accepts `name` alone and updates the scene with that name |
+| `POST /bundle/preview` · `/bundle/import` · `/bundle/undo` · `/bundle/refresh-catalog` | `datasource` (+ `importId` for `undo`) | |
+| `POST /mcp/call` | `tool` | plus `arguments` |
+| `POST /trace` | `value` | the connection comes from `datasource`, and an entry point from `entry_table` + `entry_column` |
+
+Two names break the pattern on purpose or by accident, and both are worth knowing:
+`importId` is the only camel-case body key in the whole API, and the session key is
+`session` rather than `session_id` because a conversation id is the host's word, not
+a row id of ours.
+
+The reads are consistent: wherever a datasource is needed it is the query parameter
+`?datasource=` — `GET /schema`, `GET /relations`, `GET /scenes`, `GET /bundle/export`
+— and a missing one is `400`, never a guess at the default source.
+
 ### Standalone mode (`dsh-db-mcp ui`)
 
 The same routes are served by `ui/server.mjs` when `dsh-db-mcp ui` runs the page
