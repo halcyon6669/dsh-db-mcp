@@ -945,6 +945,14 @@ try {
   )
   const emptyReorder = await call('POST', '/datasources/reorder', { ids: [] })
   check('reorder needs at least one id', emptyReorder.status === 400, emptyReorder.body.error)
+  /* A row the page no longer knows about must not be dropped on the floor: the
+     answer said ok while nothing it named had moved. */
+  const strayReorder = await call('POST', '/datasources/reorder', { ids: ['no-such-source', afterOrder[0]] })
+  check(
+    'reorder refuses an unknown id instead of silently skipping it',
+    strayReorder.status === 400 && /no-such-source/.test(String(strayReorder.body.error)),
+    `${strayReorder.status} ${strayReorder.body.error}`,
+  )
   await call('POST', '/datasources/delete', { id: 'order-a' })
   await call('POST', '/datasources/delete', { id: 'order-b' })
 

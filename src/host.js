@@ -4160,6 +4160,19 @@ export function createHost(options = {}) {
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
     const byId = new Map(registry.datasources.map((item) => [item.id, item]));
+    /* A name this registry does not hold is a caller mistake, not something to
+     * skip: the panel used to send a stale id (a row deleted in another tab) and
+     * got a cheerful ok with the order unchanged. */
+    const unknown = ids.filter((id) => !byId.has(id));
+    if (unknown.length > 0)
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: `unknown datasources: ${unknown.join(", ")}`,
+          hint: "reload the list; a source may have been removed or renamed",
+        },
+      };
     const ordered = [];
     for (const id of ids) {
       const item = byId.get(id);
