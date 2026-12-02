@@ -235,7 +235,6 @@ class GraphTools(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(Path(self.tmp.name) / "shop.db")},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -330,7 +329,6 @@ class SceneTools(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(Path(self.tmp.name) / "shop.db")},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -453,7 +451,6 @@ class AliasPreview(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -638,7 +635,6 @@ class MiningTheAuditLog(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -757,7 +753,6 @@ class ScanningTheSourceTree(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -931,7 +926,6 @@ class FeedbackReadsTheCatalog(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -1002,7 +996,6 @@ class FeedbackReadsTheCatalog(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(Path(self.tmp.name) / "missing.db")},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -1053,7 +1046,6 @@ class CatalogCacheWiring(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -1168,7 +1160,6 @@ class CatalogFailureTrail(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(self.dir / "shop.db")},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -1380,7 +1371,6 @@ class ConnectFailureReachesEveryTool(unittest.TestCase):
                     "kind": "sqlite",
                     "config": {"file": str(path)},
                     "readOnly": True,
-                    "isDefault": True,
                 }
             ],
         }
@@ -1520,6 +1510,94 @@ class ManualProbeGate(unittest.TestCase):
             main.engines.probe = saved_probe
             main.store.resolve = saved_resolve
         self.assertEqual(seen, [True, False, False, False])
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class NoDefaultSourceReachesTheTools(unittest.TestCase):
+    """The refusal is only useful if a tool actually sends it back.
+
+    `store.resolve` is tested on its own in `store.test.py`; these cases go
+    through the tool layer, because a refusal the model never sees is the same
+    as no refusal at all. `list_edges` is used because it answers from the
+    relation graph without opening a connection, so the only thing that can
+    fail here is datasource resolution.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.register(
+            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")}, "readOnly": True},
+            {"id": "reporting", "name": "Reporting", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "rep.db")}, "readOnly": True},
+        )
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def register(self, *sources) -> None:
+        import json
+
+        payload = {"schemaVersion": 1, "datasources": list(sources)}
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_a_tool_that_names_no_datasource_is_refused_with_the_ids(self):
+        payload = main.list_edges()
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("did not name a datasource", payload["error"]["message"])
+        self.assertIn("2 are configured", payload["error"]["message"])
+        hint = payload["error"].get("hint") or ""
+        self.assertIn("shop", hint)
+        self.assertIn("reporting", hint)
+
+    def test_naming_one_is_answerable(self):
+        payload = main.list_edges(datasource="reporting")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["datasource"]["id"], "reporting")
+
+    def test_the_name_works_as_well_as_the_id(self):
+        payload = main.list_edges(datasource="Shop")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["datasource"]["id"], "shop")
+
+    def test_an_unknown_name_is_a_user_error(self):
+        payload = main.list_edges(datasource="warehouse")
+        self.assertFalse(payload["ok"])
+        self.assertIn("unknown datasource: warehouse", payload["error"]["message"])
+
+    def test_a_leftover_isDefault_does_not_answer_for_the_caller(self):
+        self.register(
+            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {}, "readOnly": True, "isDefault": False},
+            {"id": "reporting", "name": "Reporting", "kind": "sqlite", "config": {}, "readOnly": True, "isDefault": True},
+        )
+        payload = main.list_edges()
+        self.assertFalse(payload["ok"], payload)
+        self.assertIn("did not name a datasource", payload["error"]["message"])
+
+    def test_one_source_can_still_be_omitted(self):
+        self.register(
+            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")}, "readOnly": True},
+        )
+        payload = main.list_edges()
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["datasource"]["id"], "shop")
+
+    def test_list_datasources_no_longer_reports_a_default(self):
+        payload = main.list_datasources()
+        self.assertTrue(payload["ok"], payload)
+        for source in payload["datasources"]:
+            self.assertNotIn("isDefault", source)
 
 
 if __name__ == "__main__":

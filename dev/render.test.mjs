@@ -1038,6 +1038,31 @@ check(
     /connection: t\('share\.reason\.connection'\)/.test(source) &&
     /statement: t\('share\.reason\.statement'\)/.test(source),
 )
+/* There is no default source any more, so nothing may quietly pick one. The
+   three pages that used to fall back to `isDefault` now fall back to the first
+   entry, which is a decision the person made by looking at the list — and the
+   share page's picker must not offer an empty "default" choice, because the
+   server refuses a call that names none. */
+for (const [name, start, end] of [
+  ['graph', 'const graphTarget =', 'const loadGraph ='],
+  ['trace', 'const traceTarget =', 'const [textPolicyDraft'],
+  ['scenes', 'const sceneTarget =', 'const loadSceneRows ='],
+]) {
+  const block = source.slice(source.indexOf(start), source.indexOf(end))
+  check(`${name} page: no isDefault fallback`, block.length > 0 && !/isDefault/.test(block), block.slice(0, 160))
+  check(`${name} page: it falls back to the first listed source`, /return sources\[0\] \? sources\[0\]\.id : ''/.test(block), block.slice(0, 160))
+}
+const sharePicker = source.slice(source.indexOf("'aria-label': t('share.source')"), source.indexOf('sources.map((source) => h(\'option\''))
+check('share page: the source picker offers no empty "default" choice', sharePicker.length > 0 && !/sources\.default/.test(sharePicker), sharePicker)
+const renamePost = source.slice(source.indexOf("name,\n            kind: source.kind,"), source.indexOf('config: source.config', source.indexOf("name,\n            kind: source.kind,")))
+check('sources: renaming no longer sends an isDefault field', renamePost.length > 0 && !/isDefault/.test(renamePost), renamePost)
+// An audit line written before this change named no source, so it must keep
+// reading as "default" — the pill is a record of the past, not a live choice.
+check(
+  'audit: an old line that named no source still reads as default',
+  /entry\.datasource \|\| t\('sources\.default'\)/.test(source),
+)
+
 check('runtime: a catalog write failure is shown, not swallowed', /t\('diag\.catalogFailures'\)/.test(source) && /catalogHealth/.test(source) && /t\('diag\.catalogLastFailure'\)/.test(source))
 /* "Read the docs" is a better answer when it lands on a folder: the row names
    the docs directory the package ships and the button opens it. */

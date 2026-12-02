@@ -182,7 +182,7 @@ export function renderResult(value) {
   if (Array.isArray(value.datasources)) {
     return (
       value.datasources
-        .map((source) => `${source.id}  ${source.kind}  ${source.target}${source.readOnly ? '  [read-only]' : ''}${source.isDefault ? '  [default]' : ''}`)
+        .map((source) => `${source.id}  ${source.kind}  ${source.target}${source.readOnly ? '  [read-only]' : ''}`)
         .join('\n') || 'no datasources configured'
     );
   }

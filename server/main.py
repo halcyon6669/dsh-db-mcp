@@ -225,7 +225,6 @@ def _source(profile: dict) -> dict:
         "name": profile.get("name"),
         "kind": kind,
         "readOnly": bool(profile.get("readOnly")),
-        "isDefault": bool(profile.get("isDefault")),
         "target": target,
     }
 
@@ -304,7 +303,6 @@ def _inline_profile(kind: str, config: Any, read_only: Optional[bool]) -> dict:
         "kind": kind,
         "config": config,
         "readOnly": True if read_only is None else bool(read_only),
-        "isDefault": False,
         "tags": [],
     }
 
@@ -470,7 +468,8 @@ def list_datasources() -> dict:
     """List the database connections the user registered in DSH.
 
     Call this first. Use the returned `id` as the `datasource` argument of the
-    other tools. The default datasource may be omitted everywhere.
+    other tools. There is no default source: with one configured you may omit
+    `datasource`, with several you must name it.
     """
     try:
         sources = store.all_sources()
@@ -488,8 +487,9 @@ def list_datasources() -> dict:
 def list_tables(datasource: Optional[str] = None, schema: Optional[str] = None) -> dict:
     """List the tables and views of one datasource.
 
-    `datasource` is an id from list_datasources; omit it to use the default
-    source. `schema` narrows the listing when the engine has several schemas.
+    `datasource` is an id from list_datasources; when only one source is
+    configured it may be omitted. `schema` narrows the listing when the engine
+    has several schemas.
     """
     try:
         profile, (connection, close) = _open(datasource)
@@ -676,7 +676,9 @@ def mine_relations(
         profile, _secrets = store.resolve(datasource)
         keys = [item for item in (profile.get("id"), profile.get("name")) if isinstance(item, str)]
         rows = audit.lines()
-        mined = mining.candidates(rows, keys, include_anonymous=bool(profile.get("isDefault")), limit=limit)
+        # Never anonymous any more: without a default source there is no rule
+        # that attributes a statement logged without a datasource to this one.
+        mined = mining.candidates(rows, keys, include_anonymous=False, limit=limit)
         for item in mined:
             item["name"] = f"mined from {item['hits']} statement(s)"
         ambiguous: list[dict] = []

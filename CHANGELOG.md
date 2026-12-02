@@ -59,6 +59,24 @@ report of each version in more detail.
   `--print` to `client-config`, and any other command rejects them by name: `--port is not
   a client-config flag: it belongs to "ui"`, exit 2. `--runtime` and `--help` work
   everywhere. (`src/cli.js`, `dev/cli.test.mjs`.)
+- **There is no default data source any more.** A tool call that names no `datasource`
+  used to land on whichever source was flagged `isDefault`, and failing that on the first
+  one in the registry — silently, so a question about one database could be answered from
+  another. Now the source is resolved only by id or name. With exactly one source
+  configured it may still be omitted; with two or more the call is refused with
+  `this call did not name a datasource, and 2 are configured` and a hint that lists them,
+  so the agent asks which one to use instead of guessing. An `isDefault` flag left in a
+  registry written by an older version is ignored rather than honoured: honouring it
+  would quietly bring the old behaviour back after an upgrade. The flag is no longer
+  written, no longer reported by `list_datasources`, and the page no longer falls back to
+  it when it picks a source for the graph, trace and scenes tabs. Two things follow:
+  `mine_relations` never attributes an anonymous statement from the audit log any more
+  (it can no longer tell which source that statement was for), and an old audit line that
+  named no source still renders as *default* in the log, because that is what it was at
+  the time. If you rely on omitting `datasource` and have several sources, name one in
+  the tool call — or drop down to a single source.
+  (`server/store.py`, `server/main.py`, `server/mining.py`, `src/host.js`, `src/tools.js`,
+  `client.parts/app.js`, `dev/store.test.py`.)
 
 ### Fixed
 - **The structure tree shows every schema, and says when the list was cut.** Three

@@ -301,10 +301,11 @@ def candidates(rows, datasources=(), include_anonymous: bool = False, limit: int
     one datasource (its id and name); an empty sequence scans everything, which is
     only useful when the log holds a single source.
 
-    `include_anonymous` keeps the lines that named no datasource. Those ran against
-    whatever the registry calls the default, so the caller may only pass True when
-    the source being mined is that one; otherwise a statement against another
-    database would be attributed to this graph.
+    `include_anonymous` keeps the lines that named no datasource. Those used to run
+    against whatever the registry called the default; since 3.0.0 there is no default
+    source, so nothing can attribute such a line to one graph, and the only caller in
+    the server passes False. The parameter stays because the rule lives here rather
+    than at the call site, and the tests pin it.
 
     Each candidate counts how many statements showed the same pair, so a join
     written a hundred times ranks above one written once. The two sides come back

@@ -1250,7 +1250,6 @@ async function main() {
               kind: 'mysql',
               config: { host: '127.0.0.1', port: silent.port, database: 'probe', user: 'probe' },
               readOnly: true,
-              isDefault: true,
             },
           ],
         }),

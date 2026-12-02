@@ -174,8 +174,9 @@ for real before you commit the source.
 | `mcp__db__test_connection` | real login, `select 1`, server/user/schema |
 | `mcp__db__session_scope` | limit this conversation to some sources, or lift the limit |
 
-`datasource` is optional on all of them: omitted, the plugin falls back to the source
-flagged `isDefault` (or the first one in the registry).
+`datasource` is required as soon as more than one source is configured: there is no
+default source any more, so a call that names none is refused and the agent asks you
+which one to use. With exactly one source it can be omitted.
 Queries run **in the conversation**; the panel is for managing connections, not a
 SQL console. The **Tools** tab can hide the ones you never use — fewer distractions,
 smaller tool list in the model's context. The same tab picks how long text cells

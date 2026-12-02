@@ -133,7 +133,7 @@ try {
   const item = listed.body.datasources?.[0]
   check('list returns one source', listed.body.datasources?.length === 1)
   check('list marks the stored secret', item?.hasSecret === true)
-  check('first source becomes default', item?.isDefault === true)
+  check('no source is marked the default', item?.isDefault === undefined, JSON.stringify(item?.isDefault))
 
   const probed = await call('POST', '/datasources/test', { id: 'chinook' })
   check('sqlite probe opens the file', probed.body.probe?.ok === true, probed.body.probe?.message)

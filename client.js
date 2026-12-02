@@ -8079,11 +8079,10 @@ function groupTables(tables) {
          SQL box on purpose: every action here is one of the six graph tools, so
          a page that only ever moves edges cannot become a query console. */
 
-      /** The datasource the graph page is showing: the pick, else the default. */
+      /** The datasource the graph page is showing: the pick, else the first one. */
       const graphTarget = React.useMemo(() => {
         if (graphSource && sources.some((item) => item.id === graphSource)) return graphSource
-        const fallback = sources.find((item) => item.isDefault === true) || sources[0]
-        return fallback ? fallback.id : ''
+        return sources[0] ? sources[0].id : ''
       }, [graphSource, sources])
 
       const loadGraph = React.useCallback(async () => {
@@ -8436,11 +8435,10 @@ function groupTables(tables) {
         }
       }
 
-      /** The datasource the trace page walks: the pick, else the default. */
+      /** The datasource the trace page walks: the pick, else the first one. */
       const traceTarget = React.useMemo(() => {
         if (traceSource && sources.some((item) => item.id === traceSource)) return traceSource
-        const fallback = sources.find((item) => item.isDefault === true) || sources[0]
-        return fallback ? fallback.id : ''
+        return sources[0] ? sources[0].id : ''
       }, [traceSource, sources])
 
       /** The scenes of this datasource. A scene is a named table list, so it can
@@ -8463,11 +8461,10 @@ function groupTables(tables) {
         void loadScenes()
       }, [tab, loadScenes])
 
-      /** The datasource the Scenes page edits: the pick, else the default. */
+      /** The datasource the Scenes page edits: the pick, else the first one. */
       const sceneTarget = React.useMemo(() => {
         if (sceneSource && sources.some((item) => item.id === sceneSource)) return sceneSource
-        const fallback = sources.find((item) => item.isDefault === true) || sources[0]
-        return fallback ? fallback.id : ''
+        return sources[0] ? sources[0].id : ''
       }, [sceneSource, sources])
 
       /** The same listing the trace page reads, but kept for the Scenes page.
@@ -9205,7 +9202,6 @@ function groupTables(tables) {
             name,
             kind: source.kind,
             readOnly: source.readOnly,
-            isDefault: source.isDefault,
             tags: source.tags,
             group: source.group,
             config: source.config,
@@ -9988,7 +9984,6 @@ function groupTables(tables) {
                 'aria-label': t('share.source'),
                 onChange: (event) => remember('graphSource', setGraphSource)(event.target.value),
               },
-              h('option', { value: '' }, t('sources.default')),
               sources.map((source) => h('option', { key: source.id, value: source.id }, source.name || source.id)),
             ),
           ),

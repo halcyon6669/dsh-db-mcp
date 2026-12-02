@@ -817,7 +817,14 @@ def all_sources() -> list[dict]:
 
 
 def resolve(name: str | None) -> tuple[dict, dict]:
-    """Resolve a datasource by id or name; fall back to the default source."""
+    """Resolve a datasource by id or name.
+
+    There is no default source. One configured source is unambiguous and is used
+    on its own; with several, a call that names none is refused, because picking
+    one for the caller is how a query lands on the wrong database. The refusal
+    says which ids exist so the caller can ask and try again. An `isDefault`
+    flag left in an older registry is ignored.
+    """
     sources = all_sources()
     if not sources:
         raise StoreError(
@@ -825,8 +832,8 @@ def resolve(name: str | None) -> tuple[dict, dict]:
             "no datasource is configured yet",
             "open the Data sources panel in DSH and add one, or import from DBeaver",
         )
-    if name:
-        wanted = name.strip()
+    wanted = name.strip() if isinstance(name, str) else ""
+    if wanted:
         for source in sources:
             if source.get("id") == wanted:
                 return source, load_secrets()
@@ -836,7 +843,11 @@ def resolve(name: str | None) -> tuple[dict, dict]:
                 return source, load_secrets()
         known = ", ".join(str(source.get("id")) for source in sources)
         raise StoreError("user_error", f"unknown datasource: {name}", f"known datasources: {known}")
-    for source in sources:
-        if source.get("isDefault"):
-            return source, load_secrets()
-    return sources[0], load_secrets()
+    if len(sources) == 1:
+        return sources[0], load_secrets()
+    known = ", ".join(str(source.get("id")) for source in sources)
+    raise StoreError(
+        "user_error",
+        f"this call did not name a datasource, and {len(sources)} are configured",
+        f"ask which one to use, then pass it as 'datasource'; configured: {known}",
+    )

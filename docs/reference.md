@@ -111,10 +111,11 @@ uses.
 ## Tools
 
 Names are prefixed at publication time: `mcp__db__list_datasources` and so on.
-`datasource` is optional everywhere — omitted, the server falls back to the source
-flagged `isDefault`, else the first entry in the registry. The panel stopped offering
-a "make default" action in 0.8, so `isDefault` normally stays on the imported sample
-or the very first source created.
+`datasource` is optional only while exactly one source is configured. There is no
+default source: with several, a call that names none is refused with
+`this call did not name a datasource, and N are configured`, and the hint lists the
+ids, so the agent asks rather than guessing. An `isDefault` flag left in an older
+registry is ignored.
 Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, capped at
 `DB_MCP_MAX_ROWS_HARD` (default 2000).
 
@@ -172,7 +173,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 
 | Tool | Parameters | Returns |
 | ---- | ---------- | ------- |
-| `list_datasources` | — | `[{ id, name, kind, target, readOnly, isDefault }]` |
+| `list_datasources` | — | `[{ id, name, kind, target, readOnly }]` |
 | `list_tables` | `datasource?`, `schema?` | `{ datasource, tables: [{ schema, name, type }], schemas: [string] }` |
 | `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` |
 | `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, stats, cost, createdAt, updatedAt }], counts, total, truncated }` |
@@ -237,7 +238,6 @@ user's own profile. `secret.key` is created once and never rewritten by the Host
       "config": { "host": "127.0.0.1", "port": 5432, "database": "demo", "user": "demo", "schema": "public" },
       "readOnly": false,
       "allowDdl": false,
-      "isDefault": true,
       "tags": [],
       "createdAt": "…",
       "updatedAt": "…",

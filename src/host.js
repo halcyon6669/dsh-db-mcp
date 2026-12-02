@@ -652,7 +652,6 @@ function publicProfile(profile, secrets) {
     name: profile.name,
     kind: profile.kind,
     readOnly: profile.readOnly !== false,
-    isDefault: profile.isDefault === true,
     tags: Array.isArray(profile.tags)
       ? profile.tags.filter((tag) => typeof tag === "string")
       : [],
@@ -780,9 +779,6 @@ function normalizeInput(input, existing) {
     kind,
     config,
     readOnly,
-    isDefault:
-      raw.isDefault === true ||
-      (existing ? existing.isDefault === true : false),
     tags,
     group,
     allowDdl,
@@ -3798,12 +3794,6 @@ export function createHost(options = {}) {
       };
     }
 
-    if (profile.isDefault || list.length === 0) {
-      for (const item of list) item.isDefault = false;
-      profile.isDefault = true;
-    }
-    if (!list.some((item) => item.isDefault)) profile.isDefault = true;
-
     if (index >= 0) list[index] = profile;
     else list.push(profile);
 
@@ -3895,8 +3885,6 @@ export function createHost(options = {}) {
       const list = registry.datasources.filter(
         (item) => !target.includes(item.id),
       );
-      if (list.length > 0 && !list.some((item) => item.isDefault))
-        list[0].isDefault = true;
       await writeRegistry(
         list,
         groupsAfterDelete(registry.datasources, list, registry.groups),
@@ -4157,8 +4145,6 @@ export function createHost(options = {}) {
         body: { ok: false, error: `unknown datasource: ${id}` },
       };
     }
-    if (list.length > 0 && !list.some((item) => item.isDefault))
-      list[0].isDefault = true;
     await writeRegistry(
       list,
       groupsAfterDelete(registry.datasources, list, registry.groups),
@@ -4457,7 +4443,6 @@ export function createHost(options = {}) {
         kind: found.kind,
         config: found.config,
         readOnly: true,
-        isDefault: list.length === 0,
         tags: ["dbeaver"],
         createdAt: isoNow(),
         updatedAt: isoNow(),

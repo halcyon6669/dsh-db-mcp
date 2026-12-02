@@ -103,7 +103,6 @@ async function runtimeWith(port) {
           kind: 'mysql',
           config: { host: '127.0.0.1', port, database: 'probe', user: 'probe' },
           readOnly: true,
-          isDefault: true,
         },
       ],
     }),

@@ -520,5 +520,87 @@ class ConnectHealth(unittest.TestCase):
         self.assertEqual(store.connect_attempts_for("gamma"), 0)
 
 
+class NoDefaultSource(unittest.TestCase):
+    """`store.resolve(None)` never guesses between sources.
+
+    Two properties matter. A single configured source stays usable without
+    naming it, so the common one-source install keeps working and no existing
+    caller breaks. With several, a call that names none is refused rather than
+    landing on whichever entry happens to be first — and a leftover `isDefault`
+    from an older registry must NOT quietly restore the old behaviour, because
+    that is exactly the flag an upgrade would leave behind.
+    """
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def register(self, *sources) -> None:
+        (Path(self.tmp.name) / "datasources.json").write_text(
+            json.dumps({"schemaVersion": 1, "datasources": list(sources)}), encoding="utf-8"
+        )
+
+    def test_one_source_may_be_omitted(self):
+        self.register(source("shop", name="Shop"))
+        profile, _secrets = store.resolve(None)
+        self.assertEqual(profile["id"], "shop")
+
+    def test_an_empty_string_counts_as_omitted(self):
+        self.register(source("shop", name="Shop"))
+        profile, _secrets = store.resolve("   ")
+        self.assertEqual(profile["id"], "shop", "a blank name is a name nobody typed")
+
+    def test_several_sources_refuse_a_call_that_names_none(self):
+        self.register(source("shop", name="Shop"), source("reporting", name="Reporting"))
+        with self.assertRaises(store.StoreError) as caught:
+            store.resolve(None)
+        error = caught.exception
+        self.assertEqual(error.code, "user_error")
+        self.assertIn("did not name a datasource", error.message)
+        self.assertIn("2 are configured", error.message)
+        # The hint is what the agent turns into a question, so both ids must be in it.
+        self.assertIn("shop", error.hint or "")
+        self.assertIn("reporting", error.hint or "")
+
+    def test_a_leftover_isDefault_does_not_pick_one(self):
+        # A registry written by an older version still carries the flag. If it
+        # were honoured, the upgrade would silently keep sending every unnamed
+        # call to that one source — the behaviour this change removes.
+        self.register(
+            source("shop", name="Shop", isDefault=False),
+            source("reporting", name="Reporting", isDefault=True),
+        )
+        with self.assertRaises(store.StoreError) as caught:
+            store.resolve(None)
+        self.assertEqual(caught.exception.code, "user_error")
+
+    def test_a_name_still_resolves_by_id_and_by_name(self):
+        self.register(source("shop", name="Shop"), source("reporting", name="Reporting"))
+        self.assertEqual(store.resolve("reporting")[0]["id"], "reporting")
+        self.assertEqual(store.resolve("SHOP")[0]["id"], "shop", "the display name is looked up case-folded")
+
+    def test_an_unknown_name_lists_the_known_ones(self):
+        self.register(source("shop", name="Shop"), source("reporting", name="Reporting"))
+        with self.assertRaises(store.StoreError) as caught:
+            store.resolve("warehouse")
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("unknown datasource: warehouse", caught.exception.message)
+        self.assertIn("shop", caught.exception.hint or "")
+
+    def test_an_empty_registry_says_there_is_nothing(self):
+        self.register()
+        with self.assertRaises(store.StoreError) as caught:
+            store.resolve(None)
+        self.assertIn("no datasource is configured yet", caught.exception.message)
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))
