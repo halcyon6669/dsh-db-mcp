@@ -2018,10 +2018,6 @@ export function createHost(options = {}) {
   }
 
   /**
-   * Groups are user-created; a group that still holds sources survives even when
-   * the caller does not pass the list again, so every existing write keeps them.
-   */
-  /**
    * One writer at a time.
    *
    * Every mutator below reads the whole registry, changes its own part of it and
@@ -2035,17 +2031,40 @@ export function createHost(options = {}) {
    * Only the registry travels through here: a route that merely reads, and the
    * slow part of a route that probes before it writes, stay outside on purpose —
    * a ten-second connection test must not hold up the Save button.
+   *
+   * Never call a queued function from inside another one: the chain would be
+   * waiting on itself and the inner call would never run. The probe paths are the
+   * reason `noteProbe` reads the registry again instead of taking the list it was
+   * handed.
    */
-  let registryChain = Promise.resolve();
-
-  function withRegistry(work) {
-    const next = registryChain.then(work, work);
-    registryChain = next.then(
-      () => undefined,
-      () => undefined,
-    );
-    return next;
+  function serialQueue() {
+    let chain = Promise.resolve();
+    return function run(work) {
+      const next = chain.then(work, work);
+      chain = next.then(
+        () => undefined,
+        () => undefined,
+      );
+      return next;
+    };
   }
+
+  const withRegistry = serialQueue();
+
+  /**
+   * The same rule for the conversation limits. `sessions.json` is read, changed
+   * and written back by five routes, and the park/restore pair arrives from a
+   * session lifecycle event rather than a press — two of those can overlap, and
+   * whichever wrote last used to take the other's change with it.
+   */
+  const withScopes = serialQueue();
+
+  /**
+   * And for the settings file, which every save of the panel reads, patches and
+   * writes back. Two panels open on the same profile, or a port change racing a
+   * limits change, used to resolve to whichever wrote second.
+   */
+  const withSettings = serialQueue();
 
   /**
    * Store what a probe saw, without holding the queue for the probe itself.
@@ -2210,13 +2229,20 @@ export function createHost(options = {}) {
     return { secrets: next, error };
   }
 
-  /** Seal what an older build left in plaintext, once per mount. */
+  /** Seal what an older build left in plaintext, once per mount.
+   *
+   * The secrets file is written by the registry mutators too, so this one goes
+   * through the same queue: reading the file here, then writing it back while a
+   * save has added a password in between, would drop that password.
+   */
   async function migrateSecrets() {
-    const { secrets } = await readSecrets();
-    const sealed = await sealSecrets(secrets);
-    if (!sealed.changed) return false;
-    await writeSecrets(sealed.secrets);
-    return true;
+    return withRegistry(async () => {
+      const { secrets } = await readSecrets();
+      const sealed = await sealSecrets(secrets);
+      if (!sealed.changed) return false;
+      await writeSecrets(sealed.secrets);
+      return true;
+    });
   }
 
   async function writeSecrets(secrets) {
@@ -2552,6 +2578,10 @@ export function createHost(options = {}) {
   }
 
   async function writeSettings(patch) {
+    return withSettings(() => writeSettingsUnlocked(patch));
+  }
+
+  async function writeSettingsUnlocked(patch) {
     const current = await readSettings();
     const ignored = [];
     const rejected = [];
@@ -2686,6 +2716,10 @@ export function createHost(options = {}) {
   }
 
   async function setSessionScope(sessionId, ids) {
+    return withScopes(() => setSessionScopeUnlocked(sessionId, ids));
+  }
+
+  async function setSessionScopeUnlocked(sessionId, ids) {
     const session = String(sessionId || "").trim();
     if (!session) return { error: "a conversation id is required" };
     const registry = await readRegistry();
@@ -2715,6 +2749,10 @@ export function createHost(options = {}) {
    * cleared on purpose does not come back on the next unarchive.
    */
   async function removeSessionScopes(sessionsToDrop) {
+    return withScopes(() => removeSessionScopesUnlocked(sessionsToDrop));
+  }
+
+  async function removeSessionScopesUnlocked(sessionsToDrop) {
     const wanted = new Set(
       (Array.isArray(sessionsToDrop) ? sessionsToDrop : [])
         .map((id) => String(id || "").trim())
@@ -2754,6 +2792,10 @@ export function createHost(options = {}) {
    * conversation back. Park it instead of dropping it.
    */
   async function parkSessionScope(sessionId) {
+    return withScopes(() => parkSessionScopeUnlocked(sessionId));
+  }
+
+  async function parkSessionScopeUnlocked(sessionId) {
     const session = String(sessionId || "").trim();
     if (!session) return null;
     const current = await readScopes();
@@ -2768,6 +2810,10 @@ export function createHost(options = {}) {
 
   /** Hand a parked limit back when its conversation leaves the archive. */
   async function restoreSessionScope(sessionId) {
+    return withScopes(() => restoreSessionScopeUnlocked(sessionId));
+  }
+
+  async function restoreSessionScopeUnlocked(sessionId) {
     const session = String(sessionId || "").trim();
     if (!session) return null;
     const current = await readScopes();
@@ -2782,6 +2828,10 @@ export function createHost(options = {}) {
 
   /** Forget every conversation limit at once, parked ones included. */
   async function clearSessionScopes() {
+    return withScopes(() => clearSessionScopesUnlocked());
+  }
+
+  async function clearSessionScopesUnlocked() {
     const current = await readScopes();
     const removed = Object.keys(current.sessions);
     const parked = Object.keys(current.archived);

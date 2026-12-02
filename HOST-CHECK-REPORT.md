@@ -130,6 +130,36 @@ missing: ['race8wbsv0','race8wbsv1','race8wbsv2','race8wbsv3','race8wbsv4','race
 burst 后目录里没有 `.tmp-` 文件。把 `withRegistry` 临时改回直接调用，三条全部 FAIL
 （`500 EPERM … rename`、`kept 1`、残留临时文件），恢复后 PASS。
 
+### 追加：同一个形状的另外两个文件——`settings.json` 与 `sessions.json`
+
+注册表修完后再往后看，这个形状不止一个文件。`settings.json` 由 `POST /settings`、`/http/start`
+（他会写 `httpPort`）两处读改写；`sessions.json` 由 `POST /scopes`、`/scopes/delete`、`/scopes/clear`
+以及归档/取消归档两个生命周期事件读改写。八条并发实测（`dev/p5.test.mjs` 里的新用例）：
+
+```
+FAIL eight concurrent settings saves all answer 200 — … 500 "EPERM: operation not permitted,
+     rename '…settings.json.tmp-23360-1796224102113-10' -> '…settings.json'" …（2 条 500）
+FAIL eight concurrent settings saves all land in the file —
+     {"allowWrite":false,"textPolicy":"auto","limits":{"sampleRows":20,"maxRows":200},…}   ← 八个字段全部回退
+FAIL eight concurrent limit writes all answer 200 — … 500 "EPERM … sessions.json.tmp-…" …
+FAIL eight concurrent limit writes all reach the file — kept 1: burst-7
+```
+
+- `sessions.json` 的死法更彻底：八个会话只剩一个 —— 这是**最坏的一种丢数据**，因为它安静。
+- 两个文件的 `500` 同样是临时名撞车（`EPERM` 而非 `ENOENT`，因为两个 `rename` 同时在进行），
+  所以计数器那处修复一并护住了它们。
+- 修法：把 `serialQueue()` 抽出来，注册表、`settings`、`sessions` 各拿一条队列
+  （`withRegistry` / `withSettings` / `withScopes`），五个 scopes mutator 与 `writeSettings` 整段入队。
+  `migrateSecrets()`（把旧版本留下的明文口令封好）也进注册表队列 —— 它读 `secrets.json` 再整份写回，
+  读与写之间若有保存加了新口令，那份新口令就会被它的旧副本覆盖掉。
+- 复验：`eight concurrent settings saves all answer 200` / `all land in the file`
+  （`{"allowWrite":true,"textPolicy":"full","limits":{"sampleRows":7,"maxRows":150},"cost":350,
+  "catalog":4200,"disabledTools":["execute_sql"],"auditLog":false}`）、
+  `eight concurrent limit writes all answer 200` / `all reach the file — kept 8`。
+  反向验证（把 `writeSettings` / `setSessionScope` 临时改回直接调用）四条全部 FAIL，恢复后 PASS。
+  `dev/p5.test.mjs` 139 → **144** 项。
+
+
 ---
 
 ## 一、测试结果概览

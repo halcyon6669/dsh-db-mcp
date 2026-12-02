@@ -39,6 +39,17 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **Concurrent settings and conversation-limit saves all land.** The registry was not
+  the only file written that way: `settings.json` and `sessions.json` are each read,
+  patched and written whole by every route that touches them. Eight `POST /settings`
+  released together used to answer eight `200`s and leave a file where seven of the
+  eight fields had quietly reverted — and on Windows two of them also answered
+  `500 EPERM … rename`, because the temporary name collided inside one millisecond.
+  Eight concurrent `POST /scopes` kept one session. Both files now go through the same
+  queue the registry uses, so a read-modify-write is one step; the same bursts now
+  keep all eight fields and all eight sessions. Sealing a plaintext secrets file left
+  by an older build takes the queue too, so it cannot drop a password a save added
+  while it was reading.
 - **Two saves at once no longer lose one of them.** Every registry route reads
   `datasources.json`, changes its own row and writes the whole file back. Node runs one
   statement at a time but `await` yields, so eight `POST /datasources/save` requests

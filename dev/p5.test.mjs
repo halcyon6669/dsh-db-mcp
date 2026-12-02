@@ -250,6 +250,61 @@ try {
   check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
   const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
   check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,catalog,cost,disabledTools,httpEnabled,httpPort,limits,textPolicy,updatedAt', Object.keys(rewritten).join(','))
+  check(
+    'a corrupt file is not resurrected with a partial section',
+    rewritten.limits && rewritten.cost && rewritten.catalog && typeof rewritten.httpPort === 'number',
+    JSON.stringify({ limits: rewritten.limits, cost: rewritten.cost, catalog: rewritten.catalog }),
+  )
+
+  /* Every settings save reads the file, lays its own field over it and writes the
+   * whole document back. Released in the same tick they all read the same copy,
+   * so the last writer used to hand back a file where seven of the eight fields
+   * had quietly reverted. The queue makes the read-modify-write one step. */
+  const settingsBurst = await Promise.all([
+    post('/settings', { allowWrite: true }),
+    post('/settings', { textPolicy: 'full' }),
+    post('/settings', { limits: { maxRows: 150 } }),
+    post('/settings', { limits: { sampleRows: 7 } }),
+    post('/settings', { cost: { slowMs: 350 } }),
+    post('/settings', { catalog: { perTableMs: 4200 } }),
+    post('/settings', { disabledTools: ['execute_sql'] }),
+    post('/settings', { auditLog: false }),
+  ])
+  check(
+    'eight concurrent settings saves all answer 200',
+    settingsBurst.every((item) => item.status === 200),
+    settingsBurst.map((item) => `${item.status} ${JSON.stringify(item.body?.error || '')}`).join(' | '),
+  )
+  const settingsAfterBurst = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  check(
+    'eight concurrent settings saves all land in the file',
+    settingsAfterBurst.allowWrite === true &&
+      settingsAfterBurst.textPolicy === 'full' &&
+      settingsAfterBurst.limits?.maxRows === 150 &&
+      settingsAfterBurst.limits?.sampleRows === 7 &&
+      settingsAfterBurst.cost?.slowMs === 350 &&
+      settingsAfterBurst.catalog?.perTableMs === 4200 &&
+      JSON.stringify(settingsAfterBurst.disabledTools) === JSON.stringify(['execute_sql']) &&
+      settingsAfterBurst.auditLog === false,
+    JSON.stringify({
+      allowWrite: settingsAfterBurst.allowWrite,
+      textPolicy: settingsAfterBurst.textPolicy,
+      limits: settingsAfterBurst.limits,
+      cost: settingsAfterBurst.cost?.slowMs,
+      catalog: settingsAfterBurst.catalog?.perTableMs,
+      disabledTools: settingsAfterBurst.disabledTools,
+      auditLog: settingsAfterBurst.auditLog,
+    }),
+  )
+  await post('/settings', {
+    allowWrite: false,
+    auditLog: true,
+    textPolicy: 'auto',
+    disabledTools: [],
+    limits: { sampleRows: 20, maxRows: 200 },
+    cost: { slowMs: 200 },
+    catalog: { perTableMs: 5000 },
+  })
 
   const before = await get('/scopes')
   check('no conversation limits by default', Array.isArray(before.body.sessions) && before.body.sessions.length === 0)
@@ -348,6 +403,35 @@ try {
      stale one can be removed. Both removals answer with the surviving list. */
   await post('/scopes', { session: 's-1', datasources: ['alpha'] })
   await post('/scopes', { session: 's-2', datasources: ['beta'] })
+
+  /* `sessions.json` is read, changed and written back by every route above, and
+   * an archive event can land while a person is pressing Remove. Eight at once
+   * used to keep only the last one's change. */
+  const scopeBurst = await Promise.all(
+    Array.from({ length: 8 }, (_, index) =>
+      post('/scopes', { session: `burst-${index}`, datasources: ['alpha'] }),
+    ),
+  )
+  check(
+    'eight concurrent limit writes all answer 200',
+    scopeBurst.every((item) => item.status === 200),
+    scopeBurst.map((item) => `${item.status} ${JSON.stringify(item.body?.error || '')}`).join(' | '),
+  )
+  const scopesAfterBurst = await get('/scopes')
+  const burstSessions = scopesAfterBurst.body.sessions.map((item) => item.session).filter((id) => id.startsWith('burst-'))
+  check(
+    'eight concurrent limit writes all reach the file',
+    burstSessions.length === 8,
+    `kept ${burstSessions.length}: ${burstSessions.join(',')}`,
+  )
+  await post('/scopes/delete', { session: 'burst-0' })
+  await post('/scopes/delete', { session: 'burst-1' })
+  await post('/scopes/delete', { session: 'burst-2' })
+  await post('/scopes/delete', { session: 'burst-3' })
+  await post('/scopes/delete', { session: 'burst-4' })
+  await post('/scopes/delete', { session: 'burst-5' })
+  await post('/scopes/delete', { session: 'burst-6' })
+  await post('/scopes/delete', { session: 'burst-7' })
   const removedOne = await post('/scopes/delete', { session: 's-1' })
   check(
     'POST /scopes/delete drops one conversation',
