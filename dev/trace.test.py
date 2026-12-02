@@ -211,6 +211,11 @@ class TraceOnARealDatabase(_Walk):
         result = self._trace("999", entry_table="t_order", entry_column="id")
         self.assertFalse(result["entry"]["picked"])
         self.assertIn("no_entry", [warning["code"] for warning in result["warnings"]])
+        # The advice must not tell a caller who already named the column to name
+        # it; it names what was searched and what to do instead.
+        message = [item["message"] for item in result["warnings"] if item["code"] == "no_entry"][0]
+        self.assertIn("t_order.id", message)
+        self.assertNotIn("name the entry table", message)
 
     # -- limits -----------------------------------------------------------
 

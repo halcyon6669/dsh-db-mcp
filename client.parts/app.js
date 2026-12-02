@@ -1100,7 +1100,10 @@
         }
         setMissing(gaps)
         if (gaps.url || gaps.user || gaps.password) {
-          setError(t('form.requiredHint'))
+          /* SQLite takes a file path and no credentials, so the general "user and
+             password are required" sentence told those users to fill fields the
+             form does not even ask them for. */
+          setError(needsCredentials ? t('form.requiredHint') : t('form.requiredPath'))
           return
         }
         const needsTarget =
@@ -1382,7 +1385,15 @@
               ? h(
                   'span',
                   { className: 'dbmcp-parse ' + (parsed.ok ? 'is-ok' : 'is-bad') },
-                  parsed.ok ? t('form.parseOk') : t('form.parseBad'),
+                  /* "not recognized" alone leaves the reader guessing whether the
+                     shape is wrong or the engine is simply unsupported here. */
+                  parsed.ok
+                    ? t('form.parseOk')
+                    : parsed.code === 'scheme'
+                      ? t('form.parseBadScheme')
+                      : parsed.code === 'jdbc'
+                        ? t('form.parseBadJdbc')
+                        : t('form.parseBad'),
                 )
               : null,
           ),
@@ -1953,14 +1964,19 @@ function groupTables(tables) {
               disabled: pickable.length === 0,
               onChange: toggleAll,
             }),
-            h('span', null, t('import.selectAll')),
-            pickable.length > 0 ? h('span', { className: 'dbmcp-hint' }, `(${pickable.length})`) : null,
+            h('span', null, pickable.length > 0 ? fmt(t('import.selectAllVisible'), { n: pickable.length }) : t('import.selectAll')),
           ),
           h(
             'button',
             { type: 'button', className: 'dbmcp-btn is-primary', disabled: busy || selected.length === 0, onClick: runImport },
             busy ? t('action.importing') : `${t('action.importSelected')} (${selected.length})`,
           ),
+          /* Two counts with two meanings: the box counts what the filter shows,
+             the button counts everything ticked — including rows picked before
+             the filter was typed. Said out loud so 4 next to 2 reads as a fact. */
+          selected.length > 0 && selected.length !== pickable.length
+            ? h('span', { className: 'dbmcp-hint' }, fmt(t('import.selectionNote'), { all: selected.length, shown: pickable.length }))
+            : null,
         ),
         h('p', { className: 'dbmcp-sub' }, t('import.body')),
         all.length === 0
@@ -3525,7 +3541,17 @@ function groupTables(tables) {
 
       const discoverEdges = () => graphAction('/relations/discover', {}, t('notice.discovered'))
 
-      const mineEdges = () => graphAction('/relations/mine', {}, t('notice.mined'))
+      /* The answer carries how much was actually mined. Saying "connections were
+         mined" when nothing new came out of the log reads as if the graph grew. */
+      const mineEdges = async () => {
+        const payload = await graphAction('/relations/mine', {})
+        if (!payload) return
+        const added = Number(payload.imported || 0)
+        setNotice({
+          message: added > 0 ? fmt(t('notice.minedMany'), { n: added }) : t('notice.minedNone'),
+          isError: false,
+        })
+      }
 
       /* The third source of joins: the SQL a project committed. The tool has
          existed since the start but nothing in the panel could reach it, so a
@@ -3818,8 +3844,13 @@ function groupTables(tables) {
           to_column: draft.to_column || '',
           condition: draft.condition || undefined,
           note: draft.note || undefined,
-        }, t('notice.edgeProposed'))
+        })
         if (payload) {
+          /* The server reports `created: false` when the edge was already there
+             and the call only touched it. Saying "added" then is a small lie that
+             makes a reader think the graph grew. */
+          const already = payload.created === false || payload.reopened === true
+          setNotice({ message: already ? t('notice.edgeExisted') : t('notice.edgeProposed'), isError: false })
           setGraphForm(null)
           setGraphOpen('')
         }
@@ -4191,10 +4222,14 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
+            /* A "saved" line left over from an earlier save would sit right beside
+               this refusal and read as if the write had gone through anyway. */
+            setNotice(null)
             setSceneError(`${failure.message || 'save_scene failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
             return
           }
           const saved = (payload && payload.scene) || null
+          setSceneError(null)
           setNotice({ message: fmt(t('scene.saved'), { name }), isError: false })
           setSceneNew(false)
           await loadSceneRows()
@@ -6412,6 +6447,11 @@ function groupTables(tables) {
               t('graph.scanRun'),
             ),
           ),
+          /* The button is disabled on an empty path, and a disabled button that
+             explains nothing reads as a broken button. Say what is missing. */
+          String(graphRoot).trim()
+            ? null
+            : h('p', { className: 'dbmcp-hint' }, t('graph.scanNeedRoot')),
           result
             ? h(
                 'div',
@@ -6686,7 +6726,10 @@ function groupTables(tables) {
                 onChange: (event) => setSceneQuery(event.target.value),
               }),
               sceneCatalogError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, sceneCatalogError) : null,
-              catalogue.length === 0
+              /* With the catalogue unread, "no tables" is a guess — the list is
+                 empty because the read failed, not because the database is bare.
+                 Only the error line is shown then. */
+              catalogue.length === 0 && !sceneCatalogError
                 ? h('p', { className: 'dbmcp-hint' }, sceneCatalog === null ? t('loading') : t('scene.catalogEmpty'))
                 : h(
                     'div',

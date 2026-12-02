@@ -207,6 +207,8 @@ window.__ModuleLoader__.load({
         'form.pastePlaceholder': 'postgresql://user:pass@localhost:5432/app',
         'form.parseOk': 'recognized',
         'form.parseBad': 'not recognized',
+        'form.parseBadScheme': 'not recognized — unsupported engine (PostgreSQL, GaussDB/openGauss, MySQL/MariaDB, Oracle and SQLite only)',
+        'form.parseBadJdbc': 'not recognized — unsupported JDBC driver',
         'form.optional': 'optional',
         'form.sidHint': 'only for the old SID style; wins over the service name when filled',
         'form.untitled': 'Untitled source',
@@ -235,6 +237,7 @@ window.__ModuleLoader__.load({
         'form.schemaBroken': 'The stored password cannot be decrypted any more. Type it again to save it with the current key.',
         'form.invalid': 'Fill the required fields first.',
         'form.requiredHint': 'The connection string, user and password are required: fill them, then save.',
+  'form.requiredPath': 'The database file is required: paste its path (or choose it above), then save.',
         'import.body': 'Reads data-sources.json from the DBeaver workspace and decrypts credentials-config.json when it exists.',
         'import.empty': 'No DBeaver connection found on this machine.',
         'import.file': 'File',
@@ -245,6 +248,8 @@ window.__ModuleLoader__.load({
         'import.noMatch': 'No DBeaver connection matches this filter.',
         'import.matches': '{n} of {total}',
         'import.selectAll': 'Select all',
+        'import.selectAllVisible': 'Select the {n} shown',
+        'import.selectionNote': '{all} ticked overall, {shown} of them currently shown',
         'import.credentialsMissing': 'not present — the password has to be typed in manually later',
         'import.copyReason': 'Copy',
         'import.copyReasonHint': 'Copy this reason, so it can be pasted into an issue',
@@ -455,6 +460,7 @@ window.__ModuleLoader__.load({
         'graph.needRoot': 'Give the project folder first.',
         'graph.scanRun': 'Scan it',
         'graph.scanHint': 'Reads the SQL a Spring Boot project committed: MyBatis mapper XML, @Select and friends, and MyBatis-Plus fragments. Nothing is executed — the files are read, and every join it finds arrives pending.',
+  'graph.scanNeedRoot': 'Pick a project folder first — the scan reads that project’s SQL and nothing else.',
         'graph.scanDone': 'Read {scanned} statement(s), found {mined} join(s), recorded {imported} new edge(s).',
         'graph.scanAmbiguous': '{n} pair(s) the catalog could not orient — add them by hand:',
         'graph.scanUnread': '{n} file(s) could not be read:',
@@ -707,7 +713,8 @@ window.__ModuleLoader__.load({
         'scene.deleted': 'Deleted the scene "{name}".',
         'scene.dirty': 'Unsaved changes',
         'notice.discovered': 'Imported the declared foreign keys.',
-        'notice.mined': 'Mined the audit log for joins — they arrive as pending.',
+        'notice.minedMany': 'Mined {n} join(s) out of the audit log; they arrive as pending.',
+        'notice.minedNone': 'The audit log held no join that is not already in the graph.',
         'notice.verdict': 'Recorded: {verdict}.',
         'verdict.ok': 'Confirmed this step',
         'verdict.tooMany': 'Flagged: too many rows',
@@ -717,6 +724,7 @@ window.__ModuleLoader__.load({
         'notice.conditionCleared': 'Condition cleared.',
         'notice.edgeDeleted': 'Edge deleted.',
         'notice.edgeProposed': 'Join recorded; it starts out pending.',
+        'notice.edgeExisted': 'That join was already in the graph — nothing was added.',
         'header.backToChat': 'Back to chat',
         'form.group': 'Group',
         'form.groupHint': 'Sources sharing a group are listed together',
@@ -927,6 +935,8 @@ window.__ModuleLoader__.load({
         'form.pastePlaceholder': 'postgresql://用户:密码@localhost:5432/库名',
         'form.parseOk': '已识别',
         'form.parseBad': '无法识别',
+        'form.parseBadScheme': '无法识别——不支持这类数据库（仅支持 PostgreSQL、GaussDB/openGauss、MySQL/MariaDB、Oracle、SQLite）',
+        'form.parseBadJdbc': '无法识别——不支持这个 JDBC 驱动',
         'form.optional': '可选',
         'form.sidHint': '仅老式 SID 连接需要；填了会优先用 SID',
         'form.untitled': '未命名数据源',
@@ -955,6 +965,7 @@ window.__ModuleLoader__.load({
         'form.schemaBroken': '已存口令无法再用当前密钥解密，请重新输入一次口令以按新密钥保存。',
         'form.invalid': '请先填写必填字段。',
         'form.requiredHint': '连接串、用户与口令都是必填项：填好之后再保存。',
+  'form.requiredPath': '数据库文件路径是必填项：填上路径（或用上面的选择），再保存。',
         'import.body': '读取 DBeaver 工作区里的 data-sources.json；存在 credentials-config.json 时一并解密口令。',
         'import.empty': '这台机器上没有找到 DBeaver 连接。',
         'import.file': '文件',
@@ -965,6 +976,8 @@ window.__ModuleLoader__.load({
         'import.noMatch': '没有匹配该过滤条件的 DBeaver 连接。',
         'import.matches': '{n} / {total}',
         'import.selectAll': '全选',
+        'import.selectAllVisible': '勾选这 {n} 个',
+        'import.selectionNote': '共勾选 {all} 个，其中 {shown} 个在当前筛选结果里',
         'import.credentialsMissing': '不存在——口令需要稍后手动填写',
         'import.copyReason': '复制',
         'import.copyReasonHint': '复制这条原因，便于贴进 issue',
@@ -1175,6 +1188,7 @@ window.__ModuleLoader__.load({
         'graph.needRoot': '先填项目目录。',
         'graph.scanRun': '开始扫描',
         'graph.scanHint': '读取 Spring Boot 项目里写下的 SQL：MyBatis mapper XML、@Select 之类注解，以及 MyBatis-Plus 片段。不执行任何语句——只读文件，找到的连接一律以「待确认」进入关系图。',
+  'graph.scanNeedRoot': '先选一个项目目录——扫描只读这个项目里的 SQL。',
         'graph.scanDone': '读取 {scanned} 条语句，找到 {mined} 条连接，新增 {imported} 条边。',
         'graph.scanAmbiguous': '有 {n} 对连接无法从目录判断方向——请手动补上：',
         'graph.scanUnread': '有 {n} 个文件读不出来：',
@@ -1427,7 +1441,8 @@ window.__ModuleLoader__.load({
         'scene.deleted': '已删除场景「{name}」。',
         'scene.dirty': '未保存的改动',
         'notice.discovered': '已导入数据库声明的外键。',
-        'notice.mined': '已从审计日志挖掘表间连接——它们以「待确认」状态进入关系图。',
+        'notice.minedMany': '已从审计日志挖掘出 {n} 条连接——它们以「待确认」状态进入关系图。',
+        'notice.minedNone': '审计日志里没有关系图中还没有的连接。',
         'notice.verdict': '已记录：{verdict}。',
         'verdict.ok': '已确认这一步',
         'verdict.tooMany': '已标记：命中过多',
@@ -1437,6 +1452,7 @@ window.__ModuleLoader__.load({
         'notice.conditionCleared': '条件已清除。',
         'notice.edgeDeleted': '边已删除。',
         'notice.edgeProposed': '连接已记录，起始状态为待确认。',
+        'notice.edgeExisted': '这条连接本来就在关系图里——没有新增。',
         'header.backToChat': '返回会话',
         'form.group': '分组',
         'form.groupHint': '同一分组的数据源会列在一起',
@@ -5792,7 +5808,10 @@ window.__ModuleLoader__.load({
         }
         setMissing(gaps)
         if (gaps.url || gaps.user || gaps.password) {
-          setError(t('form.requiredHint'))
+          /* SQLite takes a file path and no credentials, so the general "user and
+             password are required" sentence told those users to fill fields the
+             form does not even ask them for. */
+          setError(needsCredentials ? t('form.requiredHint') : t('form.requiredPath'))
           return
         }
         const needsTarget =
@@ -6074,7 +6093,15 @@ window.__ModuleLoader__.load({
               ? h(
                   'span',
                   { className: 'dbmcp-parse ' + (parsed.ok ? 'is-ok' : 'is-bad') },
-                  parsed.ok ? t('form.parseOk') : t('form.parseBad'),
+                  /* "not recognized" alone leaves the reader guessing whether the
+                     shape is wrong or the engine is simply unsupported here. */
+                  parsed.ok
+                    ? t('form.parseOk')
+                    : parsed.code === 'scheme'
+                      ? t('form.parseBadScheme')
+                      : parsed.code === 'jdbc'
+                        ? t('form.parseBadJdbc')
+                        : t('form.parseBad'),
                 )
               : null,
           ),
@@ -6645,14 +6672,19 @@ function groupTables(tables) {
               disabled: pickable.length === 0,
               onChange: toggleAll,
             }),
-            h('span', null, t('import.selectAll')),
-            pickable.length > 0 ? h('span', { className: 'dbmcp-hint' }, `(${pickable.length})`) : null,
+            h('span', null, pickable.length > 0 ? fmt(t('import.selectAllVisible'), { n: pickable.length }) : t('import.selectAll')),
           ),
           h(
             'button',
             { type: 'button', className: 'dbmcp-btn is-primary', disabled: busy || selected.length === 0, onClick: runImport },
             busy ? t('action.importing') : `${t('action.importSelected')} (${selected.length})`,
           ),
+          /* Two counts with two meanings: the box counts what the filter shows,
+             the button counts everything ticked — including rows picked before
+             the filter was typed. Said out loud so 4 next to 2 reads as a fact. */
+          selected.length > 0 && selected.length !== pickable.length
+            ? h('span', { className: 'dbmcp-hint' }, fmt(t('import.selectionNote'), { all: selected.length, shown: pickable.length }))
+            : null,
         ),
         h('p', { className: 'dbmcp-sub' }, t('import.body')),
         all.length === 0
@@ -8217,7 +8249,17 @@ function groupTables(tables) {
 
       const discoverEdges = () => graphAction('/relations/discover', {}, t('notice.discovered'))
 
-      const mineEdges = () => graphAction('/relations/mine', {}, t('notice.mined'))
+      /* The answer carries how much was actually mined. Saying "connections were
+         mined" when nothing new came out of the log reads as if the graph grew. */
+      const mineEdges = async () => {
+        const payload = await graphAction('/relations/mine', {})
+        if (!payload) return
+        const added = Number(payload.imported || 0)
+        setNotice({
+          message: added > 0 ? fmt(t('notice.minedMany'), { n: added }) : t('notice.minedNone'),
+          isError: false,
+        })
+      }
 
       /* The third source of joins: the SQL a project committed. The tool has
          existed since the start but nothing in the panel could reach it, so a
@@ -8510,8 +8552,13 @@ function groupTables(tables) {
           to_column: draft.to_column || '',
           condition: draft.condition || undefined,
           note: draft.note || undefined,
-        }, t('notice.edgeProposed'))
+        })
         if (payload) {
+          /* The server reports `created: false` when the edge was already there
+             and the call only touched it. Saying "added" then is a small lie that
+             makes a reader think the graph grew. */
+          const already = payload.created === false || payload.reopened === true
+          setNotice({ message: already ? t('notice.edgeExisted') : t('notice.edgeProposed'), isError: false })
           setGraphForm(null)
           setGraphOpen('')
         }
@@ -8883,10 +8930,14 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
+            /* A "saved" line left over from an earlier save would sit right beside
+               this refusal and read as if the write had gone through anyway. */
+            setNotice(null)
             setSceneError(`${failure.message || 'save_scene failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
             return
           }
           const saved = (payload && payload.scene) || null
+          setSceneError(null)
           setNotice({ message: fmt(t('scene.saved'), { name }), isError: false })
           setSceneNew(false)
           await loadSceneRows()
@@ -11104,6 +11155,11 @@ function groupTables(tables) {
               t('graph.scanRun'),
             ),
           ),
+          /* The button is disabled on an empty path, and a disabled button that
+             explains nothing reads as a broken button. Say what is missing. */
+          String(graphRoot).trim()
+            ? null
+            : h('p', { className: 'dbmcp-hint' }, t('graph.scanNeedRoot')),
           result
             ? h(
                 'div',
@@ -11378,7 +11434,10 @@ function groupTables(tables) {
                 onChange: (event) => setSceneQuery(event.target.value),
               }),
               sceneCatalogError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, sceneCatalogError) : null,
-              catalogue.length === 0
+              /* With the catalogue unread, "no tables" is a guess — the list is
+                 empty because the read failed, not because the database is bare.
+                 Only the error line is shown then. */
+              catalogue.length === 0 && !sceneCatalogError
                 ? h('p', { className: 'dbmcp-hint' }, sceneCatalog === null ? t('loading') : t('scene.catalogEmpty'))
                 : h(
                     'div',

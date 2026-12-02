@@ -1056,15 +1056,21 @@ def trace(
         "candidates": tried,
     }
     if picked is None:
-        warnings.append(
-            {
-                "code": "no_entry",
-                "message": (
-                    f"no column held {text!r} in any table worth probing — "
-                    "name the entry table and column if you know where it lives"
-                ),
-            }
-        )
+        # The advice has to match what the caller already did: telling someone who
+        # named the table and column to "name the entry table and column" is a
+        # dead end — their value simply is not in that column.
+        if entry_table or entry_column:
+            where = ".".join(part for part in (entry_table, entry_column) if part)
+            message = (
+                f"no row held {text!r} in {where} — check the value, "
+                "or clear the entry table and column to let every column be probed"
+            )
+        else:
+            message = (
+                f"no column held {text!r} in any table worth probing — "
+                "name the entry table and column if you know where it lives"
+            )
+        warnings.append({"code": "no_entry", "message": message})
         # Even with no graph entry an alias-only scene can still resolve the
         # input key, and a refused alias lookup still needs the same approval
         # gate as a walked edge. Carry the decision through this path too.
