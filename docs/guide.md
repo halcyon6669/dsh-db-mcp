@@ -147,17 +147,24 @@ and fills type, host, port, database/service, name and identifier as you paste. 
 derived values only appear under **More settings** — name, group and identifier in one
 row, then the engine, the connection fields and the read-only switch.
 
-The connection string, the user and the password are required for every engine but
-SQLite (which needs only the file): saving with one of them empty stops at the form,
-marks the empty field in red and leaves your typing alone. **Test** sits next to
-**Save** and runs the login without saving anything, reporting the result above the
-buttons. Editing an existing source may leave the password empty — that keeps the
-stored one.
+The paste box is the fast path, not a second required field. A source is complete as
+soon as its structured fields say where to connect — the file for SQLite, the host and
+the database for everything else — so typing straight into **More settings** works,
+and **Test** judges the same thing **Save** does. What is still refused is a form that
+says nowhere: saving with nothing filled in stops at the form, marks the first empty
+field in red and leaves your typing alone. User and password follow the engine: SQLite
+takes neither, and the others can keep a stored password (editing a source may leave
+it empty). **Test** sits next to **Save** and runs the login without saving anything,
+reporting the result above the buttons.
 
 One endpoint may exist only once: the same host, port, database and user (SQLite: the
 same file) cannot be added twice. A second attempt comes back as `409` and names the
 row that already holds it, so the agent never sees two indistinguishable sources. The
-import screen enforces the same rule.
+import screen enforces the same rule. Reusing an identifier that is already taken is
+a different case, and a sharper one: saving under it *and* pointing it somewhere else
+is refused with `409 would_overwrite`, so the page asks before replacing a source
+rather than quietly changing what an existing one connects to. Renaming a source, a
+new password or a flipped read-only switch keep the target and need no confirmation.
 
 The footer repeats where a saved source goes: it is live in the panel at once and
 registered with the local MCP server, so the agent can use it without a restart.
