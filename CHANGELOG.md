@@ -39,6 +39,24 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **Pressing confirm on the overwrite question now actually saves.** The question's
+  answer was stored in component state, which is applied on the next render — so the
+  save it triggered read the previous value, sent no `overwrite` flag, and came back
+  `409` on the very page that had just asked the user to approve the replacement.
+  The approval now travels to the save as an argument, through the writable and DDL
+  questions that sit between them.
+- **Two refusals that share `existingId` no longer share a sentence.** The duplicate
+  complaint says "this connection and user are already in use, open that row"; the
+  overwrite conflict says "that id belongs to a source pointing somewhere else". The
+  panel showed the first one for both, which told the user to do the opposite of what
+  the refusal meant. It now branches on `code`, and `would_overwrite` has copy of its
+  own in both languages.
+- **A source filled in under "more settings" can be saved.** The save demanded a
+  connection string even when the structured fields already said where to connect, so
+  a source built field by field could be tested but never kept — and the complaint
+  named the SQLite path, which was already filled in. The paste box is now required
+  only when it is the one thing that could have supplied the address, the same rule
+  the Test button already used.
 - **A save can no longer take over another source by id.** Saving under an id that
   already exists and points at a different connection replaced that row wholesale —
   another type, another host, another password — behind an ordinary-looking `200`.

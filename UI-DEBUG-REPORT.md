@@ -36,6 +36,17 @@
 
 第 3、4、5 条（错误本地化不统一、点名后 still 不展示 `entry.candidates` 的原因、`too_many` 与「连错列」措辞）属本地化与措辞打磨，留待 i18n 专项。
 
+### 第三轮：自查上一轮改动，发现两个由修复引入的缺陷（2026-12-02 晚）
+
+前两轮改了很多面板代码，所以这一轮回头审自己的改动，真机复现出两条：
+
+| 缺陷 | 现象 | 根因 | 修法与守护 |
+| --- | --- | --- | --- |
+| **覆盖门点了确认仍然失败** | 新建页复用已存在 id → 危险确认 → 点「确认」→ 服务端回 `409`，提示「已经存在，而且指向另一个连接」——先让用户批准替换，再拒绝替换 | 门的 `run` 里 `setOverwriteFor(typedId)` 是异步 state，同一 tick 调用的 `submit(true)` 一路走到 `doSubmit` 读到的仍是旧值 `''`，body 里 `overwrite` 发的是 `false` | 批准改为**参数**传递：`submit(true)` → `askDdlIfWidening(overwriteOk)` → `doSubmit(overwriteOk)`，body 用 `Boolean(editing) \|\| overwriteOk === true \|\| overwriteFor === draft.id.trim()`。`render.test` 三条断言钉住（确认按钮重新提交、批准穿过两道权限门、body 真的带上） |
+| **手工填的表单存不进去** | 只填「更多设置」（类型/文件名/标识符）→「测试」能跑通 →「保存」被拦，还提示「数据库文件路径是必填项」（该字段明明已填） | `submit()` 的 `gaps.url = !raw.trim()` 无条件要求「连接串」文本框，而 `testDraft()` 只按结构化字段判断完整性——两条路径标准不一致 | `gaps.url = !raw.trim() && incomplete`：连接串只在它是否是唯一可能提供地址的东西时才必填（与测试按钮同一套规则）；提示语也回到 `form.invalid`。`render.test` 两条断言钉住 |
+
+同轮还修掉一处文案反义：两条 `409` 共用 `existingId`，撞 id 覆盖的那条复用了 `form.duplicate` 的「同一个地址和用户已经存在，直接用那一条即可」——意思正好说反。现在按 `code` 分流，`would_overwrite` 有独立文案（`form.overwriteRefused`）与独立错误码翻译（`code.wouldOverwrite`）。
+
 ---
 
 ## 一、必须修（用户会拿到错误结论 / 功能不可用）

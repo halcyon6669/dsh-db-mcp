@@ -29,7 +29,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /python/env` · `GET /python/status` | interpreter, venv path, installed driver versions |
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
-| `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409`. Saving under an id that already exists **and** pointing it somewhere else is refused with `409 would_overwrite` unless the body carries `overwrite: true`; a rename, a new password or a flipped flag keeps the target and needs no flag |
+| `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409`. Saving under an id that already exists **and** pointing it somewhere else is refused with `409 would_overwrite` unless the body carries `overwrite: true`; a rename, a new password or a flipped flag keeps the target and needs no flag. A source is complete once its structured fields say where to connect, so the panel's paste box is never a second required field |
 | `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `scenes/`, `catalog/`); the response lists what it removed under `forgotten` |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
@@ -104,7 +104,7 @@ uses.
 | 403 | `Origin` present and different from `Host` |
 | 404 | unknown route, unknown datasource (`unknown datasources: …`), unknown group |
 | 405 | method not GET/HEAD/POST |
-| 409 | a source already uses this host + port + database + user; the body carries `existingId` |
+| 409 | a source already uses this host + port + database + user; the body carries `existingId`. The same status with `code: "would_overwrite"` means the id is taken by a source pointing somewhere else — one `existingId`, two different problems, told apart by that code |
 | 500 | unexpected failure, including a Host module that failed to load |
 | 503 | not "try again in a moment": the Python server is not ready yet — including the window right after `/mcp/restart`, where the old child has stopped and the new one is still booting. The body carries `code: "restarting"`. A failure the server cannot recover from by waiting is still `500` |
 
