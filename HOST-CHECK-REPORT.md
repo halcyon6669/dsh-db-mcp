@@ -23,6 +23,36 @@
 
 第三节 10 条“非缺陷但值得注意”里，第 8 条（`/trace` 先连库后校验）已一并修掉（空 `value` → **400 `value is required`**，不再白等 10 秒），第 1 条（`disabledTools` 不拦 `/mcp/call`/HTTP 端点）经复核是 `docs/reference.md:92` 明示的设计，保持原样。
 
+### 追加：第三节第 5 条（同步阻塞）也已修掉
+
+`docs/reference.md` 里“一个慢工具堵住全部工具”不是理论问题：FastMCP 对同步函数直接在事件循环里调用
+（`mcp/server/fastmcp/utilities/func_metadata.py:112-115`），21 个工具全是同步 `def`，所以一次 10 秒的
+连接尝试期间，连 `list_datasources`（正常几微秒）都要排队。
+
+修法：`server/main.py` 新增 `_offload_blocking_tools()`，在 `mcp.run()` 之前把每个 `Tool` 换成
+`anyio.to_thread.run_sync` 包装（`tool.fn = _offloaded; tool.is_async = True`）。`fn_metadata` 独立于
+`fn`，所以参数 schema 一个字没变；模块级函数仍是同步的，`dev/main.test.py` 里那一百多处直接调用不用改。
+
+工具能并发了，写路径就必须自己管好自己，所以同一批改了：
+- `server/store.py` 新增 `document_lock(path)`（每文件一把 `RLock`）与 `write_document()`（`mkstemp`
+  唯一临时名 + `os.replace` + `chmod 0600`）；`relations.save` / `scenes.save` / `save_catalog` 都改走它。
+- `relations` 的 `note_timings`/`propose`/`import_edges`/`feedback`/`set_condition`/`delete_edge` 与
+  `scenes` 的 `save_scene`/`delete_scene` 整体加锁，否则「读—改—写」会互相覆盖。
+- `main._remember_catalog`、`bundle_cli._write_catalog` 的读改写也包进同一把锁。
+
+复验（真机 7727，两条传输各一次）：
+
+| 场景 | 修复前 | 修复后 |
+| --- | --- | --- |
+| `list_tables(trace-demo)` 耗时 | 10538ms | 10542ms（连不上还是 10 秒，符合预期） |
+| 同上期间发出的 `list_datasources`（stdio 桥 `/mcp/call`） | **10232ms** | **6ms** |
+| 同上期间发出的 `list_datasources`（HTTP 端点 8765） | — | **5ms** |
+
+丢更新对照（8 线程 × 40 次 propose，共 320 条边）：**加锁 320/320，不加锁只剩 40 条**，并伴随大量
+`PermissionError: [WinError 5] …tmp -> racy.json`。`dev/main.test.py` 新增 6 条用例守住这两件事
+（95 → 101），其中“慢工具不堵快工具”必须比较**两次调用谁先结束**（`slow_done - fast_done > 0.2`）：
+只测总耗时永远等于慢调用本身，无论卸载与否都会通过。
+
 ---
 
 ## 一、测试结果概览
