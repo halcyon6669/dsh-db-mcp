@@ -194,12 +194,25 @@ proposals lost to a concurrent import: 60/60
 
 前五轮修的都是「同一份文件被并发读改写」，修法都是 `store.document_lock`。直到自查才注意到
 它一直是个 `threading.RLock`：**它只保护一个解释器里的线程**。而一个运行时目录在真实部署里
-由两个 Python 进程服务：
+被**每个客户端各一个进程**同时服务，不止两个：
 
 - Host 的 stdio MCP 子进程（面板自己的调用走这条）；
-- `--http` 启动的 MCP 服务（外部客户端走这条，`server/main.py` 的 `--http`）。
+- 每个外部客户端自己拉起的 stdio 子进程（Claude Desktop、Claude Code、Codex、编辑器……
+  几家就连几份，各自 `spawn` 一个 `main.py`）；
+- `--http` 启动的 MCP 服务（`server/main.py --http`），如果页面开了那个端点。
 
-两边都能对同一个 `relations/<id>.json` 做「读 → 改 → 写」。谁后写，谁发布的文档里就没有对方的边。
+实测这台机器上同时活着 4 个相关的 python.exe：
+
+```
+pid 18664 [HTTP]  <- parent 28540 (DeepSeek Harness.exe)   8765 端点
+pid 32224 [HTTP]  <- parent 18664 (python.exe)
+pid 31512 [stdio] <- parent 28540 (DeepSeek Harness.exe)   DSH 自己的 stdio
+pid 18980 [stdio] <- parent 31512 (python.exe)
+（更早一轮还看到 pid 27812 [stdio] <- parent 18980，其祖父进程是 claude.exe）
+```
+
+它们都能对同一个 `relations/<id>.json` 做「读 → 改 → 写」。谁后写，谁发布的文档里就没有
+对方的边。这也是为什么修法必须是**文件锁**而非「再加一把进程内锁」。
 
 先在临时目录用 4 个 `multiprocessing` 进程各 60 次读改写验证机制：
 
@@ -217,6 +230,15 @@ edges expected 240, kept 193 (host 96, http 97), lost: 47
 两次 `Get-CimInstance Win32_Process` 确认是**两个独立 python.exe**（`[stdio]` 与 `[HTTP]`），
 不是同进程多线程。47 条边静默消失，没有任何报错、任何错误码、审计里也看不出来。
 
+补一条三路复验（`.threeway.mjs`：两个 `--http` 服务 + 一个 stdio 子进程，各 40 次
+`propose_relation`，同一个临时 runtime），证明这是**任意 N 个进程**的事而不是「两个」：
+
+```
+writers: http:8811 + http:8812 + stdio, 40 rounds each
+total=120  a=40  b=40  c=40  (expected 40 each, 120 total)
+RESULT: nothing lost
+```
+
 - 修法：新增 `store.file_lock(path)` —— Windows 用 `msvcrt.locking`、POSIX 用 `fcntl.flock`
   （把 `_connect_health_file_lock` 里已经成熟的写法抽成通用件）。
   `document_lock` 改成**线程锁 + 文件锁成对**，并用线程本地深度做可重入：
@@ -224,7 +246,8 @@ edges expected 240, kept 193 (host 96, http 97), lost: 47
 - 取锁失败不抛异常，降级为「不加锁继续」：`write_document` 的原子替换仍能保证文档不撕裂，
   不该因为一个锁文件建不出来就把可用安装变成砖（与 `_connect_health_file_lock` 的判断一致）。
 - 复验：`.xproc.py` 240/240 丢失 0；真机 `.xproc_live2.mjs` **240/240（host 120 + http 120）、
-  lost 0**（重启两个进程加载新代码：`/mcp/restart` → pid 32516，`/http/stop`+`/http/start` → pid 18664）。
+  lost 0**（重启两个进程加载新代码：`/mcp/restart` → pid 32516，`/http/stop`+`/http/start` → pid 18664）；
+  三路（2 个 HTTP + 1 个 stdio）**120/120**。
 - `dev/store.test.py` 40 → **46** 项，新增 `class LockedWrites`：锁文件位置、4 进程 × 40 次读改写
   一条不丢、锁释放后下一轮仍能拿到、突发写不留临时文件、嵌套取锁不假死（带 20 秒超时的线程）、
   锁文件打不开时正文照常执行。反向验证（把 `with file_lock(...)` 换成 `nullcontext()`）三条 FAIL，
