@@ -178,8 +178,27 @@ try {
   check('python env reports the venv path it looked at', typeof env.body.venvDir === 'string' && env.body.venvDir.endsWith('.venv'))
   check('requirements file is found', env.body.requirementsPresent === true)
 
+  /* A switch is a boolean. A value that is not one is a mistake in the caller,
+     and quietly reading it as "off" turns a typo into a plugin-wide write ban;
+     it is refused instead, and the stored value is left alone. */
+  const beforeBad = await get('/settings')
   const bad = await post('/settings', { allowWrite: 'yes' })
-  check('non-boolean allowWrite is coerced off', bad.body.settings.allowWrite === false)
+  check('a non-boolean switch is refused', bad.status === 400, `status=${bad.status}`)
+  check('the refusal names the field', /allowWrite/.test(String(bad.body?.error || '')), JSON.stringify(bad.body?.error))
+  check('the refusal carries a code the panel can translate', bad.body?.code === 'bad_setting', JSON.stringify(bad.body?.code))
+  check('the stored switch is left alone', bad.body?.settings?.allowWrite === beforeBad.body?.settings?.allowWrite)
+
+  /* The same hand for the numbers: a value out of range is refused rather than
+     clamped, because a silently clamped limit is a limit nobody can reason about. */
+  const badLimit = await post('/settings', { limits: { maxRows: 0 } })
+  check('an out-of-range limit is refused', badLimit.status === 400 && /limits\.maxRows/.test(String(badLimit.body?.error || '')), JSON.stringify(badLimit.body?.error))
+  const badText = await post('/settings', { textPolicy: 'sometimes' })
+  check('an unknown text policy is refused', badText.status === 400 && /textPolicy/.test(String(badText.body?.error || '')), JSON.stringify(badText.body?.error))
+  const notAnObject = await post('/settings', { cost: 'fast' })
+  check('a non-object section is refused', notAnObject.status === 400 && /cost/.test(String(notAnObject.body?.error || '')), JSON.stringify(notAnObject.body?.error))
+  /* A partial patch is still a patch: fields it does not mention keep their value. */
+  const partial = await post('/settings', { limits: { maxRows: 90 } })
+  check('a partial limit patch is accepted', partial.status === 200 && partial.body?.settings?.limits?.maxRows === 90, JSON.stringify(partial.body?.settings?.limits))
 
   /* Saving one field used to rewrite the file from a fixed field list, which
      deleted anything this release does not know about — a knob a newer version

@@ -2193,15 +2193,57 @@ export function createHost(options = {}) {
   const ROW_LIMIT_DEFAULTS = { sampleRows: 20, maxRows: 200 };
   const ROW_LIMIT_CAPS = { sampleRows: 200, maxRows: 2000 };
 
-  function rowLimits(value) {
+  /* One numeric setting out of a patch.
+   *
+   * An out-of-range value used to be replaced by the fallback without a word, so
+   * a caller that sent `maxRows: -3` or `totalMs: "abc"` got a 200 and a file
+   * that disagreed with the request. `rejected` collects the fields a write
+   * actually named and could not use, and the route turns that into a 400. The
+   * read path passes no `rejected` and keeps falling back silently, because a
+   * hand-edited file still has to load.
+   *
+   * Only a key the patch names is judged. A partial patch leaves every other
+   * value alone, so an absent key is never an error — the panel saves one field
+   * at a time and a request that resets three settings it never mentioned would
+   * be a trap. */
+  function numberField(source, key, low, high, fallback, label, rejected) {
+    if (!(key in source)) return fallback;
+    const given = source[key];
+    const raw =
+      typeof given === "number"
+        ? given
+        : typeof given === "string" && given.trim() !== ""
+          ? Number(given)
+          : NaN;
+    if (Number.isInteger(raw) && raw >= low && raw <= high) return raw;
+    if (rejected) rejected.push(`${label} must be a whole number from ${low} to ${high}`);
+    return fallback;
+  }
+
+  /* A patch field that should be an object but arrived as a string would read as
+     "no keys named", which means every value back to its fallback — a write that
+     silently resets four settings. Report the field and leave the stored object
+     alone instead. */
+  function objectPatch(value, label, rejected) {
+    if (value === undefined) return undefined;
+    if (value && typeof value === "object" && !Array.isArray(value)) return value;
+    rejected.push(`${label} must be an object`);
+    return undefined;
+  }
+
+  function rowLimits(value, rejected) {
     const source = cleanRecord(value);
     const limits = {};
     for (const key of Object.keys(ROW_LIMIT_DEFAULTS)) {
-      const raw = Number(source[key]);
-      limits[key] =
-        Number.isInteger(raw) && raw >= 1 && raw <= ROW_LIMIT_CAPS[key]
-          ? raw
-          : ROW_LIMIT_DEFAULTS[key];
+      limits[key] = numberField(
+        source,
+        key,
+        1,
+        ROW_LIMIT_CAPS[key],
+        ROW_LIMIT_DEFAULTS[key],
+        `limits.${key}`,
+        rejected,
+      );
     }
     return limits;
   }
@@ -2228,16 +2270,20 @@ export function createHost(options = {}) {
     bigTableRows: [1000, 1000000000],
   };
 
-  function costSettings(value) {
+  function costSettings(value, rejected) {
     const source = cleanRecord(value);
     const cost = {};
     for (const key of Object.keys(COST_DEFAULTS)) {
-      const raw = Number(source[key]);
       const [low, high] = COST_CAPS[key];
-      cost[key] =
-        Number.isInteger(raw) && raw >= low && raw <= high
-          ? raw
-          : COST_DEFAULTS[key];
+      cost[key] = numberField(
+        source,
+        key,
+        low,
+        high,
+        COST_DEFAULTS[key],
+        `cost.${key}`,
+        rejected,
+      );
     }
     return cost;
   }
@@ -2306,20 +2352,26 @@ export function createHost(options = {}) {
     return rules;
   }
 
-  function catalogLimits(value) {
+  function catalogLimits(value, rejected) {
     const source = cleanRecord(value);
     const { defaults, bounds } = catalogLimitSource();
     const catalog = {};
     for (const key of Object.keys(defaults)) {
-      const raw = Number(source[key]);
-      const pair = Array.isArray(bounds[key]) ? bounds[key] : null;
       const fallback = Number(defaults[key]);
+      const pair = Array.isArray(bounds[key]) ? bounds[key] : null;
       if (!pair || pair.length !== 2) {
         catalog[key] = fallback;
         continue;
       }
-      const [low, high] = pair;
-      catalog[key] = Number.isInteger(raw) && raw >= low && raw <= high ? raw : fallback;
+      catalog[key] = numberField(
+        source,
+        key,
+        pair[0],
+        pair[1],
+        fallback,
+        `catalog.${key}`,
+        rejected,
+      );
     }
     return catalog;
   }
@@ -2421,9 +2473,21 @@ export function createHost(options = {}) {
     return current;
   }
 
+  /* A text policy the plugin does not know is refused like a bad boolean. It used
+     to fall back to "auto", which reads as a setting that was applied when it was
+     not — and "auto" is not a harmless default to land on, since it is the one
+     that truncates long cells. */
+  function policySetting(patch, current, rejected) {
+    if (patch.textPolicy === undefined) return current.textPolicy;
+    if (TEXT_POLICIES.includes(patch.textPolicy)) return patch.textPolicy;
+    rejected.push("textPolicy");
+    return current.textPolicy;
+  }
+
   async function writeSettings(patch) {
     const current = await readSettings();
     const ignored = [];
+    const rejected = [];
     const port = Number(
       patch.httpPort === undefined ? current.httpPort : patch.httpPort,
     );
@@ -2434,6 +2498,13 @@ export function createHost(options = {}) {
     ) {
       return null;
     }
+    /* A partial object patch keeps the values it does not mention; the panel
+       saves one field at a time, and resetting the others on every keystroke
+       would be a trap. A patch that is not an object at all is refused instead of
+       being read as "no keys named", which would have reset all of them. */
+    const limitsPatch = objectPatch(patch.limits, "limits", rejected);
+    const costPatch = objectPatch(patch.cost, "cost", rejected);
+    const catalogPatch = objectPatch(patch.catalog, "catalog", rejected);
     const rebuilt = {
       allowWrite: booleanSetting(patch, "allowWrite", current.allowWrite, ignored),
       auditLog: booleanSetting(patch, "auditLog", current.auditLog, ignored),
@@ -2455,24 +2526,23 @@ export function createHost(options = {}) {
               .map((name) => name.trim())
               .slice(0, 32),
       limits: rowLimits(
-        patch.limits === undefined ? current.limits : patch.limits,
+        limitsPatch === undefined
+          ? current.limits
+          : { ...current.limits, ...limitsPatch },
+        rejected,
       ),
-      textPolicy: textPolicy(
-        patch.textPolicy === undefined ? current.textPolicy : patch.textPolicy,
-      ),
-      /* A partial cost patch keeps the thresholds it does not mention: the panel
-         saves one field at a time, and resetting the other three to their
-         defaults on every keystroke would be a trap. */
+      textPolicy: policySetting(patch, current, rejected),
       cost: costSettings(
-        patch.cost === undefined
+        costPatch === undefined
           ? current.cost
-          : { ...current.cost, ...cleanRecord(patch.cost) },
+          : { ...current.cost, ...costPatch },
+        rejected,
       ),
-      /* Same partial-patch rule for the catalog refresh limits. */
       catalog: catalogLimits(
-        patch.catalog === undefined
+        catalogPatch === undefined
           ? current.catalog
-          : { ...current.catalog, ...cleanRecord(patch.catalog) },
+          : { ...current.catalog, ...catalogPatch },
+        rejected,
       ),
       httpPort: port,
       updatedAt: isoNow(),
@@ -2481,7 +2551,7 @@ export function createHost(options = {}) {
     await writeJsonAtomic(settingsFile, next, 0o600);
     // The caller (panel, CLI) gets the normalized view it asked about; the extra
     // keys only ever live in the file.
-    return { ...rebuilt, file: settingsFile, error: null, ignored };
+    return { ...rebuilt, file: settingsFile, error: null, ignored, rejected };
   }
 
   const scopesFile = join(dir, SCOPES_FILE);
@@ -5020,6 +5090,19 @@ export function createHost(options = {}) {
           return sendJson(response, 400, {
             ok: false,
             error: `${settings.ignored.join(", ")} must be true or false`,
+            code: "bad_setting",
+            settings,
+          });
+        }
+        /* Same rule for the numbers. These used to be clamped to the fallback in
+           silence, so `{"limits":{"maxRows":-3}}` answered 200 while the file
+           kept 200 — the caller had no way to know its value was dropped. Nothing
+           was written for the rejected field: `writeSettings` laid the old value
+           over the patch, so the 400 describes what the stored file already is. */
+        if (settings.rejected && settings.rejected.length > 0) {
+          return sendJson(response, 400, {
+            ok: false,
+            error: settings.rejected.join("; "),
             code: "bad_setting",
             settings,
           });
