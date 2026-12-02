@@ -738,9 +738,42 @@ def apply_import(profile: dict, result: dict) -> dict:
 
 
 def _apply_import_locked(profile: dict, result: dict) -> dict:
-    """The commit itself, run with the import lock held."""
+    """The commit itself, run with the import lock held.
+
+    Two locks are in play and they were not the same lock, which is how a whole
+    bundle used to swallow a single proposal: `relations.propose` takes
+    `store.document_lock(graph)` and does load → edit → save, while this function
+    took only `*.bundle.lock` and then replaced both files with documents computed
+    from an earlier read. A proposal that landed in between was simply gone — 60
+    out of 60 rounds reproduced it.
+
+    So this holds both document locks across the check and the replace. Ordering
+    is fixed (graph before scenes) and no mutator ever takes two, so there is no
+    cycle. With the locks held, a concurrent propose either finishes first (its
+    edge is in the documents we are about to publish, so the revision no longer
+    matches and the import is refused) or waits and lands on top of ours.
+    """
     rpath = relations.path_of(profile)
     spath = scenes.path_of(profile)
+    with store.document_lock(rpath), store.document_lock(spath):
+        # The plan was computed from a snapshot. If a proposal, a confirmation or
+        # a scene save landed between that read and now, publishing the plan's
+        # documents would erase it. Refusing is the honest answer: the caller
+        # previews again and sees the join it was about to drop.
+        claimed = result.get("revision")
+        if claimed:
+            current = _revision(relations.load(profile), scenes.load(profile))
+            if str(claimed) != current:
+                raise store.StoreError(
+                    "stale_preview",
+                    "the graph changed since the preview",
+                    "look at the new preview and confirm it again",
+                )
+        return _publish_documents(rpath, spath, result)
+
+
+def _publish_documents(rpath: Path, spath: Path, result: dict) -> dict:
+    """Write both documents and swap them in, with both document locks held."""
     originals = {}
     for path in (rpath, spath):
         try:
@@ -787,6 +820,10 @@ def undo_import(profile: dict, import_id: str) -> dict:
         raise store.StoreError("user_error", "there is no import to undo", "choose an import from the sharing page")
     rdoc = copy.deepcopy(relations.load(profile))
     sdoc = copy.deepcopy(scenes.load(profile))
+    # The same snapshot fingerprint `import_bundle` reports: `apply_import` replays
+    # it under both document locks and refuses if anything landed in between, so an
+    # undo cannot silently drop a join proposed while the panel was asking.
+    revision = _revision(rdoc, sdoc)
     edges_before = list(rdoc.get("edges", []))
     scenes_before = list(sdoc.get("scenes", []))
     rdoc["edges"] = [edge for edge in edges_before if edge.get("importId") != import_id]
@@ -803,6 +840,7 @@ def undo_import(profile: dict, import_id: str) -> dict:
         "relationsDoc": rdoc,
         "scenesDoc": sdoc,
         "importId": import_id,
+        "revision": revision,
         "removedEdges": removed_edges,
         "removedScenes": removed_scenes,
         # Kept for readers that describe the resulting documents; the counts

@@ -159,6 +159,36 @@ FAIL eight concurrent limit writes all reach the file — kept 1: burst-7
   反向验证（把 `writeSettings` / `setSessionScope` 临时改回直接调用）四条全部 FAIL，恢复后 PASS。
   `dev/p5.test.mjs` 139 → **144** 项。
 
+### 追加：第五个写者不同形状——分享页确认会吞掉刚提的那条边
+
+前四个写者都是「同一个文件被读改写」，第五个不是：`bundle.apply_import` 从来不读当前文件，
+它把**预览时算好的两份完整文档**直接 `os.replace` 覆盖上去。它持的锁是 `*.bundle.lock`
+（`O_CREAT|O_EXCL` 真文件锁），而 `relations.propose` / `feedback` / `scenes.save_scene`
+持的是 `store.document_lock(graph)` / `(scenes)` —— **两把不同的锁护同一个文件**，谁也看不见谁。
+
+探针（每轮复位成空文档，两个线程用 `threading.Barrier` 同时起跑）：
+
+```
+proposals lost to a concurrent import: 60/60
+```
+
+一条都没保住，而且不报错、不回滚、审计里也看不出异常 —— 用户在分享页点「正式导入」，
+他刚在关系图里确认的那条边就消失了。
+
+- 修法：`_apply_import_locked` 先取 `store.document_lock(rpath)` + `store.document_lock(spath)`
+  再比对指纹、再发布；锁序固定「关系图先、场景后」，且没有任何 mutator 会同时取两把，所以无环。
+  原有的写盘/替换/失败回滚抽成 `_publish_documents()`，仍在两把锁内执行。
+- 持锁后的两种结局都是对的：并发 `propose` 要么先完成（它的边已在我们要发布的文档里，
+  指纹不再匹配 → 导入按 `stale_preview` 被拒，用户重新预览就能看见那条边），
+  要么排在后面、在我们写完的文档上再改一次。
+- `undo_import` 同样补了 `revision`：撤销也是「算好两份文档再覆盖」，不比对指纹一样会吞掉
+  面板询问期间新提的边（新用例覆盖了这条）。
+- 复验：`proposals lost to a concurrent import: 0/60`（异常是预期的 `stale_preview`）。
+  `dev/bundle.test.py` 61 → **65** 项，四条新用例：导入期间落的提案必须被拒且保留、
+  预览之后被拒绝的边不能被过期计划重新发布、撤销的 plan 带 12 位指纹、
+  撤销期间落的提案必须被拒且保留。反向验证（把 `claimed = result.get("revision")`
+  临时改成 `claimed = None`）三条全 FAIL，恢复后 65/65 OK。
+
 
 ---
 

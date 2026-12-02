@@ -39,6 +39,18 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **Confirming a shared graph no longer deletes an edge the panel just added.**
+  `apply_import` computed a whole new pair of documents from the preview and swapped
+  them in while holding only `*.bundle.lock`, while `propose`, `feedback` and
+  `save_scene` hold the document locks and do their own load-edit-save. Two different
+  locks over one file means neither sees the other: an edge proposed between preview
+  and confirm was replaced by the plan's snapshot without a word. Sixty rounds out of
+  sixty lost the proposal. The import now takes both document locks, in one fixed
+  order (graph, then scenes) that no other caller takes, and refuses with
+  `stale_preview` when the graph's revision fingerprint no longer matches the one the
+  preview reported — the caller previews again and sees the join it was about to drop.
+  Undo carries its own revision for the same reason, so withdrawing an import cannot
+  bury a rejection made while the panel was asking.
 - **Concurrent settings and conversation-limit saves all land.** The registry was not
   the only file written that way: `settings.json` and `sessions.json` are each read,
   patched and written whole by every route that touches them. Eight `POST /settings`

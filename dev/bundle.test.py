@@ -401,6 +401,67 @@ class ImportingABundle(unittest.TestCase):
         result = bundle.import_bundle(self.profile, payload, expected_revision=preview["revision"])
         self.assertFalse(result["stalePreview"])
 
+    def test_an_import_does_not_swallow_a_proposal_that_landed_after_the_plan(self):
+        relations.save(self.profile, relations._blank(self.profile))
+        scenes.save(self.profile, scenes._blank(self.profile))
+        wire = self._wire(_edge("t_order", "id", "t_line", "order_id"))
+        result = bundle.import_bundle(self.profile, self._bundle(edges=[wire]))
+        # A person confirms one edge in the panel while the bundle is still being
+        # shown. The import was planned before it, so publishing the plan's
+        # documents would erase it without a word — that was 60 out of 60 rounds.
+        relations.propose(self.profile, "t_a", "id", "t_b", "a_id")
+        with self.assertRaises(store.StoreError) as caught:
+            bundle.apply_import(self.profile, result)
+        self.assertEqual(caught.exception.code, "stale_preview")
+        kept = [edge["from"]["table"] for edge in relations.load(self.profile).get("edges", [])]
+        self.assertIn("t_a", kept, "the proposal made after the preview was erased")
+        self.assertNotIn("t_order", kept, "a refused import still wrote its edges")
+
+    def test_an_import_drops_a_rejected_edge_that_landed_after_the_plan(self):
+        relations.save(self.profile, relations._blank(self.profile))
+        scenes.save(self.profile, scenes._blank(self.profile))
+        edge = relations.propose(self.profile, "t_order", "customer_id", "t_customer", "id")["edge"]
+        # The bundle is planned while that edge is still pending, then the panel
+        # rejects it. Confirming the stale plan would republish it as pending, so
+        # the rejection has to win and the import has to be refused.
+        result = bundle.import_bundle(
+            self.profile, self._bundle(edges=[self._wire(_edge("t_line", "id", "t_order", "id"))])
+        )
+        relations.feedback(self.profile, edge["id"], "irrelevant")
+        with self.assertRaises(store.StoreError) as caught:
+            bundle.apply_import(self.profile, result)
+        self.assertEqual(caught.exception.code, "stale_preview")
+        statuses = {item["id"]: item["status"] for item in relations.load(self.profile)["edges"]}
+        self.assertEqual(statuses.get(edge["id"]), "rejected")
+        self.assertNotIn("t_line", [item["from"]["table"] for item in relations.load(self.profile)["edges"]])
+
+    def test_an_undo_carries_the_revision_it_was_computed_from(self):
+        relations.save(self.profile, relations._blank(self.profile))
+        scenes.save(self.profile, scenes._blank(self.profile))
+        wire = self._wire(_edge("t_order", "id", "t_line", "order_id"))
+        result = bundle.import_bundle(self.profile, self._bundle(edges=[wire]))
+        bundle.apply_import(self.profile, result)
+        plan = bundle.undo_import(self.profile, result["importId"])
+        self.assertRegex(plan.get("revision") or "", r"^[0-9a-f]{12}$")
+        self.assertEqual(
+            plan["revision"],
+            bundle._revision(relations.load(self.profile), scenes.load(self.profile)),
+        )
+
+    def test_an_undo_does_not_swallow_a_proposal_that_landed_after_the_plan(self):
+        relations.save(self.profile, relations._blank(self.profile))
+        scenes.save(self.profile, scenes._blank(self.profile))
+        wire = self._wire(_edge("t_order", "id", "t_line", "order_id"))
+        result = bundle.import_bundle(self.profile, self._bundle(edges=[wire]))
+        bundle.apply_import(self.profile, result)
+        plan = bundle.undo_import(self.profile, result["importId"])
+        relations.propose(self.profile, "t_a", "id", "t_b", "a_id")
+        with self.assertRaises(store.StoreError) as caught:
+            bundle.apply_import(self.profile, plan)
+        self.assertEqual(caught.exception.code, "stale_preview")
+        kept = [edge["from"]["table"] for edge in relations.load(self.profile).get("edges", [])]
+        self.assertIn("t_a", kept, "the proposal made after the plan was erased by the undo")
+
     def test_a_failed_second_write_leaves_both_files_unchanged(self):
         original_replace = bundle.os.replace
         calls = {"n": 0}
