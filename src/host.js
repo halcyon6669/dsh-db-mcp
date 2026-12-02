@@ -4879,10 +4879,24 @@ export function createHost(options = {}) {
         }
         if (route === "/clients")
           return sendJson(response, 200, await inspectClients());
+        /* `datasource` is required on both of these, and saying so with a 400 is
+           what `/schema` already does. The Python side refuses a call that names
+           none as well, but its refusal arrives as a tool error, and a tool error
+           is a 200 with `ok: false` — so the same omission used to read as "the
+           request was fine, the answer is no" on these two routes and as "the
+           request was wrong" on `/schema`. The panel always names one; this only
+           changes what an outside caller sees. */
         if (route === "/relations") {
           const search = new URL(request.url, "http://localhost").searchParams;
-          const args = {};
-          for (const key of ["datasource", "status", "source"]) {
+          const datasource = trimmed(search.get("datasource"));
+          if (!datasource)
+            return sendJson(response, 400, {
+              ok: false,
+              error: "datasource is required",
+              hint: "list_edges reads one source at a time; pick one from GET /datasources",
+            });
+          const args = { datasource };
+          for (const key of ["status", "source"]) {
             const value = trimmed(search.get(key));
             if (value) args[key] = value;
           }
@@ -4891,9 +4905,14 @@ export function createHost(options = {}) {
         }
         if (route === "/scenes") {
           const search = new URL(request.url, "http://localhost").searchParams;
-          const result = await callTool("list_scenes", {
-            datasource: trimmed(search.get("datasource")) || undefined,
-          });
+          const datasource = trimmed(search.get("datasource"));
+          if (!datasource)
+            return sendJson(response, 400, {
+              ok: false,
+              error: "datasource is required",
+              hint: "list_scenes reads one source at a time; pick one from GET /datasources",
+            });
+          const result = await callTool("list_scenes", { datasource });
           return sendJson(response, result.status, result.body);
         }
         if (route === "/mcp/status") {
@@ -5105,8 +5124,19 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/feedback") {
+        /* One missing field used to travel all the way down and come back as the
+           Python side's "unknown edge: " with the id interpolated blank — a 200
+           that says nothing about what the caller forgot. Checked here instead,
+           next to `/relations/scan`'s "root is required". */
+        const edgeId = trimmed(payload.edge_id);
+        if (!edgeId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "edge_id is required",
+            hint: "the ids come from GET /relations",
+          });
         const result = await callTool("feedback_relation", {
-          edge_id: trimmed(payload.edge_id),
+          edge_id: edgeId,
           verdict: trimmed(payload.verdict),
           reason: trimmed(payload.reason) || undefined,
           note: trimmed(payload.note) || undefined,
@@ -5117,16 +5147,30 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/condition") {
+        const edgeId = trimmed(payload.edge_id);
+        if (!edgeId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "edge_id is required",
+            hint: "the ids come from GET /relations",
+          });
         const result = await callTool("set_relation_condition", {
-          edge_id: trimmed(payload.edge_id),
+          edge_id: edgeId,
           condition: typeof payload.condition === "string" ? payload.condition : undefined,
           datasource: trimmed(payload.datasource) || undefined,
         });
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/delete") {
+        const edgeId = trimmed(payload.edge_id);
+        if (!edgeId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "edge_id is required",
+            hint: "the ids come from GET /relations",
+          });
         const result = await callTool("delete_edge", {
-          edge_id: trimmed(payload.edge_id),
+          edge_id: edgeId,
           datasource: trimmed(payload.datasource) || undefined,
         });
         return sendJson(response, result.status, result.body);
@@ -5193,8 +5237,15 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/scenes/delete") {
+        const sceneId = trimmed(payload.scene_id);
+        if (!sceneId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "scene_id is required",
+            hint: "the ids come from GET /scenes",
+          });
         const result = await callTool("delete_scene", {
-          scene_id: trimmed(payload.scene_id),
+          scene_id: sceneId,
           datasource: trimmed(payload.datasource) || undefined,
         });
         return sendJson(response, result.status, result.body);

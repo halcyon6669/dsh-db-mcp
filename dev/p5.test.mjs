@@ -855,6 +855,39 @@ try {
     JSON.stringify(graphArgs.body).slice(0, 160),
   )
 
+  /* Both list routes read one source, so a call that names none is a mistake in
+     the request and says so with a 400 — the answer `/schema` already gave. It
+     used to be a 200 carrying the tool's own envelope, which reads as "the
+     request was fine, the answer is no". */
+  const noSourceEdges = await get('/relations')
+  check(
+    'GET /relations without a datasource is refused',
+    noSourceEdges.status === 400,
+    `${noSourceEdges.status} ${JSON.stringify(noSourceEdges.body?.error)}`,
+  )
+  const noSourceScenes = await get('/scenes')
+  check(
+    'GET /scenes without a datasource is refused',
+    noSourceScenes.status === 400,
+    `${noSourceScenes.status} ${JSON.stringify(noSourceScenes.body?.error)}`,
+  )
+
+  /* An id is the one thing these writes cannot invent. An empty one used to
+     travel all the way down and come back as "unknown edge: " with nothing
+     after the colon — true, useless, and a 200. */
+  const noEdgeId = await post('/relations/delete', { datasource: 'alpha' })
+  check(
+    'a graph write without an edge_id is refused',
+    noEdgeId.status === 400 && /edge_id/.test(String(noEdgeId.body?.error || '')),
+    JSON.stringify(noEdgeId.body?.error),
+  )
+  const noSceneId = await post('/scenes/delete', { datasource: 'alpha' })
+  check(
+    'a scene delete without a scene_id is refused',
+    noSceneId.status === 400 && /scene_id/.test(String(noSceneId.body?.error || '')),
+    JSON.stringify(noSceneId.body?.error),
+  )
+
   /* The trace route is the one place the panel could turn into a SQL console by
      degrees. It forwards a value and the knobs around it — a statement smuggled
      into the body must never reach the tool. */
