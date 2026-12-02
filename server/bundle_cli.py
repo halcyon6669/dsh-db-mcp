@@ -502,7 +502,14 @@ def run(command: dict) -> dict:
         import_id = str(command.get("importId") or "")
         plan = bundle.undo_import(profile, import_id)
         applied = bundle.apply_import(profile, plan)
-        return {"ok": True, "applied": applied}
+        # `applied` describes the documents left behind; the undo's own numbers
+        # say what it took away, and the panel shows those.
+        return {
+            "ok": True,
+            "applied": applied,
+            "removedEdges": plan.get("removedEdges", 0),
+            "removedScenes": plan.get("removedScenes", 0),
+        }
 
     return _fail("user_error", f"unknown op {op!r}", "refresh_catalog, export, preview, import or undo")
 

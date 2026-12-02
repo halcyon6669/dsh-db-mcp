@@ -778,17 +778,35 @@ def _apply_import_locked(profile: dict, result: dict) -> dict:
 
 
 def undo_import(profile: dict, import_id: str) -> dict:
-    """Calculate the removal of one import. Pure; apply with ``apply_import``."""
+    """Calculate the removal of one import. Pure; apply with ``apply_import``.
+
+    An id that matches nothing is an error, not a no-op: reporting success would
+    tell the reader their import is gone while every edge is still there.
+    """
     if not import_id:
         raise store.StoreError("user_error", "there is no import to undo", "choose an import from the sharing page")
     rdoc = copy.deepcopy(relations.load(profile))
     sdoc = copy.deepcopy(scenes.load(profile))
-    rdoc["edges"] = [edge for edge in rdoc.get("edges", []) if edge.get("importId") != import_id]
-    sdoc["scenes"] = [scene for scene in sdoc.get("scenes", []) if scene.get("importId") != import_id]
+    edges_before = list(rdoc.get("edges", []))
+    scenes_before = list(sdoc.get("scenes", []))
+    rdoc["edges"] = [edge for edge in edges_before if edge.get("importId") != import_id]
+    sdoc["scenes"] = [scene for scene in scenes_before if scene.get("importId") != import_id]
+    removed_edges = len(edges_before) - len(rdoc["edges"])
+    removed_scenes = len(scenes_before) - len(sdoc["scenes"])
+    if removed_edges == 0 and removed_scenes == 0:
+        raise store.StoreError(
+            "user_error",
+            f"no join or scene in this graph came from import {import_id}",
+            "preview and import a bundle first, then undo that import",
+        )
     return {
         "relationsDoc": rdoc,
         "scenesDoc": sdoc,
         "importId": import_id,
-        "removedEdges": len(rdoc.get("edges", [])),
-        "removedScenes": len(sdoc.get("scenes", [])),
+        "removedEdges": removed_edges,
+        "removedScenes": removed_scenes,
+        # Kept for readers that describe the resulting documents; the counts
+        # above are the ones that mean "what this undo took away".
+        "edgesAfter": len(rdoc.get("edges", [])),
+        "scenesAfter": len(sdoc.get("scenes", [])),
     }

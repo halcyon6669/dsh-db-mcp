@@ -306,6 +306,24 @@ class ImportingABundle(unittest.TestCase):
         bundle.apply_import(self.profile, undo)
         self.assertEqual(relations.load(self.profile)["edges"], [])
         self.assertEqual(scenes.load(self.profile)["scenes"], [])
+        # The undo reports what it took away, not what survived: a panel that
+        # reads these counts has to see 1 and 1 here, not the document totals.
+        self.assertEqual(undo["removedEdges"], 1)
+        self.assertEqual(undo["removedScenes"], 1)
+
+    def test_undoing_an_import_that_left_nothing_is_an_error(self):
+        # No import ever ran, so an undo has nothing to undo. Reporting success
+        # would tell the reader their import was reverted while the graph still
+        # holds it.
+        with self.assertRaises(store.StoreError) as caught:
+            bundle.undo_import(self.profile, "i_never_happened")
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("i_never_happened", caught.exception.message)
+
+    def test_the_plan_counts_the_scenes_it_will_write(self):
+        wire = self._wire(_edge("t_order", "id", "t_line", "order_id"))
+        result = bundle.import_bundle(self.profile, self._bundle(edges=[wire], scenes_list=[_scene()]))
+        self.assertEqual(result["scenes"], 1)
 
     def test_a_written_document_is_private_on_posix(self):
         if os.name == "nt":
