@@ -119,6 +119,30 @@ class RowClamp(unittest.TestCase):
         self.assertEqual(main._clamp_rows(7), 7)
         self.assertEqual(main._clamp_rows(10**9), main.HARD_MAX_ROWS)
 
+    def test_the_two_row_settings_are_separate_numbers(self):
+        # Regression: `sample_rows` read `limits.maxRows`, so the panel's "rows per
+        # sample" box had no effect at all and a bare sample always answered 20.
+        import json
+        from pathlib import Path
+
+        (Path(self.tmp.name) / "settings.json").write_text(
+            json.dumps({"limits": {"sampleRows": 5, "maxRows": 40}}), encoding="utf-8"
+        )
+        self.assertEqual(main._clamp_rows(None, "sampleRows"), 5)
+        self.assertEqual(main._clamp_rows(None, "maxRows"), 40)
+        # Whichever setting is passed, an explicit number still wins.
+        self.assertEqual(main._clamp_rows(30, "sampleRows"), 30)
+
+    def test_a_sample_default_falls_back_when_the_setting_is_missing(self):
+        import json
+        from pathlib import Path
+
+        (Path(self.tmp.name) / "settings.json").write_text(
+            json.dumps({"limits": {"maxRows": 40}}), encoding="utf-8"
+        )
+        self.assertEqual(main._clamp_rows(None, "sampleRows"), 20)
+        self.assertEqual(main._clamp_rows(None, "maxRows"), 40)
+
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class ToolSurface(unittest.TestCase):

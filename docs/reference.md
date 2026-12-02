@@ -341,7 +341,8 @@ them preserves any other key it finds — a knob a newer version added, or somet
 hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
 nothing to preserve, so it is rewritten from these defaults.
 `limits` holds `{ "sampleRows": 20, "maxRows": 200 }`: the row counts handed to `sample_rows`
-and `execute_sql` when the model does not name one. A value out of range is refused with
+and `execute_sql` when the model does not name one — each tool reads its own number, so the
+sample box controls samples and the query box controls queries. A value out of range is refused with
 `400 bad_setting` rather than clamped, so a limit that is stored is a limit that will be used.
 The Host injects them into the agent's calls, and the Python server re-reads the same
 two numbers out of this file as its own default, so an outside client that names no limit gets

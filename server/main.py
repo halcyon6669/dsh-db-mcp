@@ -158,23 +158,36 @@ def manual_probe_allowed() -> bool:
     return (os.environ.get(HOST_STDIO_MARKER) or "").strip() == "1"
 
 
-def _row_default() -> int:
-    """The default row cap, re-read per call.
+# `limits` holds two numbers, and each tool owns exactly one of them: the panel
+# labels them "rows per sample" and "rows per query". Reading only `maxRows` for
+# both made the panel's sample number decorative — a `sample_rows` with no
+# argument answered 20 no matter what the panel said.
+ROW_DEFAULTS = {"sampleRows": 20, "maxRows": DEFAULT_MAX_ROWS}
 
-    The panel writes `limits.maxRows` into `settings.json`, and a process that an
+
+def _row_default(key: str = "maxRows") -> int:
+    """The default row cap for one setting, re-read per call.
+
+    The panel writes `limits.<key>` into `settings.json`, and a process that an
     outside client started cannot be restarted by us — so the number is read here
     rather than captured when the interpreter came up.
     """
     limits = store.load_settings().get("limits")
     if isinstance(limits, dict):
-        value = limits.get("maxRows")
+        value = limits.get(key)
         if isinstance(value, int) and not isinstance(value, bool) and value > 0:
             return min(value, HARD_MAX_ROWS)
-    return DEFAULT_MAX_ROWS
+    return ROW_DEFAULTS.get(key, DEFAULT_MAX_ROWS)
 
 
-def _clamp_rows(limit: Optional[int]) -> int:
-    default = _row_default()
+def _clamp_rows(limit: Optional[int], key: str = "maxRows") -> int:
+    """Bound a caller's row count, falling back to the panel's number for `key`.
+
+    An explicit number is the caller's own choice up to `HARD_MAX_ROWS`; only the
+    unnamed case takes the panel's setting. That separation is what keeps a model
+    able to ask for more rows while a bare call still obeys the panel.
+    """
+    default = _row_default(key)
     try:
         value = int(limit) if limit is not None else default
     except (TypeError, ValueError):
@@ -1240,12 +1253,16 @@ def delete_scene(scene_id: str, datasource: Optional[str] = None) -> dict:
 def sample_rows(
     table: str,
     datasource: Optional[str] = None,
-    limit: int = 20,
+    limit: Optional[int] = None,
     schema: Optional[str] = None,
 ) -> dict:
-    """Return a few rows from one table, to see what the data looks like."""
+    """Return a few rows from one table, to see what the data looks like.
+
+    `limit` defaults to the panel's "rows per sample" setting (`limits.sampleRows`,
+    20 out of the box). Naming a number overrides it up to `DB_MCP_MAX_ROWS_HARD`.
+    """
     try:
-        rows = _clamp_rows(limit)
+        rows = _clamp_rows(limit, "sampleRows")
         profile, (connection, close) = _open(datasource)
         try:
             result = engines.sample_rows(profile, connection, table, rows, schema)
