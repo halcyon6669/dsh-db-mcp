@@ -581,6 +581,19 @@ class AliasPreview(unittest.TestCase):
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"]["code"], "user_error")
 
+    def test_a_draft_with_aliases_but_no_tables_says_which_one_is_missing(self):
+        # Regression: this used to fall through to `_table_list(None)` and answer
+        # "tables must be a list of table names", which reads as if the caller had
+        # sent a broken list — they had forgotten the whole argument.
+        payload = main.preview_aliases(
+            None, "SO-1", aliases={"serial": [{"table": "t_order", "column": "order_no"}]}
+        )
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("tables", payload["error"]["message"])
+        self.assertIn("needs tables", payload["error"]["message"])
+        self.assertNotIn("must be a list", payload["error"]["message"])
+
     def test_a_draft_preview_writes_no_scene_file(self):
         scenes_dir = Path(self.tmp.name) / "scenes"
         before = {p.name: p.read_bytes() for p in scenes_dir.glob("*.json")} if scenes_dir.exists() else {}

@@ -1139,6 +1139,16 @@ def preview_aliases(
             if draft:
                 # A draft is validated with the same structural rules as saving,
                 # but never stored. An empty aliases object is a valid draft.
+                if (aliases is not None) and (tables is None):
+                    # The columns are only queryable if we know which tables are
+                    # on screen; without them `_table_list(None)` would answer
+                    # "tables must be a list", which reads as if the caller had
+                    # sent a broken list rather than forgotten the whole argument.
+                    raise store.StoreError(
+                        "user_error",
+                        "a draft with aliases also needs tables",
+                        "pass tables as the list of tables on screen, for example [\"t_order\"]",
+                    )
                 chosen_aliases = scenes._alias_map(aliases)
                 known = scenes._table_list(tables)
             else:
