@@ -39,6 +39,28 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **`sample_rows` obeys the panel's sample setting.** The panel shows two row
+  numbers — *rows per sample* (`limits.sampleRows`) and *rows per query*
+  (`limits.maxRows`) — but `sample_rows` read `maxRows` for both, so the sample box
+  was decorative and a call that named no limit always answered 20 rows whatever it
+  said. Each tool now reads its own key: with the settings at 5 and 7 the same
+  SQLite table answered 5 rows for `sample_rows` and 7 for `execute_sql`. An explicit
+  `limit` is still the caller's own choice up to `DB_MCP_MAX_ROWS_HARD`.
+- **A trace over a graph of pending edges stops telling you to go and discover them.**
+  `discover_relations` imports edges as `pending`, and a walk with nothing confirmed
+  to follow answered `no_edges: run discover_relations …` — a step the caller had
+  just finished, while the same response already listed every pending edge. The
+  warning now has its own code, `edges_pending`, and names the real next move
+  (`feedback_relation` with verdict `ok`); `no_edges` is kept for a graph that really
+  holds no edges. The warning counts every pending edge in the graph and says so,
+  while the `pending` list still names only the ones touching a table this attempt
+  probed — the no-entry path used to warn about pending edges and return `pending: []`
+  in the same breath, which read as a contradiction on screen.
+- **A draft alias preview that forgets `tables` says so.** `preview_aliases` with
+  `aliases` but no `tables` fell through to the table list validator and answered
+  *tables must be a list of table names*, which reads as if a broken list had been
+  sent rather than the argument left out; it now answers *a draft with aliases also
+  needs tables*.
 - **The graph is safe across every MCP process, not just one interpreter.** A thread
   lock only protects writers inside one process, and one runtime directory is served
   by as many processes as there are clients plus the Host's own: the Host's stdio MCP
