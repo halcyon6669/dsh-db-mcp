@@ -39,6 +39,9 @@
   'danger.ddlTitle': 'Allow DDL on {name}',
         'danger.ddlBody':
           '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
+        'danger.overwriteTitle': 'Replace the existing {name}',
+        'danger.overwriteBody':
+          'A data source called {name} already exists. Saving here does not add a second one: it replaces that source — its type, host, database and stored password. Its joins, scenes and directory cache are kept.',
         'action.importSelected': 'Import selected',
         'action.importing': 'Importing…',
         'state.connected': 'connected',
@@ -744,6 +747,9 @@
   'danger.ddlTitle': '允许 {name} 执行 DDL',
         'danger.ddlBody':
           '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
+        'danger.overwriteTitle': '覆盖已存在的 {name}',
+        'danger.overwriteBody':
+          '已经有一个叫 {name} 的数据源。在这里保存不会新增第二条，而是把它替换掉——类型、主机、库名和已存口令都会变。它的关系图、场景和目录缓存会保留。',
         'action.importSelected': '导入所选',
         'action.importing': '导入中…',
         'state.connected': '已连接',

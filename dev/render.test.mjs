@@ -170,7 +170,7 @@ const noop = () => {}
 {
   const { POWER_DOORS, powerDoor } = mod.__test
   check('power doors: the list is exported', Array.isArray(POWER_DOORS))
-  check('power doors: six doors', POWER_DOORS.length === 6, `got ${POWER_DOORS.length}`)
+  check('power doors: seven doors', POWER_DOORS.length === 7, `got ${POWER_DOORS.length}`)
   check(
     'power doors: ids are unique',
     new Set(POWER_DOORS.map((door) => door.id)).size === POWER_DOORS.length,

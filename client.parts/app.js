@@ -517,6 +517,10 @@
       { id: 'allow-ddl', grants: 'one source may run DDL', word: 'the source id' },
       { id: 'form-read-only', grants: 'a saved source becomes writable', word: 'the source id' },
       { id: 'form-ddl', grants: 'a saved source may run DDL', word: 'the source id' },
+      /* Reusing an identifier on the "new source" page is an edit in disguise:
+         the server keys sources by id, so saving there replaces whatever already
+         has that id. That is not a fresh source, so it is asked about by word. */
+      { id: 'form-overwrite', grants: 'an existing source is replaced, type and all', word: 'the source id' },
       { id: 'bulk-read-only', grants: 'a whole selection becomes writable', word: 'writable' },
     ])
 
@@ -988,6 +992,11 @@
          with DDL on; inside DSH that stays a single click. */
       const standalone = props.standalone === true
       const [pendingDanger, setPendingDanger] = React.useState(null)
+      /* The id whose overwrite the person already agreed to. The page is keyed by
+         id on the server, so typing one that exists replaces that source — its
+         type, host and password included. Asking once per id, rather than once
+         per save, means changing the id to another existing one asks again. */
+      const [overwriteFor, setOverwriteFor] = React.useState('')
       const [draft, setDraft] = React.useState(props.draft)
       const [raw, setRaw] = React.useState(() =>
         props.editing ? canonicalUrl(props.draft) : String(readPanel().createRaw || ''),
@@ -1081,7 +1090,7 @@
          by word rather than by click when the page runs on its own; inside DSH
          the click stays one click, because the agent's own gate is the global
          switch there. */
-      const submit = () => {
+      const submit = (overwriteOk = false) => {
         setError(null)
         const needsCredentials = draft.kind !== 'sqlite'
         const gaps = {
@@ -1102,6 +1111,32 @@
           return
         }
         const word = String(draft.id || '').trim() || 'writable'
+        /* A source id that is already taken, on the "new source" page, is an
+           overwrite: `/datasources/save` finds the existing entry and updates it,
+           so the old type and connection are gone. Nothing in the form says so,
+           which is why it is asked here — once per id, before the two permission
+           questions, because replacing a source is the bigger surprise. */
+        const typedId = String(draft.id || '').trim()
+        const replaced = !editing && !overwriteOk && typedId && overwriteFor !== typedId &&
+          (props.takenIds || []).includes(typedId)
+        if (replaced) {
+          powerDoor('form-overwrite')
+          setPendingDanger({
+            kind: 'form-overwrite',
+            word: typedId,
+            title: fmt(t('danger.overwriteTitle'), { name: typedId }),
+            lines: [
+              fmt(t('danger.overwriteBody'), { name: typedId }),
+              t('danger.notABoundary'),
+            ],
+            run: () => {
+              setPendingDanger(null)
+              setOverwriteFor(typedId)
+              submit(true)
+            },
+          })
+          return
+        }
         const wasReadOnly = editing ? editing.readOnly !== false : true
         const willWiden = standalone && draft.readOnly !== true && wasReadOnly
         if (willWiden) {
@@ -1549,7 +1584,7 @@
           ),
           h(
             'button',
-            { type: 'button', className: 'dbmcp-btn is-primary is-save', disabled: busy || probing, onClick: submit },
+            { type: 'button', className: 'dbmcp-btn is-primary is-save', disabled: busy || probing, onClick: () => submit() },
             busy ? t('action.saving') : t('action.save'),
           ),
           h('span', { className: 'dbmcp-form-foot-hint' }, t('form.autoApply')),

@@ -116,6 +116,9 @@ window.__ModuleLoader__.load({
   'danger.ddlTitle': 'Allow DDL on {name}',
         'danger.ddlBody':
           '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
+        'danger.overwriteTitle': 'Replace the existing {name}',
+        'danger.overwriteBody':
+          'A data source called {name} already exists. Saving here does not add a second one: it replaces that source — its type, host, database and stored password. Its joins, scenes and directory cache are kept.',
         'action.importSelected': 'Import selected',
         'action.importing': 'Importing…',
         'state.connected': 'connected',
@@ -821,6 +824,9 @@ window.__ModuleLoader__.load({
   'danger.ddlTitle': '允许 {name} 执行 DDL',
         'danger.ddlBody':
           '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
+        'danger.overwriteTitle': '覆盖已存在的 {name}',
+        'danger.overwriteBody':
+          '已经有一个叫 {name} 的数据源。在这里保存不会新增第二条，而是把它替换掉——类型、主机、库名和已存口令都会变。它的关系图、场景和目录缓存会保留。',
         'action.importSelected': '导入所选',
         'action.importing': '导入中…',
         'state.connected': '已连接',
@@ -5177,6 +5183,10 @@ window.__ModuleLoader__.load({
       { id: 'allow-ddl', grants: 'one source may run DDL', word: 'the source id' },
       { id: 'form-read-only', grants: 'a saved source becomes writable', word: 'the source id' },
       { id: 'form-ddl', grants: 'a saved source may run DDL', word: 'the source id' },
+      /* Reusing an identifier on the "new source" page is an edit in disguise:
+         the server keys sources by id, so saving there replaces whatever already
+         has that id. That is not a fresh source, so it is asked about by word. */
+      { id: 'form-overwrite', grants: 'an existing source is replaced, type and all', word: 'the source id' },
       { id: 'bulk-read-only', grants: 'a whole selection becomes writable', word: 'writable' },
     ])
 
@@ -5648,6 +5658,11 @@ window.__ModuleLoader__.load({
          with DDL on; inside DSH that stays a single click. */
       const standalone = props.standalone === true
       const [pendingDanger, setPendingDanger] = React.useState(null)
+      /* The id whose overwrite the person already agreed to. The page is keyed by
+         id on the server, so typing one that exists replaces that source — its
+         type, host and password included. Asking once per id, rather than once
+         per save, means changing the id to another existing one asks again. */
+      const [overwriteFor, setOverwriteFor] = React.useState('')
       const [draft, setDraft] = React.useState(props.draft)
       const [raw, setRaw] = React.useState(() =>
         props.editing ? canonicalUrl(props.draft) : String(readPanel().createRaw || ''),
@@ -5741,7 +5756,7 @@ window.__ModuleLoader__.load({
          by word rather than by click when the page runs on its own; inside DSH
          the click stays one click, because the agent's own gate is the global
          switch there. */
-      const submit = () => {
+      const submit = (overwriteOk = false) => {
         setError(null)
         const needsCredentials = draft.kind !== 'sqlite'
         const gaps = {
@@ -5762,6 +5777,32 @@ window.__ModuleLoader__.load({
           return
         }
         const word = String(draft.id || '').trim() || 'writable'
+        /* A source id that is already taken, on the "new source" page, is an
+           overwrite: `/datasources/save` finds the existing entry and updates it,
+           so the old type and connection are gone. Nothing in the form says so,
+           which is why it is asked here — once per id, before the two permission
+           questions, because replacing a source is the bigger surprise. */
+        const typedId = String(draft.id || '').trim()
+        const replaced = !editing && !overwriteOk && typedId && overwriteFor !== typedId &&
+          (props.takenIds || []).includes(typedId)
+        if (replaced) {
+          powerDoor('form-overwrite')
+          setPendingDanger({
+            kind: 'form-overwrite',
+            word: typedId,
+            title: fmt(t('danger.overwriteTitle'), { name: typedId }),
+            lines: [
+              fmt(t('danger.overwriteBody'), { name: typedId }),
+              t('danger.notABoundary'),
+            ],
+            run: () => {
+              setPendingDanger(null)
+              setOverwriteFor(typedId)
+              submit(true)
+            },
+          })
+          return
+        }
         const wasReadOnly = editing ? editing.readOnly !== false : true
         const willWiden = standalone && draft.readOnly !== true && wasReadOnly
         if (willWiden) {
@@ -6209,7 +6250,7 @@ window.__ModuleLoader__.load({
           ),
           h(
             'button',
-            { type: 'button', className: 'dbmcp-btn is-primary is-save', disabled: busy || probing, onClick: submit },
+            { type: 'button', className: 'dbmcp-btn is-primary is-save', disabled: busy || probing, onClick: () => submit() },
             busy ? t('action.saving') : t('action.save'),
           ),
           h('span', { className: 'dbmcp-form-foot-hint' }, t('form.autoApply')),
