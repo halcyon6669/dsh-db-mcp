@@ -104,6 +104,25 @@ report of each version in more detail.
 - **Saving over an existing source id asks first.** The New data source form used to
   replace a source with the same id without a word; the id now has to be typed into
   the confirmation, like the panel's other destructive actions.
+- **A slow query no longer stalls the whole MCP server.** FastMCP calls a synchronous
+  tool directly on the event loop, so one 10-second connection attempt made every other
+  tool — including `list_datasources`, which answers in microseconds — wait for it.
+  `server/main.py` now hands all 21 tools to a worker thread at startup
+  (`anyio.to_thread.run_sync`), leaving each tool's parameter schema untouched. Measured
+  on the live host: `list_tables` on an unreachable source took 10.5 s while
+  `list_datasources` returned in 6 ms, down from 10 232 ms. Because the tools can now
+  run at the same time, the relation graph, the scene list and the catalog cache are
+  written through `store.write_document` (a unique temporary file plus `os.replace`)
+  under a per-file lock, and their read-modify-write mutators take the same lock —
+  without it, 8 threads proposing 320 edges kept only 40.
+- **Failures are translated by code, not copied in English.** The panel used to print
+  whatever the Host sent, so a Chinese page showed `PostgreSQL connection failed: …` and
+  a bare `[object Object]` when an error envelope was interpolated as a string. The Host
+  now carries `code` on a probe result (and the probe codes it never had —
+  `probe.file_missing`, `probe.no_driver`, `probe.broken_secret`, `probe.unreachable`),
+  the panel has a `code.*` line for every code it knows, and the English sentence stays
+  in parentheses so a pasted report still has the driver's own words. An unknown code
+  falls back to that sentence rather than to its own name.
 
 ## [3.0.0] - 2026-12-01
 
