@@ -208,13 +208,15 @@ a weak match needs fromStage, fromColumn and toColumn
 
 ## 四、安全记录（不算漏洞，但值得知道）
 
-- 页面内 `fetch(..., {headers:{'x-db-mcp-token':'bogus'}})` → **200 且返回完整数据源列表**。服务端只认会话 token（由 `ui/shell.js` 的 fetch 包装注入），不校验请求头与实际 token 一致。持有合法 session 时伪造头会被忽略，风险有限，但说明 token 校验不严格。
+- ~~页面内 `fetch(..., {headers:{'x-db-mcp-token':'bogus'}})` → 200 且返回完整数据源列表。~~ **已复核为误判。** 复核时用真机 HTTP 逐条打：无 token、`x-db-mcp-token: bogus`、`x-db-mcp-token: "bogus, <真token>"` 全部 **401** `{"ok":false,"error":"missing or wrong session token","code":"bad_token"}`，只有真 token 才是 200；一次性 ticket 换 token 的端点 `/ui/session` 第二次用同一 ticket 返回 **403** `bad_ticket`，无 Origin 或跨域 Origin 也 403 `bad_origin`。当时看到「伪造头仍 200」是因为在页面里手工 `fetch` —— `ui/shell.js:126-142` 的包装会用会话 token 覆盖任何调用方自带的同名 header（`headers.set(SESSION_HEADER, session.token)`），所以那次请求带的其实是真 token。token 校验本身是严格的。
 - 其余鉴权正常：token 由一次性 ticket 换发、非 GET 必须带匹配 Origin、Host 必须等于 `127.0.0.1:<port>`、CSP 严格。
 - 分享导出的包里**没有口令/连接信息**（只有 from/to/condition/note/status），符合页面说明。
 
 ## 五、性能观察
 
 任何 MCP 工具调用在 Python 侧都是同步阻塞（`server/main.py:1331` FastMCP + 同步 `def`，`mcp/server/fastmcp/utilities/func_metadata.py:112-115` 直接调用而非 `asyncio.to_thread`）。一个 10 秒超时的 gauss 连接会阻塞整个 MCP 服务，期间 `/scenes`、`/relations`、`/schema` 全部排队（实测并发 3 个快请求全部 10326ms 返回）。`/health`、`/datasources`、`/tools`、`/audit` 不走 MCP，不受影响。另有约 10 秒的连接冷却（`the connection did not answer within 10s · 10 秒后可重试`）。
+
+**已修复**：`server/main.py` 的 `_offload_blocking_tools()` 在 `mcp.run()` 之前把每个同步工具换成 `anyio.to_thread.run_sync` 包装（21 个全换），参数的 JSON schema 不变；`relations` / `scenes` / `save_catalog` 的写入改走 `server/store.py` 的 `write_document` + `document_lock`（mkstemp 唯一临时名 + `os.replace`），mutator 整体加锁。复测：`list_tables(trace-demo)` 10.5 秒期间 `list_datasources` **6ms** 返回（修复前 10232ms），HTTP 端点（8765）同样 5ms。并发写对照实验：8 线程 × 40 次 propose，加锁 320/320 全在，不加锁只剩 40 条。
 
 ## 六、为什么测试没抓到
 

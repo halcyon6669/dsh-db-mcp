@@ -214,6 +214,14 @@ Failures come back as `{ ok: false, error: { code, message, hint? } }` with
 | `timeout` | the statement ran past `DB_MCP_STATEMENT_TIMEOUT_MS` and was stopped |
 | `infra_error` | the plugin could not get that far: interpreter missing, venv broken |
 
+`message` stays English on purpose: the same string is read by the agent, which has
+no locale, and a translated sentence there would be worse than an accurate one. The
+panel is the part that has a language — it translates `code` itself and keeps the
+English `message` in parentheses, so the person pasting a report still has the exact
+string the driver produced. A code the installed page has never heard of falls back to
+`message` rather than showing the code, which is what keeps an old page working against
+a newer server.
+
 ## Files
 
 All under `$DSH_HOME/db-mcp` (override with the `runtimeDir` option), mode `0600`,
