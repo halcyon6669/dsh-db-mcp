@@ -6548,7 +6548,11 @@ function groupTables(tables) {
                   value: graphQuery,
                   placeholder: t('graph.searchEdges'),
                   title: t('graph.searchEdges'),
-                  onChange: (event) => remember('graphQuery', setGraphQuery)(event.target.value),
+                  /* `remember` already returns the handler, so it takes the text
+                     straight from the input. Calling it per keystroke built a new
+                     setter and handed it the event, which threw and blanked the
+                     tab on the first character typed here. */
+                  onChange: remember('graphQuery', setGraphQuery),
                 })),
                 h(
                   'div',

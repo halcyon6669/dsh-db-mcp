@@ -693,6 +693,17 @@ check(
   markedInput.props.className === 'dbmcp-input is-invalid' && markedInput.props['aria-invalid'] === 'true',
   JSON.stringify(markedInput.props),
 )
+/* `TextInput` already hands `onChange` the text, so a prop that is itself a
+   curried setter (`remember('key', set)` returns `(value) => ...`) must be
+   passed through as it is. Wrapping it again called the setter with the event
+   and threw on the first keystroke — this drives the real prop, not its text. */
+{
+  const seen = []
+  const curried = (value) => seen.push(value)
+  const wired = TextInput({ value: '', onChange: curried })
+  wired.props.onChange({ target: { value: 'order' } })
+  check('input: a curried setter receives the text, not the event', seen.length === 1 && seen[0] === 'order', JSON.stringify(seen))
+}
 
 // The table list is grouped per schema and filterable; both helpers are pure so
 // they can be checked without a live MCP server.
