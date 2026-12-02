@@ -1849,6 +1849,9 @@ export function createHost(options = {}) {
         ...bridge.status(),
         phase: "failed",
         error: String((error && error.message) || error),
+        /* Kept so callers can tell "the child is being swapped" apart from "the
+           child refused to start": the first is 503, the second is 500. */
+        code: String((error && error.code) || ""),
       };
     }
   }
@@ -1861,7 +1864,9 @@ export function createHost(options = {}) {
    */
   async function callTool(tool, args) {
     const state = await ensureMcp();
-    if (state.phase !== "ready")
+    if (state.phase !== "ready") {
+      const busy = busyResponse(state);
+      if (busy) return busy;
       return {
         status: 500,
         body: {
@@ -1870,6 +1875,7 @@ export function createHost(options = {}) {
           ...state,
         },
       };
+    }
     try {
       const result = await bridge.call(tool, args, { client: "panel" });
       if (result.isError === true)
@@ -1884,11 +1890,39 @@ export function createHost(options = {}) {
         };
       return { status: 200, body: { ok: true, tool, ...(result.value || {}) } };
     } catch (error) {
+      const busy = busyResponse(error);
+      if (busy) return busy;
       return {
         status: 500,
         body: { ok: false, error: String((error && error.message) || error) },
       };
     }
+  }
+
+  /**
+   * A call that lands while the child is being swapped is not a failure of the
+   * question — the server is restarting. 503 says "try again" and keeps the
+   * response from reading like the datasource is broken.
+   */
+  function busyResponse(error) {
+    const code = String((error && error.code) || "");
+    if (code !== "stopped" && code !== "superseded") return null;
+    /* This is handed both a thrown Error and the `phase: "failed"` state
+       `ensureMcp` builds, which carries the message on `error` instead. Reading
+       only `.message` printed "[object Object]" for the second shape. */
+    const say =
+      (error && typeof error.message === "string" && error.message) ||
+      (error && typeof error.error === "string" && error.error) ||
+      "the child was being replaced";
+    return {
+      status: 503,
+      body: {
+        ok: false,
+        error: "the database server is restarting; try again in a moment",
+        code: "restarting",
+        detail: say,
+      },
+    };
   }
 
   async function readRegistry() {
@@ -5146,10 +5180,18 @@ export function createHost(options = {}) {
                   ...bridge.status(),
                   phase: "failed",
                   error: String((error && error.message) || error),
+                  code: String((error && error.code) || ""),
                 }));
-        return sendJson(response, state.phase === "ready" ? 200 : 500, {
+        /* Another restart was already in flight and won: the server is coming up,
+           it just is not this call's doing. That is 503 "try again", not a 500
+           that reads like the plugin is broken. */
+        const superseded = String(state.code || "") === "superseded";
+        return sendJson(response, state.phase === "ready" ? 200 : superseded ? 503 : 500, {
           ok: state.phase === "ready",
           ...state,
+          ...(superseded
+            ? { error: "another restart is already in flight; the server will be ready shortly", code: "restarting" }
+            : {}),
         });
       }
       if (route === "/trace") {
@@ -5183,12 +5225,15 @@ export function createHost(options = {}) {
           });
         try {
           const state = await ensureMcp();
-          if (state.phase !== "ready")
+          if (state.phase !== "ready") {
+            const busy = busyResponse(state);
+            if (busy) return sendJson(response, busy.status, busy.body);
             return sendJson(response, 500, {
               ok: false,
               error: state.error || "server not running",
               ...state,
             });
+          }
           const callArgs =
             payload.arguments && typeof payload.arguments === "object"
               ? { ...payload.arguments }
@@ -5199,6 +5244,8 @@ export function createHost(options = {}) {
           const result = await bridge.call(tool, callArgs, { client: "panel" });
           return sendJson(response, 200, { ok: true, ...result });
         } catch (error) {
+          const busy = busyResponse(error);
+          if (busy) return sendJson(response, busy.status, busy.body);
           return sendJson(response, 500, {
             ok: false,
             error: String((error && error.message) || error),

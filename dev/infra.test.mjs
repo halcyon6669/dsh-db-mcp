@@ -130,6 +130,22 @@ check(
     !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
 )
 
+/* A call that lands while the child is being swapped used to answer 500 with
+   "db-mcp (...) stopped", which reads like the datasource is broken. Two things
+   have to hold for the 503 mapping to work: `ensureMcp` must keep the error's
+   code (a state that only says "failed" cannot be told apart from a refusal),
+   and both places that answer a not-ready state must pass it through the map. */
+check(
+  'restart window: a failed boot still carries its code',
+  /phase: "failed",[\s\S]{0,220}?code: String\(\(error && error\.code\) \|\| ""\),/.test(hostSource),
+)
+const busyMapped = hostSource.match(/busyResponse\(state\)/g) || []
+check(
+  'restart window: every not-ready path maps a restart to 503',
+  busyMapped.length >= 2 && /busyResponse\(error\)/.test(hostSource),
+  `${busyMapped.length} state call site(s)`,
+)
+
 /* A shared file only helps if it is in the tarball. `files` listed `server/*.py`
    and `server/requirements.txt`, so `server/catalog-limits.json` — the one place
    the three layers read their numbers from — was left out of `npm pack` and an
