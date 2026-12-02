@@ -241,6 +241,43 @@ try {
 
   await post('/datasources/save', { id: 'alpha', name: 'Alpha', kind: 'sqlite', config: { file: 'C:/tmp/alpha.db' } })
   await post('/datasources/save', { id: 'beta', name: 'Beta', kind: 'sqlite', config: { file: 'C:/tmp/beta.db' } })
+
+  /* An id is a row's name. Saving under one that is already taken, with a
+     different connection, replaces a source the caller never looked at — the old
+     type, host and password are simply gone. Saying `overwrite: true` is how a
+     caller states that it knows; anything else is refused. A rename, a new
+     password or a flipped flag keeps the target and needs no flag. */
+  const stolen = await post('/datasources/save', {
+    id: 'alpha',
+    name: 'Alpha',
+    kind: 'sqlite',
+    config: { file: 'C:/tmp/somebody-else.db' },
+  })
+  check('a save that would replace another source is refused', stolen.status === 409, `${stolen.status} ${JSON.stringify(stolen.body)}`)
+  check('the refusal says it is an overwrite', stolen.body?.code === 'would_overwrite', JSON.stringify(stolen.body?.code))
+  check('the refusal names the row that would have gone', stolen.body?.existingId === 'alpha', JSON.stringify(stolen.body?.existingId))
+  const untouched = await get('/datasources')
+  check(
+    'the refused save changed nothing',
+    untouched.body?.datasources?.find((item) => item.id === 'alpha')?.config?.file === 'C:/tmp/alpha.db',
+    JSON.stringify(untouched.body?.datasources?.find((item) => item.id === 'alpha')?.config),
+  )
+  const renamedAlpha = await post('/datasources/save', {
+    id: 'alpha',
+    name: 'Alpha renamed',
+    kind: 'sqlite',
+    config: { file: 'C:/tmp/alpha.db' },
+  })
+  check('a rename of the same source still goes through', renamedAlpha.status === 200 && renamedAlpha.body?.datasource?.name === 'Alpha renamed', JSON.stringify(renamedAlpha.body?.error))
+  const replaced = await post('/datasources/save', {
+    id: 'alpha',
+    name: 'Alpha',
+    kind: 'sqlite',
+    config: { file: 'C:/tmp/somebody-else.db' },
+    overwrite: true,
+  })
+  check('an overwrite that says so is allowed', replaced.status === 200 && replaced.body?.datasource?.config?.file === 'C:/tmp/somebody-else.db', JSON.stringify(replaced.body?.error))
+  await post('/datasources/save', { id: 'alpha', name: 'Alpha', kind: 'sqlite', config: { file: 'C:/tmp/alpha.db' }, overwrite: true })
   const saved = await post('/scopes', { session: 's-1', datasources: ['alpha', 'beta', 'alpha'] })
   check(
     'POST /scopes stores unique identifiers',

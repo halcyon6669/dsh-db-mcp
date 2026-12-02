@@ -3950,6 +3950,26 @@ export function createHost(options = {}) {
       credentialTarget(existing.kind, existing.config) !==
         credentialTarget(profile.kind, profile.config);
 
+    /* `id` is the row's name, and the "new source" form can type one that is
+       already taken. Saving under it replaces the row the user did not mean to
+       touch — another type, another host, another password, all gone, behind a
+       `200` that reads like an ordinary success. A request that really means to
+       reuse an id says so with `overwrite: true`; the panel asks once and then
+       sends it. A save that keeps the same target (a rename, a new password, a
+       flipped flag) is not an overwrite, so it needs no flag. */
+    if (existing && moved && payload.overwrite !== true) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: "would_overwrite",
+          error: `${existing.name || existing.id} already exists and points somewhere else`,
+          existingId: existing.id,
+          hint: "send overwrite: true to replace it, or pick another id",
+        },
+      };
+    }
+
     let permissions = null;
     if (moved) {
       const droppedWrite = existing.readOnly === false;

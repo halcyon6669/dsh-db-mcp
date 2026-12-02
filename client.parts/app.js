@@ -1284,6 +1284,12 @@
             config: { ...draft.config, port: draft.config.port ? Number(draft.config.port) : undefined },
             allowDdl: permissionsWithdrawn ? false : draft.allowDdl === true,
             password: saveSecret && draft.password !== '' ? draft.password : undefined,
+            /* Replacing a row is only allowed when the caller says so: the save
+               refuses a target change otherwise, because an id typed on the "new
+               source" page must not quietly take over an existing source. An edit
+               is deliberate, and the overwrite door already asked on the new
+               page, so both send the flag; a plain create does not. */
+            overwrite: Boolean(editing) || overwriteFor === draft.id.trim(),
           }
           if (!body.id) delete body.id
           const data = await apiPost('/datasources/save', body)

@@ -182,6 +182,7 @@ async function storedEnvelope(dir, id) {
     id: 'demo',
     kind: 'postgres',
     config: { ...target, user: 'bob' },
+    overwrite: true,
   })
   check('changing the user clears the stored password', (await storedEnvelope(dir, 'demo')) === null)
   check('the save reports that the target moved', moved.body.secret.moved === true)
@@ -195,6 +196,7 @@ async function storedEnvelope(dir, id) {
     kind: 'postgres',
     config: { ...target, host: '10.0.0.9', user: 'bob' },
     password: 'new-secret-pw',
+    overwrite: true,
   })
   const replaced = await storedEnvelope(dir, 'demo')
   check('a moved target saves the password that came with it', typeof replaced === 'string' && replaced.startsWith('v1.') && replaced !== first)

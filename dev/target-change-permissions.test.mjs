@@ -115,6 +115,7 @@ for (const mode of [
     config: { ...pgTarget, host: '10.0.0.9' },
     ...writable,
     password: 'new-secret-pw',
+    overwrite: true,
   })
   check(`[${mode.label}] moving the source drops write access`, moved.status === 200 && moved.body?.datasource?.readOnly === true, `readOnly=${moved.body?.datasource?.readOnly}`)
   check(`[${mode.label}] moving the source drops DDL`, moved.body?.datasource?.allowDdl === false, `allowDdl=${moved.body?.datasource?.allowDdl}`)
@@ -160,6 +161,7 @@ for (const mode of [
     config: { ...pgTarget, host: '10.0.0.9', user: 'mallory' },
     ...writable,
     password: 'another-secret-pw',
+    overwrite: true,
   })
   check(`[${mode.label}] changing the user counts as moving the target`, otherUser.body?.datasource?.readOnly === true && otherUser.body?.datasource?.allowDdl === false, `readOnly=${otherUser.body?.datasource?.readOnly} allowDdl=${otherUser.body?.datasource?.allowDdl}`)
   check(`[${mode.label}] the user change reports the reset`, Boolean(otherUser.body?.permissions && otherUser.body?.permissions.reset === true))
@@ -172,6 +174,7 @@ for (const mode of [
     config: { ...pgTarget, host: '10.0.0.9', user: 'mallory', database: 'other_db' },
     ...writable,
     password: 'another-secret-pw',
+    overwrite: true,
   })
   check(`[${mode.label}] changing the database resets the permissions`, otherDb.body?.datasource?.readOnly === true && Boolean(otherDb.body?.permissions))
 
@@ -188,6 +191,7 @@ for (const mode of [
     readOnly: false,
     allowDdl: false,
     password: 'another-secret-pw',
+    overwrite: true,
   })
   check(`[${mode.label}] re-granting does not survive the next target change`, secondMove.body?.datasource?.readOnly === true && secondMove.body?.permissions?.droppedWrite === true, JSON.stringify(secondMove.body?.permissions))
 
@@ -233,6 +237,7 @@ for (const mode of [
     kind: 'sqlite',
     config: { file: second },
     ...writable,
+    overwrite: true,
   })
   check('sqlite: another file is another target', moved.body?.datasource?.readOnly === true && Boolean(moved.body?.permissions))
   await close()
