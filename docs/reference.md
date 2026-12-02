@@ -416,6 +416,17 @@ regenerated at any time by running `client-config` again, and it holds no secret
 place that answers "what joins what". An inline source gets `inline-<hash>.json`.
 The Python child owns these files; the panel never writes them, it asks a tool.
 
+**More than one Python child can hold that pen.** The Host runs one over stdio, every
+outside client that was configured for stdio spawns its own, and `--http` starts
+another if the panel turned the endpoint on — so the count follows how many clients
+are open, not a fixed two. Each of them may read, edit and rewrite the same document
+at any moment. Every mutation therefore takes `<file>.lock` beside it
+(`msvcrt.locking` on Windows, `fcntl.flock` elsewhere) around the same in-process
+thread lock, and publishes through a temp file plus `os.replace`; a reader sees the
+old document or the new one, never a half-written one, and two writers never lose
+each other's edge. A lock file that cannot be created degrades to unlocked rather
+than failing the call — the atomic replace still keeps a torn document off disk.
+
 ```json
 {
   "schemaVersion": 1,
