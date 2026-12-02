@@ -1753,6 +1753,11 @@ check(
   failureText(t, { code: 'no_edges', message: '' }, ''),
 )
 check(
+  'failure: a graph whose edges all await confirmation is not called empty',
+  codeText(t, 'edges_pending') === 'code.edgesPending' && codeText(t, 'no_edges') === 'code.noEdges',
+  `${codeText(t, 'edges_pending')} | ${codeText(t, 'no_edges')}`,
+)
+check(
   'failure: an unknown code keeps the sentence the Host sent',
   failureText(t, { code: 'future.code', message: 'raw text' }, 'fallback') === 'raw text',
   failureText(t, { code: 'future.code', message: 'raw text' }, 'fallback'),

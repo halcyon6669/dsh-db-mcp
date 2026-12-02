@@ -195,6 +195,7 @@
       if (value === 'probe.broken_secret') return t('code.probeBrokenSecret')
       if (value === 'probe.unreachable') return t('code.probeUnreachable')
       if (value === 'no_edges') return t('code.noEdges')
+      if (value === 'edges_pending') return t('code.edgesPending')
       if (value === 'no_entry') return t('code.noEntry')
       if (value === 'depth_limit') return t('code.depthLimit')
       if (value === 'step_limit') return t('code.stepLimit')

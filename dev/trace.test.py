@@ -179,13 +179,55 @@ class TraceOnARealDatabase(_Walk):
         self.assertEqual([step["table"] for step in result["steps"]], ["t_order"])
         self.assertEqual(len(result["pending"]), 1)
         self.assertEqual(result["pending"][0]["wouldReach"]["table"], "t_trans")
-        self.assertIn("no_edges", [warning["code"] for warning in result["warnings"]])
+        self.assertIn("edges_pending", [warning["code"] for warning in result["warnings"]])
+
+    def test_a_walk_with_nothing_confirmed_names_the_decision_not_discovery(self):
+        # Regression: with every edge pending, the warning used to tell the caller
+        # to "run discover_relations" — a step they had just finished. The advice
+        # must name the real next move, and its own code so it is not confused with
+        # a graph that holds no edges at all.
+        self._chain(status="pending")
+        result = self._trace("1", entry_table="t_order", entry_column="id")
+        codes = [warning["code"] for warning in result["warnings"]]
+        self.assertIn("edges_pending", codes)
+        self.assertNotIn("no_edges", codes)
+        message = next(w["message"] for w in result["warnings"] if w["code"] == "edges_pending")
+        self.assertIn("feedback_relation", message)
+        self.assertNotIn("discover_relations", message)
+
+    def test_a_graph_with_no_edges_still_points_at_discovery(self):
+        result = self._trace("1", entry_table="t_order", entry_column="id")
+        codes = [warning["code"] for warning in result["warnings"]]
+        self.assertNotIn("edges_pending", codes)
+        message = next(w["message"] for w in result["warnings"] if w["code"] == "no_edges")
+        self.assertIn("discover_relations", message)
 
     def test_a_rejected_edge_is_not_followed(self):
         self._edge("t_trans", "order_id", "t_order", "id", status="rejected")
         result = self._trace("1", entry_table="t_order", entry_column="id")
         self.assertEqual([step["table"] for step in result["steps"]], ["t_order"])
         self.assertEqual(result["pending"], [])
+
+    def test_the_pending_warning_and_the_pending_list_describe_the_same_edges(self):
+        # Regression: the early no-entry path reported a count in its warning but
+        # returned `pending: []`, so the panel said "N edges are waiting" directly
+        # above an empty list. The warning counts every pending edge in the graph;
+        # the list names the ones touching a table this attempt actually probed, so
+        # the message says which of the two it is counting.
+        self._chain(status="pending")
+        result = self._trace("999", entry_table="t_order", entry_column="id")
+        codes = [warning["code"] for warning in result["warnings"]]
+        self.assertIn("no_entry", codes)
+        self.assertIn("edges_pending", codes)
+        message = next(w["message"] for w in result["warnings"] if w["code"] == "edges_pending")
+        stated = int(message.split()[0])
+        self.assertEqual(stated, 2, message)  # _chain() writes two pending edges
+        self.assertIn("in this graph", message)
+        self.assertGreaterEqual(stated, len(result["pending"]))
+        self.assertEqual(
+            [hint["edge"]["status"] for hint in result["pending"]],
+            ["pending"] * len(result["pending"]),
+        )
 
     def test_a_trusted_edge_is_walked(self):
         self._chain(status="trusted")

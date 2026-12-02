@@ -81,6 +81,36 @@ def _edge_summary(edge: dict) -> dict:
     }
 
 
+def _pending_hints(pending: list[dict], visited: set[str]) -> list[dict]:
+    """The pending edges that touch a table this walk actually read.
+
+    An edge hanging off a table the walk never reached is not a useful hint — the
+    caller cannot act on it from here, and listing it clutters the panel. Only the
+    edges with one end in `visited` are reported.
+    """
+    hints: list[dict] = []
+    for edge in pending:
+        frm = edge.get("from") or {}
+        to = edge.get("to") or {}
+        if _fold(frm.get("table")) in visited:
+            hints.append(
+                {
+                    "edge": _edge_summary(edge),
+                    "wouldReach": {"table": to.get("table"), "column": to.get("column")},
+                    "reason": "the edge is pending — confirm it to let the trace follow it",
+                }
+            )
+        elif _fold(to.get("table")) in visited:
+            hints.append(
+                {
+                    "edge": _edge_summary(edge),
+                    "wouldReach": {"table": frm.get("table"), "column": frm.get("column")},
+                    "reason": "the edge is pending — confirm it to let the trace follow it",
+                }
+            )
+    return hints
+
+
 def _walkable(edges) -> list[dict]:
     return [edge for edge in edges if edge.get("status") in WALK_STATUSES]
 
@@ -1034,16 +1064,32 @@ def trace(
         return described[key]
 
     if not walkable:
-        warnings.append(
-            {
-                "code": "no_edges",
-                "message": (
-                    "no confirmed edge to follow — run discover_relations to import "
-                    "the declared foreign keys, or propose_relation for a join the "
-                    "catalog does not declare"
-                ),
-            }
-        )
+        # Two very different situations looked identical here. With nothing but
+        # pending edges, "run discover_relations" sends the caller back to a step
+        # they just completed — the edges are already in, waiting for a decision.
+        # Name the real next move instead.
+        if pending:
+            warnings.append(
+                {
+                    "code": "edges_pending",
+                    "message": (
+                        f"{len(pending)} edge(s) in this graph are still pending and none is "
+                        "confirmed, so the walk had nothing to follow — call feedback_relation "
+                        "with verdict 'ok' on the ones you trust, or trace with an entry point"
+                    ),
+                }
+            )
+        else:
+            warnings.append(
+                {
+                    "code": "no_edges",
+                    "message": (
+                        "no confirmed edge to follow — run discover_relations to import "
+                        "the declared foreign keys, or propose_relation for a join the "
+                        "catalog does not declare"
+                    ),
+                }
+            )
 
     picked, tried, probe_warnings = _probe(
         profile, connection, walkable, text, entry_table, entry_column, tables=inside
@@ -1071,6 +1117,13 @@ def trace(
                 "name the entry table and column if you know where it lives"
             )
         warnings.append({"code": "no_entry", "message": message})
+        # The caller stopped here, but the pending edges are still the next thing
+        # they can turn on — report the same hints the walk would have, or the
+        # warning above says "N edges are waiting" while `pending` claims there are
+        # none. A pending edge counts as adjacent when either end was one of the
+        # columns actually probed.
+        probed = {_fold((item or {}).get("table")) for item in tried} - {""}
+        early_hints = _pending_hints(pending, probed)
         # Even with no graph entry an alias-only scene can still resolve the
         # input key, and a refused alias lookup still needs the same approval
         # gate as a walked edge. Carry the decision through this path too.
@@ -1103,7 +1156,7 @@ def trace(
             "nodes": [],
             "steps": [],
             "outside": [],
-            "pending": [],
+            "pending": early_hints,
             "warnings": warnings,
             "stoppedAt": [],
             "stages": early_stages,
@@ -1476,26 +1529,7 @@ def trace(
 
     # Pending edges are reported, not followed: they are the next thing the
     # caller can turn on, and silently ignoring them looks like a missing join.
-    hints = []
-    for edge in pending:
-        frm = edge.get("from") or {}
-        to = edge.get("to") or {}
-        if _fold(frm.get("table")) in visited_tables:
-            hints.append(
-                {
-                    "edge": _edge_summary(edge),
-                    "wouldReach": {"table": to.get("table"), "column": to.get("column")},
-                    "reason": "the edge is pending — confirm it to let the trace follow it",
-                }
-            )
-        elif _fold(to.get("table")) in visited_tables:
-            hints.append(
-                {
-                    "edge": _edge_summary(edge),
-                    "wouldReach": {"table": frm.get("table"), "column": frm.get("column")},
-                    "reason": "the edge is pending — confirm it to let the trace follow it",
-                }
-            )
+    hints = _pending_hints(pending, visited_tables)
 
     # Phase C: alias stages are located straight on the input business key and
     # weak stages are loose, look-ahead matches. Neither feeds the BFS queue, so

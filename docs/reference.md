@@ -499,9 +499,10 @@ connect". It starts at one column, then follows graph edges one hop at a time:
   step reads one row more than the cap to know it truncated. Revisiting the same
   `(table, column, value)` stops the walk.
 - **Reported, not hidden.** A step with no rows is `status: "empty"` — the chain
-  breaks there. `warnings` carries `no_edges`, `no_entry`, `probe_timeout`,
-  `probe_failed`, `step_failed`, `depth_limit`, and `step_limit`; `stoppedAt` names
-  the table and reason for each dead end.
+  breaks there. `warnings` carries `no_edges` (nothing to follow yet), `edges_pending`
+  (edges exist but all are still waiting for confirmation), `no_entry`,
+  `probe_timeout`, `probe_failed`, `step_failed`, `depth_limit`, and `step_limit`;
+  `stoppedAt` names the table and reason for each dead end.
 - **The depth cap is one line, not one per table.** A graph with a cycle
   (`order_item → sales_order → order_item`) puts every step at the cap, so a warning
   per capped step would be five lines each naming a table already on screen. The cap

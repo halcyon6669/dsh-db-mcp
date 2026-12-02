@@ -827,6 +827,7 @@ window.__ModuleLoader__.load({
         'code.probeBrokenSecret': 'the stored password no longer decrypts',
         'code.probeUnreachable': 'nothing answers on that host and port',
         'code.noEdges': 'the graph has no edges to walk yet',
+        'code.edgesPending': 'every edge of this graph is still waiting for confirmation',
         'code.noEntry': 'no column held that value',
         'code.depthLimit': 'the walk hit its depth limit',
         'code.stepLimit': 'the walk hit its step limit',
@@ -1585,6 +1586,7 @@ window.__ModuleLoader__.load({
         'code.probeBrokenSecret': '已存口令无法解密',
         'code.probeUnreachable': '这个主机和端口上没有服务应答',
         'code.noEdges': '关系图里还没有可以走的边',
+        'code.edgesPending': '这张图的边都还在等确认',
         'code.noEntry': '没有任何一列存着这个值',
         'code.depthLimit': '走查碰到了深度上限',
         'code.stepLimit': '走查碰到了步数上限',
@@ -4963,6 +4965,7 @@ window.__ModuleLoader__.load({
       if (value === 'probe.broken_secret') return t('code.probeBrokenSecret')
       if (value === 'probe.unreachable') return t('code.probeUnreachable')
       if (value === 'no_edges') return t('code.noEdges')
+      if (value === 'edges_pending') return t('code.edgesPending')
       if (value === 'no_entry') return t('code.noEntry')
       if (value === 'depth_limit') return t('code.depthLimit')
       if (value === 'step_limit') return t('code.stepLimit')
