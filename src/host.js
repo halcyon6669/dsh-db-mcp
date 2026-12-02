@@ -2351,8 +2351,20 @@ export function createHost(options = {}) {
     };
   }
 
+  /* A boolean setting that arrives as something else used to fall through to
+     `false`, so a caller that sent `"yes"` or `1` silently switched the setting
+     off. A value the plugin cannot read is not a request to disable it: keep the
+     current one and report the field so the caller can see it was not applied. */
+  function booleanSetting(patch, key, current, ignored) {
+    if (patch[key] === undefined) return current;
+    if (typeof patch[key] === "boolean") return patch[key];
+    ignored.push(key);
+    return current;
+  }
+
   async function writeSettings(patch) {
     const current = await readSettings();
+    const ignored = [];
     const port = Number(
       patch.httpPort === undefined ? current.httpPort : patch.httpPort,
     );
@@ -2364,18 +2376,14 @@ export function createHost(options = {}) {
       return null;
     }
     const rebuilt = {
-      allowWrite:
-        patch.allowWrite === undefined
-          ? current.allowWrite
-          : patch.allowWrite === true,
-      auditLog:
-        patch.auditLog === undefined
-          ? current.auditLog
-          : patch.auditLog === true,
-      httpEnabled:
-        patch.httpEnabled === undefined
-          ? current.httpEnabled
-          : patch.httpEnabled === true,
+      allowWrite: booleanSetting(patch, "allowWrite", current.allowWrite, ignored),
+      auditLog: booleanSetting(patch, "auditLog", current.auditLog, ignored),
+      httpEnabled: booleanSetting(
+        patch,
+        "httpEnabled",
+        current.httpEnabled,
+        ignored,
+      ),
       disabledTools:
         patch.disabledTools === undefined
           ? current.disabledTools
@@ -2414,7 +2422,7 @@ export function createHost(options = {}) {
     await writeJsonAtomic(settingsFile, next, 0o600);
     // The caller (panel, CLI) gets the normalized view it asked about; the extra
     // keys only ever live in the file.
-    return { ...rebuilt, file: settingsFile, error: null };
+    return { ...rebuilt, file: settingsFile, error: null, ignored };
   }
 
   const scopesFile = join(dir, SCOPES_FILE);
@@ -4891,6 +4899,16 @@ export function createHost(options = {}) {
             ok: false,
             error: "httpPort must be an integer between 1024 and 65535",
           });
+        /* A boolean field that arrived as something else kept its old value; say
+           so rather than letting the caller believe a switch moved. */
+        if (settings.ignored && settings.ignored.length > 0) {
+          return sendJson(response, 400, {
+            ok: false,
+            error: `${settings.ignored.join(", ")} must be true or false`,
+            code: "bad_setting",
+            settings,
+          });
+        }
         /* Only the publishing set needs a new process: `registerTools` filters
            the tool list once, at boot, so hiding or showing a tool means
            re-registering it. Everything else in this file — the write switch,
