@@ -1,0 +1,144 @@
+# host 侧真实运行检查报告
+
+> 对象：本机正在运行的 DSH 实例（`http://127.0.0.1:7727/plugins/db-mcp/api`，`standalone:false`，plugin 3.0.0，21 个工具，运行时 `C:\Users\administor-\.dsh\db-mcp`）
+> 方式：黑盒打真实路由 + 真实 sqlite 探针库跑全部 MCP 工具 + `npm test`
+> 结论：**主体功能正常**（16 条 GET 全通、全部写路由可用、21 个工具实测可用、HTTP MCP 端点握手成功、安全边界正确、`npm test` 114/114）。发现 **6 个真实缺陷**，其中 1 个严重。
+
+---
+
+## 修复状态（2026-12-02，全部已修并在真实实例上复验）
+
+6 个确认缺陷全部修复，改动涉及 `src/host.js`、`server/bundle.py`、`server/bundle_cli.py`、`server/engines.py`，并补了对应回归用例；`npm test` 由 114 增至 **122 项检查全绿**（`render.test` 514、`p5.test` 117、`infra.test` 42、`selftest` 122、`parse` 38、`i18n` 16 及全部 Python 套件）。
+
+| 项 | 修复 | 复验（真实 7727 实例，`POST /reload` 后） |
+| --- | --- | --- |
+| **K** dryRun 写盘 | HTTP 分支补 dryRun 早返回（`src/host.js` 约 3267），stdio 分支补 `preview: true` 保持两侧一致 | cursor / jetbrains-air / vscode 三次 `dryRun:true` 全返回 `preview:true`，`~\.cursor\mcp.json` 的 `LastWriteTime` 与全文**都未变** |
+| **J** 删源不清理 | 新增 `forgetSourceFiles(id)`（删 `relations/<id>.json`、`scenes/<id>.json`、`catalog/<id>.json` 与 `catalog/<id>__*`），`deleteDatasource` 与 `bulkDatasources` 的 delete 分支都调用，响应带 `forgotten` | 建 `vtest` → 建边 + 场景 → 删源，`forgotten` 列出两个文件、磁盘计数归 0；用同 id 重建**不同库**后 `GET /relations` = `edges:[]`、`total:0`，`GET /scenes` = `scenes:[]` |
+| **G** undo 假成功 | `undo_import` 改为统计真实删除数，两边都为 0 时抛 `user_error`；`bundle_cli` 透出 `removedEdges`/`removedScenes` | `importId:"totally-bogus-xyz"` → **400** `no join or scene in this graph came from import totally-bogus-xyz`；真导入后 undo → `removedEdges=1 removedScenes=1` |
+| **H** allowWrite 被字符串关掉 | 新增 `booleanSetting()`，非布尔值不落盘、记入 `ignored`，路由层返回 **400** `allowWrite must be true or false` | `{"allowWrite":"yes"}` → 400 且 `settings.allowWrite` 仍为 `true`、响应含 `ignored:["allowWrite"]` |
+| **M** 重启窗口 500 | 新增 `busyResponse()`：`stopped`/`superseded` 一律 **503** + `code:"restarting"`；`ensureMcp` 保留 `code`；`/mcp/start|restart` 的 superseded 也走 503 | 3 次 restart 与 30 次并发 `mcp/call`：**2 次 503 + 28 次 200，0 次 500**，`detail` 为 `start superseded` |
+| **L** reorder 静默 | `reorderDatasources` 校验未知 id 并返回 400 | `{ids:["no-such-source","record"]}` → **400** `unknown datasources: no-such-source` |
+
+修复过程中又发现并一起修掉了一个 **由 B 的修复引出的回归**：TOML 里的 Windows 路径在磁盘上带转义（`"C:\\\\Users\\\\..."`），原来把正则捕获的原文直接和真实路径比较，导致 Codex CLI 永远显示「指向其它运行目录」。新增 `tomlString()` 做反转义后，`configured` 才真的成立；`GET /clients` 现在六个客户端全是 `configured:true, elsewhere:false`，另有两条 p5 用例分别守住「本运行目录的 TOML 读回来是已配置」和「转义到别的目录的要标 elsewhere」。
+
+第三节 10 条“非缺陷但值得注意”里，第 8 条（`/trace` 先连库后校验）已一并修掉（空 `value` → **400 `value is required`**，不再白等 10 秒），第 1 条（`disabledTools` 不拦 `/mcp/call`/HTTP 端点）经复核是 `docs/reference.md:92` 明示的设计，保持原样。
+
+---
+
+## 一、测试结果概览
+
+| 区域 | 结果 |
+| --- | --- |
+| `npm test` | ✅ 114/114，`docs.check` 16/16、`changelog.check` 24 段、garble 8 例 |
+| GET 路由（16 条） | ✅ 全部 200，结构完整 |
+| 数据源增删改查 | ✅ 正常（含 id 校验、同 id 覆盖、草稿搬库防串口令） |
+| 分组 | ✅ 正常（重名 400、删组清成员） |
+| DBeaver 导入 | ✅ 正常（去重 `skipped`、未知 id 报 `failed`） |
+| 设置 | ⚠️ 大体正常，`allowWrite` 有 bug（见 H）** |
+| 会话作用域 | ✅ 正常 |
+| HTTP 端点启停 | ✅ 正常（端口校验、幂等、stop 后 8765 不再响应） |
+| MCP 重启 | ⚠️ 正常，但重启窗口期偶发 500（见 M） |
+| 关系图 | ✅ 正常（propose/feedback/condition/delete/mine/discover，3 次确认转 `trusted` 生效） |
+| 场景 / 追踪 | ✅ 正常（save/delete/preview-aliases/trace） |
+| 分享打包 | ⚠️ 正常，`undo` 有 bug（见 G） |
+| 客户端配置 | ❌ `dryRun` 会写盘（见 K）** |
+| MCP 工具层（sqlite 真库） | ✅ 21 个工具全部可用，写保护链完整 |
+| HTTP MCP 端点（8765） | ✅ 标准 MCP 握手、`tools/list` 21 个、`tools/call` 可用 |
+| 安全边界 | ✅ 跨域写 403、1MB body 上限、路径与 id 校验、密钥不随草稿搬家 |
+
+---
+
+## 二、确认的缺陷
+
+### K · `dryRun`（预览）对 HTTP 传输的客户端仍然写盘 —— **严重**
+
+`POST /clients/configure {client, dryRun:true}` 实测：
+
+| 客户端 | 传输 | 文件是否被改 |
+| --- | --- | --- |
+| codex | stdio | ✅ 未动 |
+| claude-desktop | stdio | ✅ 未动 |
+| claude-code | http | ❌ **被改写** |
+| jetbrains-air | http | ❌ **被改写** |
+| vscode | http | ❌ **被改写** |
+| cursor | http | ❌ **被改写** |
+
+决定性复现：把 `~\.cursor\mcp.json` 手写成 launcher 形式后发一次 `{client:"cursor",dryRun:true}`，文件立刻变成
+`{"mcpServers":{"dsh-db-mcp":{"type":"http","url":"http://127.0.0.1:8765/dsh-db-mcp"}}}`。
+
+- 根因：`src/host.js:3089` 的 `if (payload.dryRun)` 提前返回只存在于 **stdio 分支**；HTTP 分支（`src/host.js:3173` 起）没有 dryRun 判断，`src/host.js:3196-3197`、`src/host.js:3210-3214` 无条件 `writeFile`。
+- 默认传输由 `src/host.js:3039-3045` 决定：`target.shape === "toml" || target.id === "claude-desktop" ? "stdio" : "http"`，所以**除 codex / claude-desktop 外全走 HTTP**，也就是绝大多数客户端受影响。
+- 违反契约：`docs/reference.md:24` 明确写 `dryRun: true` "returns the entry and **writes nothing** — not the client file, not the launcher, not `secret.key`, not the runtime directory"；`docs/cli.md:179` 写 `--print` "is a true preview"。
+- 后果：`src/cli.js:313` 的 `client-config <id> --print` 在这 4 个客户端上会静默改写用户的配置文件。
+- 修复方向：把 dryRun 的提前返回提到传输分支判断之前，或给 HTTP 分支补一份同样的 `entry` 早返回（不写盘）。
+
+### J · 删除数据源不清理关系图 / 场景 / 目录缓存，重建同名源会"继承"旧数据
+
+- 干净复现：建 `jtest`(sqlite) → `POST /relations/propose` 建 1 条边 + `POST /scenes/save` 存 1 个场景 → `POST /datasources/delete {id:"jtest"}` → 磁盘**残留** `relations/jtest.json`(1077B)、`scenes/jtest.json`(372B) → 用同 id 建一个**完全不同的库** → `GET /relations?datasource=jtest` 立刻返回 **旧的 `t_a.bid→t_b.id`**，`GET /scenes` 返回 **旧的 `jscene`**。
+- 根因：`src/host.js:4134-4165` `deleteDatasource()` 只做三件事——过滤 registry、`writeRegistry`、删 `secrets[id]`，完全不触碰 `relations/`、`scenes/`、`catalog/` 下按 id 命名的文件。
+- 影响：这是运维里最常见的"删掉重建"，新源凭空带上旧边，而旧边指向的表在新库里可能不存在；`catalog/<id>.json` 同理会把旧库的目录缓存当成新库的。
+
+### G · `/bundle/undo` 传不存在的 `importId` 也报成功
+
+```
+POST /bundle/undo {"datasource":"trace-demo","importId":"totally-bogus-xyz"}
+-> 200 {"ok":true,"applied":{"ok":true,"importId":"totally-bogus-xyz","imported":0,"scenes":1}}
+```
+什么都没删却报 `ok:true`。`server/bundle.py:776 undo_import()` 只做过滤，`server/bundle_cli.py:501-505` 无条件 `apply_import` 并把过滤后的总数当作"删除数"返回。文档 `docs/reference.md:791` 承诺"Undo this import removes exactly the edges and scenes that import added"，找不到该 `importId` 时应报错而不是成功。
+
+### H · `/settings` 传非布尔真值会把 `allowWrite` 关掉
+
+`POST /settings {"allowWrite":"yes"}` → 200，且落盘值变成 **`false`**；`{"allowWrite":1}` 同样变 `false`。
+根因 `src/host.js:2365-2368` 用 `patch.allowWrite === true` 严格比较，其它真值一律落成 false，且响应里没有任何"值被丢弃"的提示。
+`docs/reference.md:325` 已声明"only counts when it is exactly `true`"——语义有文档，但**静默把开关关掉**仍然是危险行为，至少应 400 或回显被忽略的字段。（UI 传布尔，用户正常操作不会踩；API/脚本会。）
+
+### L · `/datasources/reorder` 静默接受未知 id
+
+`{ids:["nope-x","record"]}` → 200 `ok:true`，未知 id 既不报错也不提示，顺序原样不动。
+对比 `/datasources/bulk` 会明确报 `unknown datasources: nope-1`，同一类校验在两个路由上不一致。
+
+### M · 重启窗口期偶发 500
+
+在 `/mcp/restart` 进行中并发读图，6 次探测里出现 1 次：
+```
+500 {"ok":false,"error":"db-mcp (C:\\Users\\administor-\\.dsh\\db-mcp\\.venv\\Scripts\\python.exe) stopped"}
+```
+另一次拿到 `{"ok":false,"error":"start superseded","phase":"failed"}`。给用户的观感是"数据源坏了"而不是"正在重启"。建议窗口期内返回 503 + "正在重启，稍后重试"。
+（并发 4 个只读请求在重启期间 4/4 都 200，说明只有部分路由受影响。）
+
+---
+
+## 三、非缺陷但值得注意（设计/一致性问题）
+
+1. **`disabledTools` 不拦 `/mcp/call`，也不拦 HTTP 端点**：禁用 `execute_sql` 后 `toolCount` 21→20、DSH 工具表里确实消失，但 `POST /mcp/call {"tool":"execute_sql"}` 照常执行，8765 端点的 `tools/list` 仍返回 21 个工具。`docs/reference.md:92` 已明确这是设计（"只收窄 agent 的工具表，外部客户端仍看到全部工具"），但安全含义值得在文档里说得更刺眼。
+2. **改 `disabledTools` 后有约 4 秒无锁窗口**：`src/host.js:4755` 是 `void bridge.restart().catch(()=>{})`，fire-and-forget，立刻调用仍能执行被禁工具。
+3. **同类错误给了三种状态码**：`GET /relations`/`GET /scenes` 缺 datasource → **200 + `ok:false`**；`GET /schema` 缺参 → **400**；`GET /bundle/export`/`POST /bundle/preview` 缺参 → **400**。建议统一。
+4. **参数命名不统一**：`/datasources/test` 用 `id`；`/clients/configure` 用 `client`；`/relations/condition|delete` 用 `edge_id`；`/scenes/delete` 用 `scene_id`；`/scopes/delete` 用 `session`。传错一律 404 或给出零信息量的报错（如空 `edge_id` → `unknown edge: `）。
+5. **`/audit` 只支持 `limit`**：`datasource`/`tool`/`ok`/`client` 四个参数被静默忽略（四种过滤都返回同样两条）。文档 `docs/reference.md:28` 也只写了 limit，属文档与直觉的落差。
+6. **`settings` 的 `catalog`/`cost` 非法值静默忽略**：`perTableMs:0`、`totalMs:"abc"`、`slowMs:"x"` 全部 200 且回落到默认，不报错。
+7. **`trace_by_key` 自动探测在 sqlite 上返回 `no_entry`**：只探"被边指向的列 + 索引列"，普通 TEXT 列不在候选里（点名 `entry_table`/`entry_column` 则完全正常）。`server/tracing.py` 的设计如此，但用户会读成"这个值在库里不存在"。
+8. **`/trace` 先连库再校验**：空 `value` + 不可达数据源会白等 10 秒超时才报错，应在连库前先校验。
+9. **`/relations/discover` 冷却 15 秒**（`catalog.connectCooldownMs=15000`），错误文案会写"15 秒后可重试"，但同一个超时提示在别处写"10 秒"——两处数字来源不同（超时 vs 冷却），容易被读成矛盾。
+10. **`/datasources/save` 同 id 静默覆盖**：没有 409 或"将覆盖已有数据源"的确认，API 直调可无声覆盖别人的配置（UI 有编辑态所以不踩）。
+
+---
+
+## 四、已还原的运行时状态
+
+- `datasources.json`：`gauss-sample`(只读) / `record`(只读) / `trace-demo`(可写)，顺序与分组复原。
+- `settings.json`：allowWrite=true、auditLog=true、httpEnabled=true、disabledTools=[]、httpPort=8765、limits 20/200、textPolicy=auto、cost 与 catalog 均为默认值。
+- `secrets.json` / `sessions.json` 只保留原有三个源。
+- 客户端配置：`~\.cursor\mcp.json` 写回 launcher 形式并校验文件存在；`~\.jetbrains\mcp\mcp.json`、`~\.copilot\mcp-config.json` 从备份还原；`~\.claude.json` 用 stdio 重新配置（保留原有其它字段）。六个客户端现在均为 `configured:true, transport=stdio`。
+- 探针库 `C:\Users\administor-\AppData\Local\Temp\dbmcp-host-probe\` 已整目录删除。
+- `logs\audit.jsonl` 由 1026 行增至 1148 行（探针调用留下的真实审计记录，不回滚）。
+
+---
+
+## 五、建议修复顺序
+
+1. **K**（dryRun 写盘）——一行判断的错位，影响全部默认 HTTP 的客户端，且破坏 `--print` 契约。
+2. **J**（删源不清关系图）——数据污染，删掉重建就中招。
+3. **G**（undo 假成功）——用户以为撤销了，实际没撤。
+4. **H**（allowWrite 被字符串关掉）——误关全局写开关。
+5. **M**（重启窗口 500）——改文案/状态码即可。
+6. **L**（reorder 静默）——一行校验。
