@@ -157,6 +157,7 @@ window.__ModuleLoader__.load({
         'clients.configured': 'configured',
         'clients.notConfigured': 'not configured yet',
         'clients.noFile': 'not detected',
+        'clients.elsewhere': 'points at another runtime',
         'clients.stdioNote': 'Every client can take either form: stdio runs this server as a child process (no port needed), HTTP uses the shared endpoint above and needs it running.',
         'tools.title': 'Tools the agent sees',
         'tools.hint': 'Switch a tool off to take it away from the agent; the change applies on the next restart of the MCP server.',
@@ -865,6 +866,7 @@ window.__ModuleLoader__.load({
         'clients.configured': '已配置',
         'clients.notConfigured': '尚未配置',
         'clients.noFile': '未检测到',
+        'clients.elsewhere': '指向其它运行目录',
         'clients.stdioNote': '每个客户端都可任选一种：stdio 把本服务作为子进程启动（不需要端口）；HTTP 复用上面的共享端点，需要先启动它。',
         'tools.title': 'AI 可用的工具',
         'tools.hint': '把工具关掉就从智能体看到的工具列表里摘掉它，下次重启 MCP 服务后生效。',
@@ -9862,7 +9864,13 @@ function groupTables(tables) {
           ),
           client.configured
             ? h('span', { className: 'dbmcp-pill is-open' }, `${t('clients.configured')}${client.transport ? ` · ${transportLabel(client.transport)}` : ''}`)
-            : h('span', { className: 'dbmcp-hint' }, client.exists ? t('clients.notConfigured') : t('clients.noFile')),
+            : h(
+                'span',
+                { className: 'dbmcp-hint' },
+                /* An entry that exists but names another runtime is neither set up
+                   nor missing — it would start, and it would start the wrong copy. */
+                client.elsewhere ? t('clients.elsewhere') : client.exists ? t('clients.notConfigured') : t('clients.noFile'),
+              ),
           h(
             'div',
             { className: 'dbmcp-client-actions' },

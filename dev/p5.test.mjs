@@ -485,6 +485,30 @@ try {
     codexStdio.status === 200 && /\[mcp_servers\.dsh-db-mcp\]/.test(codexText) && /command\s*=/.test(codexText),
     JSON.stringify(codexStdio.body),
   )
+  /* TOML keeps a basic string's escapes on disk: a Windows path is written with
+     doubled backslashes. Reading that raw and comparing it to a real path never
+     matches, which made every Windows Codex entry look like it pointed at some
+     other runtime. */
+  {
+    const codexRow = ((await get('/clients')).body?.clients || []).find((item) => item.id === 'codex')
+    check(
+      'a TOML entry written for this runtime reads back as configured',
+      codexRow && codexRow.configured === true && codexRow.elsewhere === false,
+      JSON.stringify(codexRow),
+    )
+    await writeFile(
+      clientFiles.codex,
+      '[mcp_servers.dsh-db-mcp]\ncommand = "node"\nargs = ["C:\\\\moved\\\\dsh-db-mcp-launcher.mjs", "mcp"]\n',
+      'utf8',
+    )
+    const strayToml = ((await get('/clients')).body?.clients || []).find((item) => item.id === 'codex')
+    check(
+      'a TOML entry that escapes to another directory is listed as elsewhere',
+      strayToml && strayToml.configured === false && strayToml.elsewhere === true,
+      JSON.stringify(strayToml),
+    )
+    await post('/clients/configure', { client: 'codex', transport: 'stdio' })
+  }
   /* VS Code reads the Copilot harness file, which takes a portable entry: the
      transport is spelled out and the tool selection is explicit. Writing it also
      clears the deprecated profile file, whose entries would otherwise register
@@ -528,6 +552,27 @@ try {
     (afterStdio.body?.clients || []).every((item) => item.transport === 'stdio'),
     JSON.stringify(afterStdio.body?.clients?.map((c) => [c.id, c.transport])),
   )
+  /* "Configured" has to mean "configured for THIS runtime". An entry that names
+     a launcher from a directory that no longer exists used to be ticked anyway,
+     so the page claimed a client was set up while it could not start. */
+  {
+    const stray = { mcpServers: { 'dsh-db-mcp': { command: 'node', args: [join(dir, 'gone', 'dsh-db-mcp-launcher.mjs'), 'mcp'] } } }
+    await writeFile(clientFiles.cursor, JSON.stringify(stray, null, 2), 'utf8')
+    const strayRows = (await get('/clients')).body?.clients || []
+    const cursorRow = strayRows.find((item) => item.id === 'cursor')
+    check(
+      'a client pointed at another runtime is not reported as configured',
+      cursorRow && cursorRow.configured === false && cursorRow.elsewhere === true,
+      JSON.stringify(cursorRow),
+    )
+    const restored = await post('/clients/configure', { client: 'cursor', transport: 'stdio' })
+    const backRow = ((await get('/clients')).body?.clients || []).find((item) => item.id === 'cursor')
+    check(
+      'writing the entry again makes it configured, with nothing listed as elsewhere',
+      restored.status === 200 && backRow?.configured === true && backRow?.elsewhere === false,
+      JSON.stringify(backRow),
+    )
+  }
 
   // HTTP still refuses when the endpoint is down. Disable auto-start first,
   // otherwise the bridge brings the child back after each stop.

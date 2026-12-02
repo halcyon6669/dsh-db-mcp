@@ -5196,7 +5196,13 @@ function groupTables(tables) {
           ),
           client.configured
             ? h('span', { className: 'dbmcp-pill is-open' }, `${t('clients.configured')}${client.transport ? ` · ${transportLabel(client.transport)}` : ''}`)
-            : h('span', { className: 'dbmcp-hint' }, client.exists ? t('clients.notConfigured') : t('clients.noFile')),
+            : h(
+                'span',
+                { className: 'dbmcp-hint' },
+                /* An entry that exists but names another runtime is neither set up
+                   nor missing — it would start, and it would start the wrong copy. */
+                client.elsewhere ? t('clients.elsewhere') : client.exists ? t('clients.notConfigured') : t('clients.noFile'),
+              ),
           h(
             'div',
             { className: 'dbmcp-client-actions' },

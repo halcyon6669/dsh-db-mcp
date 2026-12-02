@@ -2948,6 +2948,61 @@ export function createHost(options = {}) {
    * Clients that cannot take an HTTP URL are reported with their stdio command,
    * so the same card can explain both cases.
    */
+  /* "Configured" must mean "this client is pointed at the runtime that is
+     answering right now", not "a key with our name exists in the file". A file
+     left behind by an old install (a temp directory that has since been deleted,
+     a copy that moved) still matches the name, so the panel used to tick a client
+     that would fail the moment anyone opened it. */
+  function samePath(left, right) {
+    if (!left || !right) return false;
+    const fold = (value) => {
+      const text = String(value).replace(/[\\/]+$/, "");
+      return process.platform === "win32" ? text.toLowerCase() : text;
+    };
+    return fold(left) === fold(right);
+  }
+
+  /* A TOML basic string keeps its escapes: the file on disk holds
+     "C:\\\\Users\\\\me\\\\.dsh\\\\db-mcp" for the path C:\Users\me\.dsh\db-mcp.
+     Comparing the raw capture against a real path never matches on Windows,
+     so every Windows entry read as "pointing somewhere else". */
+  function tomlString(raw) {
+    if (raw === undefined || raw === null) return null;
+    return String(raw)
+      .replace(/\\\\/g, "\\")
+      .replace(/\\"/g, '"')
+      .replace(/\\n/g, "\n")
+      .replace(/\\t/g, "\t");
+  }
+
+  /** Does one written entry actually reach this runtime's stdio child or endpoint? */
+  function entryPointsHere(entry, transport, url, dir) {
+    if (!entry) return false;
+    if (transport === "http") {
+      const written = entry.url || entry.serverUrl || null;
+      return Boolean(written) && samePath(String(written).replace(/\/+$/, ""), url.replace(/\/+$/, ""));
+    }
+    if (transport === "stdio") {
+      const env = entry.env && typeof entry.env === "object" ? entry.env : null;
+      const runtime = (env && env.DB_MCP_RUNTIME) || null;
+      if (samePath(runtime, dir)) return true;
+      /* A launcher entry names the runtime indirectly: the launcher lives in the
+         runtime directory it will use, so its path is the runtime. */
+      const args = Array.isArray(entry.args) ? entry.args : [];
+      const launcher = args.find((item) => typeof item === "string" && /dsh-db-mcp-launcher\.mjs$/i.test(item));
+      if (launcher && samePath(dirname(launcher), dir)) return true;
+      /* A plain interpreter entry has no runtime hint but does name the server
+         script; it is only ours when that script still exists under our package. */
+      const script = args.find((item) => typeof item === "string" && /server[\\/]main\.py$/i.test(item));
+      if (script) {
+        const packageDir = options.packageDir || fileURLToPath(new URL("..", import.meta.url));
+        return samePath(script, join(packageDir, "server", "main.py"));
+      }
+      return false;
+    }
+    return false;
+  }
+
   async function inspectClients() {
     const settings = await readSettings();
     const url = httpUrlOf(settings);
@@ -2957,30 +3012,46 @@ export function createHost(options = {}) {
       let configured = false;
       let current = null;
       let transport = null;
+      let entry = null;
       if (target.shape === "toml") {
         const text = exists
           ? await readFile(target.file, "utf8").catch(() => "")
           : "";
-        configured =
+        const declared =
           text.includes(`[mcp_servers.${CLIENT_ENTRY}]`) ||
           text.includes(`[mcp_servers.${CLIENT_ENTRY}.`);
         const found =
           /\[mcp_servers\.dsh-db-mcp\][\s\S]*?url\s*=\s*"([^"]+)"/.exec(text);
-        current = found ? found[1] : null;
-        if (configured)
+        current = found ? tomlString(found[1]) : null;
+        const command = /\[mcp_servers\.dsh-db-mcp\][\s\S]*?command\s*=\s*"((?:[^"\\]|\\.)*)"/.exec(text);
+        const runtimeLine =
+          /\[mcp_servers\.dsh-db-mcp\.env\][\s\S]*?DB_MCP_RUNTIME\s*=\s*"([^"]+)"/.exec(text);
+        const argsLine = /\[mcp_servers\.dsh-db-mcp\][\s\S]*?args\s*=\s*\[([\s\S]*?)\]/.exec(text);
+        const argList = argsLine
+          ? [...argsLine[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((match) => tomlString(match[1]))
+          : [];
+        if (declared)
           transport = current
             ? "http"
-            : /\[mcp_servers\.dsh-db-mcp\][\s\S]*?command\s*=/.test(text)
+            : command
               ? "stdio"
               : null;
+        entry = declared
+          ? {
+              url: current || undefined,
+              command: command ? tomlString(command[1]) : undefined,
+              args: argList,
+              env: runtimeLine ? { DB_MCP_RUNTIME: tomlString(runtimeLine[1]) } : undefined,
+            }
+          : null;
+        configured = declared && entryPointsHere(entry, transport, url, dir);
       } else {
         const parsed = exists ? await readLoose(target.file) : null;
         const section =
           target.shape === "vscode"
             ? parsed && parsed.servers
             : parsed && parsed.mcpServers;
-        const entry = section && section[CLIENT_ENTRY];
-        configured = Boolean(entry);
+        entry = (section && section[CLIENT_ENTRY]) || null;
         current = (entry && (entry.url || entry.serverUrl)) || null;
         // The Copilot harness also accepts the legacy `local` type for stdio.
         if (entry)
@@ -2990,6 +3061,7 @@ export function createHost(options = {}) {
               : current
                 ? "http"
                 : null;
+        configured = Boolean(entry) && entryPointsHere(entry, transport, url, dir);
       }
       clients.push({
         id: target.id,
@@ -3000,6 +3072,9 @@ export function createHost(options = {}) {
         configured,
         current,
         transport,
+        /* Present but pointed somewhere else — the panel names that case instead
+           of either ticking it or claiming the client was never set up. */
+        elsewhere: Boolean(entry) && !configured,
       });
     }
     return { ok: true, url, settings, clients };
