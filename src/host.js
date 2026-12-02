@@ -25,7 +25,9 @@ import {
   chmod,
   mkdir,
   readFile,
+  readdir,
   rename,
+  rm,
   stat,
   writeFile,
 } from "node:fs/promises";
@@ -4000,12 +4002,17 @@ export function createHost(options = {}) {
         }
       }
       if (changed) await writeSecrets(secrets);
+      const forgotten = [];
+      for (const id of target) {
+        forgotten.push(...(await forgetSourceFiles(id)));
+      }
       return {
         status: 200,
         body: {
           ok: true,
           action,
           affected: target.length,
+          forgotten,
           datasources: list.map((item) => publicProfile(item, secrets)),
         },
       };
@@ -4233,6 +4240,41 @@ export function createHost(options = {}) {
     };
   }
 
+  /* The graph, the scenes and the cached directory are stored per datasource id
+     (relations/<id>.json, scenes/<id>.json, catalog/<id>.json and one
+     catalog/<id>__<schema>.json per schema). They are not part of the registry,
+     so removing a source used to leave all of them behind — and the next source
+     registered under the same id inherited a graph whose tables may not exist in
+     its database. Deleting a source now deletes its files too; a failure here
+     must not undo the deletion, so it is reported instead of thrown. */
+  async function forgetSourceFiles(id) {
+    const wouldRemove = [];
+    const remove = async (target) => {
+      try {
+        await rm(target, { force: true });
+        wouldRemove.push(target);
+      } catch (error) {
+        wouldRemove.push(`${target} (kept: ${String((error && error.message) || error)})`);
+      }
+    };
+    if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(id)) return wouldRemove;
+    await remove(join(dir, "relations", `${id}.json`));
+    await remove(join(dir, "scenes", `${id}.json`));
+    const catalogDir = join(dir, "catalog");
+    let names = [];
+    try {
+      names = await readdir(catalogDir);
+    } catch {
+      names = [];
+    }
+    for (const name of names) {
+      if (name === `${id}.json` || name.startsWith(`${id}__`)) {
+        await remove(join(catalogDir, name));
+      }
+    }
+    return wouldRemove;
+  }
+
   async function deleteDatasource(payload) {
     const id = trimmed(payload.id);
     if (!id)
@@ -4256,11 +4298,13 @@ export function createHost(options = {}) {
       delete secrets[id];
       await writeSecrets(secrets);
     }
+    const forgotten = await forgetSourceFiles(id);
     return {
       status: 200,
       body: {
         ok: true,
         removed: id,
+        forgotten,
         datasources: list.map((item) => publicProfile(item, secrets)),
       },
     };
