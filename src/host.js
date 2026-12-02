@@ -349,6 +349,21 @@ function probePassword(secret) {
   return password === "" ? undefined : password;
 }
 
+/* The machine-readable half of a failure, for when the sentence is not enough.
+ *
+ * The Python side reports `{code, message, hint}`. The message is written for a
+ * reader that is a model and stays English on purpose; the panel can only
+ * translate a code. Everything that hands a failure to the panel therefore
+ * carries the code alongside the sentence, so a row can say "连接超时" instead of
+ * pasting the driver's English at someone reading Chinese. A missing code is
+ * reported as an empty string rather than invented: an unknown failure should
+ * fall back to the sentence, not claim a kind it does not have.
+ */
+function codeOf(error) {
+  if (!error || typeof error !== "object") return "";
+  return typeof error.code === "string" ? error.code : "";
+}
+
 function cleanRecord(value) {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value
@@ -889,6 +904,7 @@ async function sqliteProbe(file, timeoutMs) {
   } catch {
     return {
       ok: false,
+      code: "probe.file_missing",
       message: `file not found: ${file}`,
       latencyMs: Date.now() - started,
       detail: null,
@@ -900,6 +916,7 @@ async function sqliteProbe(file, timeoutMs) {
   } catch (error) {
     return {
       ok: false,
+      code: "probe.no_driver",
       message: `this Host has no node:sqlite (${(error && error.message) || error}); the Python probe covers it from P3`,
       latencyMs: Date.now() - started,
       detail: null,
@@ -951,6 +968,7 @@ async function testProfile(profile, secret, options) {
   if (!profile || !KINDS.includes(profile.kind)) {
     return {
       ok: false,
+      code: "probe.unknown_kind",
       message: "unknown datasource kind",
       detail: null,
       latencyMs: 0,
@@ -974,6 +992,7 @@ async function testProfile(profile, secret, options) {
     // beats a login failure the user cannot explain.
     return {
       ok: false,
+      code: "probe.broken_secret",
       message: "the stored password cannot be decrypted — re-enter it in Edit",
       detail: null,
       latencyMs: 0,
@@ -1001,6 +1020,11 @@ async function testProfile(profile, secret, options) {
         (attempt.ok ? "connected" : "connection failed");
       return {
         ok: attempt.ok === true,
+        // The code travels beside the sentence: it is the only part the panel can
+        // translate, and the sentence stays the fallback for a code a build has
+        // never heard of. Without it the row could only ever print the driver's
+        // English. `null` for a success — there is nothing to explain.
+        code: attempt.ok === true ? null : codeOf(error) || "probe.failed",
         message,
         latencyMs: Number(attempt.latencyMs) || 0,
         target,
@@ -1021,6 +1045,7 @@ async function testProfile(profile, secret, options) {
     : reach.message;
   return {
     ok: reach.ok,
+    code: reach.ok ? null : "probe.unreachable",
     message: note,
     latencyMs: reach.latencyMs,
     target,
@@ -4532,6 +4557,7 @@ export function createHost(options = {}) {
           ok: true,
           probe: {
             ok: false,
+            code: "probe.broken_secret",
             message:
               "the stored password cannot be decrypted — re-enter it in Edit",
             latencyMs: 0,
@@ -4545,6 +4571,9 @@ export function createHost(options = {}) {
     const result = await testProfile(profile, secret, probeOptions);
     const probe = {
       ok: result.ok,
+      // Stored with the probe so a row redrawn days later still knows what kind
+      // of failure it is showing, not only the English sentence written then.
+      code: result.code || null,
       message: result.message,
       latencyMs: result.latencyMs,
       at: isoNow(),

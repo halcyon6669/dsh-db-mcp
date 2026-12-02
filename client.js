@@ -813,6 +813,34 @@ window.__ModuleLoader__.load({
         'problem.whereRegistry': 'data sources file',
         'problem.whereSettings': 'settings file',
         'problem.whereSecrets': 'passwords file',
+        'code.dbError': 'the database refused the request',
+        'code.userError': 'the request was not usable as given',
+        'code.infraError': 'the plugin is missing a driver',
+        'code.needsConfirm': 'this needs an explicit confirmation first',
+        'code.timeout': 'no answer before the deadline',
+        'code.probeFailed': 'the connection test failed',
+        'code.probeTimeout': 'the connection test ran past its deadline',
+        'code.probeFileMissing': 'that SQLite file is not there',
+        'code.probeNoDriver': 'this Host cannot read SQLite files',
+        'code.probeUnknownKind': 'that data source type is not one we support',
+        'code.probeBrokenSecret': 'the stored password no longer decrypts',
+        'code.probeUnreachable': 'nothing answers on that host and port',
+        'code.noEdges': 'the graph has no edges to walk yet',
+        'code.noEntry': 'no column held that value',
+        'code.depthLimit': 'the walk hit its depth limit',
+        'code.stepLimit': 'the walk hit its step limit',
+        'code.stepFailed': 'one walk step failed',
+        'code.conditionFailed': 'the join condition could not be applied',
+        'code.sceneEmpty': 'the scene has no tables yet',
+        'code.aliasFailed': 'the value could not be resolved by its alias',
+        'code.aliasTimeout': 'resolving the alias ran past its deadline',
+        'code.aliasNoColumn': 'the alias column is not in that table',
+        'code.aliasNeedsConfirm': 'finding the value needs a confirmation first',
+        'code.aliasBindFailed': 'the alias could not be bound',
+        'code.weakBadColumn': 'a weak-match column does not exist',
+        'code.weakNeedsConfirm': 'a weak match needs a confirmation first',
+        'code.weakTimeout': 'looking for weak matches ran past its deadline',
+        'code.detail': '{text} ({detail})',
       },
       zh: {
         'panel.title': '数据源',
@@ -1541,6 +1569,34 @@ window.__ModuleLoader__.load({
         'problem.whereRegistry': '数据源文件',
         'problem.whereSettings': '设置文件',
         'problem.whereSecrets': '口令文件',
+        'code.dbError': '数据库拒绝了这次请求',
+        'code.userError': '这次请求的参数不能直接用',
+        'code.infraError': '插件缺少数据库驱动',
+        'code.needsConfirm': '这一步需要先明确确认',
+        'code.timeout': '到时限都没有回应',
+        'code.probeFailed': '连接测试失败',
+        'code.probeTimeout': '连接测试超过了时限',
+        'code.probeFileMissing': '这个 SQLite 文件不存在',
+        'code.probeNoDriver': '当前 Host 读不了 SQLite 文件',
+        'code.probeUnknownKind': '不支持这种数据源类型',
+        'code.probeBrokenSecret': '已存口令无法解密',
+        'code.probeUnreachable': '这个主机和端口上没有服务应答',
+        'code.noEdges': '关系图里还没有可以走的边',
+        'code.noEntry': '没有任何一列存着这个值',
+        'code.depthLimit': '走查碰到了深度上限',
+        'code.stepLimit': '走查碰到了步数上限',
+        'code.stepFailed': '其中一个走查步骤失败了',
+        'code.conditionFailed': '连接条件没能套上',
+        'code.sceneEmpty': '这个场景还没有表',
+        'code.aliasFailed': '这个值没能按别名找出来',
+        'code.aliasTimeout': '解析别名超过了时限',
+        'code.aliasNoColumn': '别名那一列不在该表里',
+        'code.aliasNeedsConfirm': '定位这个值需要先确认',
+        'code.aliasBindFailed': '别名没能绑定',
+        'code.weakBadColumn': '有一列弱关联的列不存在',
+        'code.weakNeedsConfirm': '弱关联需要先确认',
+        'code.weakTimeout': '查找弱关联超过了时限',
+        'code.detail': '{text}（{detail}）',
       },
     }
 
@@ -4874,13 +4930,95 @@ window.__ModuleLoader__.load({
       return String(text).replace(/\{(\w+)\}/g, (all, key) => (values && values[key] !== undefined ? String(values[key]) : all))
     }
 
+    /**
+     * Localized sentence for one backend machine code, or '' when this build has
+     * never heard of it.
+     *
+     * The backend reports `{code, message, hint}` and its message is English on
+     * purpose: the same string is read by the agent, which has no locale. So the
+     * panel translates the code and keeps the English as the fallback for a code
+     * an older page does not know — never the other way round, or a Chinese
+     * reader would get the driver's sentence with a Chinese prefix glued on.
+     *
+     * Written as if-chains rather than a lookup table on purpose: the i18n guard
+     * counts translation call sites, so a key reached only through a variable
+     * would be reported as dead copy.
+     */
+    function codeText(t, code) {
+      const value = String(code || '')
+      if (value === 'db_error') return t('code.dbError')
+      if (value === 'user_error') return t('code.userError')
+      if (value === 'infra_error') return t('code.infraError')
+      if (value === 'needs_confirm') return t('code.needsConfirm')
+      if (value === 'timeout') return t('code.timeout')
+      if (value === 'probe_failed') return t('code.probeFailed')
+      if (value === 'probe_timeout') return t('code.probeTimeout')
+      if (value === 'probe.file_missing') return t('code.probeFileMissing')
+      if (value === 'probe.no_driver') return t('code.probeNoDriver')
+      if (value === 'probe.unknown_kind') return t('code.probeUnknownKind')
+      if (value === 'probe.broken_secret') return t('code.probeBrokenSecret')
+      if (value === 'probe.unreachable') return t('code.probeUnreachable')
+      if (value === 'no_edges') return t('code.noEdges')
+      if (value === 'no_entry') return t('code.noEntry')
+      if (value === 'depth_limit') return t('code.depthLimit')
+      if (value === 'step_limit') return t('code.stepLimit')
+      if (value === 'step_failed') return t('code.stepFailed')
+      if (value === 'condition_failed') return t('code.conditionFailed')
+      if (value === 'scene_empty') return t('code.sceneEmpty')
+      if (value === 'alias_failed') return t('code.aliasFailed')
+      if (value === 'alias_timeout') return t('code.aliasTimeout')
+      if (value === 'alias_no_column') return t('code.aliasNoColumn')
+      if (value === 'alias_needs_confirm') return t('code.aliasNeedsConfirm')
+      if (value === 'alias_bind_failed') return t('code.aliasBindFailed')
+      if (value === 'weak_bad_column') return t('code.weakBadColumn')
+      if (value === 'weak_needs_confirm') return t('code.weakNeedsConfirm')
+      if (value === 'weak_timeout') return t('code.weakTimeout')
+      return ''
+    }
+
+    /**
+     * Localized sentence for a failure, with the backend's English kept as the
+     * detail when the two differ.
+     *
+     * `error` is either a backend envelope (`{code, message, hint}`) or a bare
+     * message string. A translation replaces the sentence, it does not hide what
+     * came back: the original stays in parentheses, because the person pasting a
+     * report into an issue needs the string the driver actually produced.
+     */
+    function failureText(t, error, fallback) {
+      const failure = error && typeof error === 'object' ? error : null
+      const raw = failure ? String(failure.message || '').trim() : String(error || '').trim()
+      const hint = failure && failure.hint ? String(failure.hint).trim() : ''
+      const english = [raw, hint].filter(Boolean).join(' — ')
+      const translated = failure && failure.code ? codeText(t, failure.code) : ''
+      // An untranslated key (the service has no zh for it yet) comes back as the
+      // key itself; showing that would be worse than the English we already have.
+      if (!translated || translated === failure.code) return english || String(fallback || '')
+      if (!english || english === translated) return translated
+      return fmt(t('code.detail'), { text: translated, detail: english })
+    }
+
+    /* The one line an Error carries, taken out of whatever shape the Host sent.
+     *
+     * `error` is an envelope on the routes that follow the tool convention and a
+     * plain string on the older ones. Interpolating the envelope straight into a
+     * message is how `[object Object]` reached the screen, so the two shapes are
+     * separated here once instead of at every call site. */
+    function messageOf(payload, status) {
+      if (!payload) return `HTTP ${status}`
+      const error = payload.error
+      if (typeof error === 'string' && error) return error
+      if (error && typeof error === 'object' && error.message) return String(error.message)
+      if (payload.message) return String(payload.message)
+      return `HTTP ${status}`
+    }
+
     async function apiGet(path) {
       const response = await fetch(API + path, { credentials: 'same-origin', headers: { accept: 'application/json' } })
       const data = await response.json().catch(() => null)
       if (!response.ok || !data) {
         const payload = data || null
-        const message = (payload && (payload.error || payload.message)) || `HTTP ${response.status}`
-        const error = new Error(String(message))
+        const error = new Error(messageOf(payload, response.status))
         error.payload = payload
         throw error
       }
@@ -4896,8 +5034,7 @@ window.__ModuleLoader__.load({
       })
       const data = await response.json().catch(() => null)
       if (!response.ok || !data) {
-        const message = (data && data.error) || `HTTP ${response.status}`
-        const error = new Error(message)
+        const error = new Error(messageOf(data, response.status))
         error.payload = data
         throw error
       }
@@ -5952,11 +6089,17 @@ window.__ModuleLoader__.load({
           const data = await apiPost('/datasources/test', body)
           setProbeResult({
             ok: Boolean(data.probe && data.probe.ok),
+            code: (data.probe && data.probe.code) || '',
             message: (data.probe && data.probe.message) || t('form.probeUnknown'),
             ms: data.probe && data.probe.latencyMs,
           })
         } catch (caught) {
-          setProbeResult({ ok: false, message: String((caught && caught.message) || caught) })
+          const payload = (caught && caught.payload) || null
+          setProbeResult({
+            ok: false,
+            code: (payload && payload.code) || '',
+            message: String((caught && caught.message) || caught),
+          })
         } finally {
           setProbing(false)
         }
@@ -6274,7 +6417,7 @@ window.__ModuleLoader__.load({
                 null,
                 probeResult.ok
                   ? fmt(t('form.probeOk'), { name: draft.name || draft.id || draft.kind, ms: probeResult.ms == null ? '—' : probeResult.ms })
-                  : `${t('form.probeFail')} ${probeResult.message}`,
+                  : `${t('form.probeFail')} ${failureText(t, probeResult, t('form.probeUnknown'))}`,
               ),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setProbeResult(null) }, '×'),
             )
@@ -6832,7 +6975,7 @@ function groupTables(tables) {
           } catch (failure) {
             if (!alive) return
             const payload = (failure && failure.payload) || {}
-            setError(payload.hint ? `${payload.error || failure.message} — ${payload.hint}` : String((failure && failure.message) || failure))
+            setError(failureText(t, payload, (failure && failure.message) || ''))
             setTables([])
             setSchemas([])
             setCut({ truncated: false, total: 0 })
@@ -8195,7 +8338,7 @@ function groupTables(tables) {
           const payload = await apiGet(`/relations?datasource=${encodeURIComponent(graphTarget)}`)
           if (payload.ok === false) {
             const failure = payload.error || {}
-            setGraphError(failure.hint ? `${failure.message || 'list_edges failed'} — ${failure.hint}` : failure.message || 'list_edges failed')
+            setGraphError(failureText(t, failure, 'list_edges failed'))
             setGraph({ edges: [], counts: null, total: 0, truncated: false })
             return
           }
@@ -8208,7 +8351,7 @@ function groupTables(tables) {
           })
         } catch (error) {
           const body = (error && error.payload) || {}
-          setGraphError(String(body.message || (error && error.message) || error))
+          setGraphError(failureText(t, body, (error && error.message) || ''))
           setGraph({ edges: [], counts: null, total: 0, truncated: false })
         } finally {
           setGraphBusy(false)
@@ -8228,8 +8371,7 @@ function groupTables(tables) {
           const payload = await apiPost(path, { ...body, datasource: graphTarget })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            const hint = failure.hint ? ` — ${failure.hint}` : ''
-            setNotice({ message: `${failure.message || payload.message || 'the tool reported an error'}${hint}`, isError: true })
+            setNotice({ message: failureText(t, failure, payload.message || 'the tool reported an error'), isError: true })
             return null
           }
           if (message) setNotice({ message, isError: false })
@@ -8238,9 +8380,7 @@ function groupTables(tables) {
         } catch (error) {
           const body2 = (error && error.payload) || {}
           const failure = body2.error || {}
-          const message2 = failure.message || body2.message || String((error && error.message) || error)
-          const hint = failure.hint ? ` — ${failure.hint}` : ''
-          setNotice({ message: `${message2}${hint}`, isError: true })
+          setNotice({ message: failureText(t, failure, body2.message || (error && error.message) || ''), isError: true })
           return null
         } finally {
           setGraphBusy(false)
@@ -8307,10 +8447,7 @@ function groupTables(tables) {
       const shareSource = () => graphSource || (sources[0] && sources[0].id) || ''
       /* Resolved once per render so every action below sends the same datasource. */
       const shareTarget = shareSource()
-      const bundleFailure = (data) => {
-        const error = (data && data.error) || {}
-        return error.message || error.code || t('share.error')
-      }
+      const bundleFailure = (data) => failureText(t, (data && data.error) || {}, t('share.error'))
       const exportBundle = async () => {
         setShareBusy(true)
         setShareError(null)
@@ -8611,6 +8748,11 @@ function groupTables(tables) {
         setSceneNotice(null)
         try {
           const payload = await apiGet(`/scenes?datasource=${encodeURIComponent(sceneTarget)}`)
+          if (payload && payload.ok === false) {
+            setSceneRows([])
+            setSceneError(failureText(t, payload.error, t('scene.catalogEmpty')))
+            return
+          }
           const rows = payload && payload.ok !== false && Array.isArray(payload.scenes) ? payload.scenes : []
           setSceneRows(rows)
           /* Re-seed the open draft from what came back, so the ids and the
@@ -8622,11 +8764,12 @@ function groupTables(tables) {
           })
         } catch (error) {
           setSceneRows([])
-          setSceneError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setSceneBusy(false)
         }
-      }, [sceneTarget])
+      }, [sceneTarget, t])
 
       React.useEffect(() => {
         if (tab !== 'scenes') return
@@ -8755,13 +8898,14 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            setScenePreviewError(`${failure.message || 'preview_aliases failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
+            setScenePreviewError(failureText(t, failure, 'preview_aliases failed'))
             setScenePreview(null)
             return
           }
           setScenePreview({ value: (payload && payload.value) || value, keys: (payload && payload.keys) || [] })
         } catch (error) {
-          setScenePreviewError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setScenePreviewError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setScenePreviewBusy(false)
         }
@@ -8795,14 +8939,15 @@ function groupTables(tables) {
         try {
           const payload = await apiGet(`/schema?datasource=${encodeURIComponent(sceneTarget)}`)
           if (payload && payload.ok === false) {
-            setSceneCatalogError((payload.error && payload.error.message) || t('scene.catalogEmpty'))
+            setSceneCatalogError(failureText(t, payload.error, t('scene.catalogEmpty')))
             setSceneCatalog([])
             return
           }
           setSceneCatalogError(null)
           setSceneCatalog(Array.isArray(payload.tables) ? payload.tables : [])
         } catch (error) {
-          setSceneCatalogError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setSceneCatalogError(failureText(t, body.error || body, (error && error.message) || ''))
           setSceneCatalog([])
         }
       }, [sceneTarget, t])
@@ -8933,7 +9078,7 @@ function groupTables(tables) {
             /* A "saved" line left over from an earlier save would sit right beside
                this refusal and read as if the write had gone through anyway. */
             setNotice(null)
-            setSceneError(`${failure.message || 'save_scene failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
+            setSceneError(failureText(t, failure, 'save_scene failed'))
             return
           }
           const saved = (payload && payload.scene) || null
@@ -8946,7 +9091,8 @@ function groupTables(tables) {
           /* The trace page keeps its own copy of the list. */
           void loadScenes()
         } catch (error) {
-          setSceneError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setSceneBusy(false)
         }
@@ -8961,7 +9107,7 @@ function groupTables(tables) {
           const payload = await apiPost('/scenes/delete', { datasource: sceneTarget, scene_id: draft.id })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            setSceneError(`${failure.message || 'delete_scene failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
+            setSceneError(failureText(t, failure, 'delete_scene failed'))
             return
           }
           setNotice({ message: fmt(t('scene.deleted'), { name: draft.name }), isError: false })
@@ -8972,7 +9118,8 @@ function groupTables(tables) {
           await loadSceneRows()
           void loadScenes()
         } catch (error) {
-          setSceneError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setSceneBusy(false)
         }
@@ -9075,14 +9222,15 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            setSceneError(`${failure.message || 'save_scene failed'}${failure.hint ? ` — ${failure.hint}` : ''}`)
+            setSceneError(failureText(t, failure, 'save_scene failed'))
             return
           }
           await loadSceneRows()
           setSceneDirty(false)
           void loadScenes()
         } catch (error) {
-          setSceneError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setSceneBusy(false)
         }
@@ -9128,8 +9276,7 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            const hint = failure.hint ? ` — ${failure.hint}` : ''
-            setTraceError(`${failure.message || payload.message || 'trace_by_key failed'}${hint}`)
+            setTraceError(failureText(t, failure, payload.message || 'trace_by_key failed'))
             setTrace(null)
             return
           }
@@ -9142,9 +9289,7 @@ function groupTables(tables) {
           setTraceApproved(sized.length ? [sized.slice().sort((a, b) => a.rowEstimate - b.rowEstimate)[0].edge] : [])
         } catch (error) {
           const body = (error && error.payload) || {}
-          const failure = body.error || {}
-          const hint = failure.hint ? ` — ${failure.hint}` : ''
-          setTraceError(`${failure.message || body.message || String((error && error.message) || error)}${hint}`)
+          setTraceError(failureText(t, body.error || body, body.message || (error && error.message) || ''))
           setTrace(null)
         } finally {
           setTraceBusy(false)
@@ -9163,8 +9308,7 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            const hint = failure.hint ? ` — ${failure.hint}` : ''
-            setNotice({ message: `${failure.message || 'feedback failed'}${hint}`, isError: true })
+            setNotice({ message: failureText(t, failure, 'feedback failed'), isError: true })
             return
           }
           setNotice({ message: fmt(t('notice.verdict'), { verdict: verdictText(verdict) }), isError: false })
@@ -9172,9 +9316,7 @@ function groupTables(tables) {
           await runTrace()
         } catch (error) {
           const body = (error && error.payload) || {}
-          const failure = body.error || {}
-          const hint = failure.hint ? ` — ${failure.hint}` : ''
-          setNotice({ message: `${failure.message || String((error && error.message) || error)}${hint}`, isError: true })
+          setNotice({ message: failureText(t, body.error || body, (error && error.message) || ''), isError: true })
         }
       }
 
@@ -9670,7 +9812,11 @@ function groupTables(tables) {
                 h(
                   'span',
                   { className: 'dbmcp-fail-text' },
-                  fmt(t('sources.failedLine'), { message: (probeInfo && probeInfo.message) || t('state.failed') }),
+                  fmt(t('sources.failedLine'), {
+                    message: probeInfo
+                      ? failureText(t, { code: probeInfo.code, message: probeInfo.message }, t('state.failed'))
+                      : t('state.failed'),
+                  }),
                 ),
                 h(
                   'button',
@@ -12510,13 +12656,14 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            setTraceError(failure.message || 'save_scene failed')
+            setTraceError(failureText(t, failure, 'save_scene failed'))
             return
           }
           await loadScenes()
           await runTrace()
         } catch (error) {
-          setTraceError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setTraceError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setTraceBusy(false)
         }
@@ -12550,8 +12697,7 @@ function groupTables(tables) {
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            const hint = failure.hint ? ` — ${failure.hint}` : ''
-            setTraceError(`${failure.message || 'save_scene failed'}${hint}`)
+            setTraceError(failureText(t, failure, 'save_scene failed'))
             return
           }
           const saved = (payload && payload.scene) || null
@@ -12560,7 +12706,8 @@ function groupTables(tables) {
           setTraceSceneDraft(null)
           setNotice({ message: fmt(t('scene.saved'), { name: wanted }), isError: false })
         } catch (error) {
-          setTraceError(String((error && error.message) || error))
+          const body = (error && error.payload) || {}
+          setTraceError(failureText(t, body.error || body, (error && error.message) || ''))
         } finally {
           setTraceBusy(false)
         }
@@ -13526,7 +13673,7 @@ function groupTables(tables) {
                 { className: 'dbmcp-trace-aside' },
                 h('p', { className: 'dbmcp-label' }, t('trace.warnings')),
                 warnings.map((item, index) =>
-                  h('p', { key: `${item.code}:${index}`, className: 'dbmcp-hint dbmcp-edge-why' }, `[${item.code}] ${item.message}`),
+                  h('p', { key: `${item.code}:${index}`, className: 'dbmcp-hint dbmcp-edge-why' }, `[${item.code}] ${failureText(t, item, '')}`),
                 ),
               )
             : null,
@@ -14026,6 +14173,11 @@ function groupTables(tables) {
         reportTarget,
         /* Configuration problems: the codes are host-side, the wording is here. */
         problemText,
+        /* Failure envelopes: the code decides the wording, the Host's sentence is
+           the fallback, and an unknown code must never be shown as a key. */
+        codeText,
+        failureText,
+        messageOf,
         sourceErrors,
         ProblemsCard,
         StatusStrip,

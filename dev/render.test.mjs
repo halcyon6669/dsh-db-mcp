@@ -1730,6 +1730,43 @@ if (stripTree) {
 const { ProblemsCard, problemText } = mod.__test
 check('problems: an error code has a translated line', problemText(t, { level: 'error', code: 'database.missing' }) === 'problem.databaseMissing')
 check('problems: an unknown code falls back to the message', problemText(t, { code: 'future.thing', message: 'raw text' }) === 'raw text')
+
+/* Failure envelopes. The backend answers in English because the agent reads the
+ * same string, so the panel translates the code and keeps the sentence beside
+ * it. These checks pin all three branches: translated, unknown, and no code. */
+const { codeText, failureText, messageOf } = mod.__test
+/* The dictionary stub returns the key, so a formatted line is recognised by the
+ * placeholder pattern being left alone. This variant renders the two slots so
+ * the surviving English can be asserted as text. */
+const detailT = (key) => (key === 'code.detail' ? '{text} — {detail}' : key)
+check('failure: every code this build knows has a translation', codeText(t, 'db_error') === 'code.dbError')
+check('failure: an unfamiliar code translates to nothing, not to its own name', codeText(t, 'future.code') === '')
+check(
+  'failure: a translated code shows the local sentence with the English detail',
+  failureText(detailT, { code: 'db_error', message: 'connection refused', hint: 'raise the timeout' }, '') ===
+    'code.dbError — connection refused — raise the timeout',
+  failureText(detailT, { code: 'db_error', message: 'connection refused', hint: 'raise the timeout' }, ''),
+)
+check(
+  'failure: a translated code without an English sentence shows the local line alone',
+  failureText(t, { code: 'no_edges', message: '' }, '') === 'code.noEdges',
+  failureText(t, { code: 'no_edges', message: '' }, ''),
+)
+check(
+  'failure: an unknown code keeps the sentence the Host sent',
+  failureText(t, { code: 'future.code', message: 'raw text' }, 'fallback') === 'raw text',
+  failureText(t, { code: 'future.code', message: 'raw text' }, 'fallback'),
+)
+check('failure: no code at all falls back to the fallback line', failureText(t, {}, 'fallback') === 'fallback', failureText(t, {}, 'fallback'))
+check(
+  'failure: an envelope never reaches the screen as [object Object]',
+  !failureText(t, { code: 'db_error', message: 'x' }, '').includes('[object Object]'),
+)
+check('failure: a bare string is passed through', failureText(t, 'plain failure', '') === 'plain failure')
+check('failure: messageOf reads an envelope', messageOf({ error: { code: 'x', message: 'inner' } }, 500) === 'inner')
+check('failure: messageOf reads a plain string error', messageOf({ error: 'outer' }, 400) === 'outer')
+check('failure: messageOf keeps the status when there is no body', messageOf(null, 503) === 'HTTP 503')
+
 check('problems: no report means no banner', ProblemsCard({ t, report: null, onSelect: noop }) === null)
 check(
   'problems: warnings alone do not open a banner',
