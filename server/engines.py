@@ -11,6 +11,7 @@ from __future__ import annotations
 import datetime as _dt
 import decimal
 import os
+import re
 import sqlite3
 import ssl
 import threading
@@ -888,9 +889,42 @@ def _connect_sqlite(profile: dict, config: dict):
 # --------------------------------------------------------------------------- #
 # statement timeout
 
+# SQLSTATE for "query_canceled": what PostgreSQL (and openGauss) reports when a
+# statement timeout fired. Any other SQLSTATE the server sends back is a SQL
+# error, so a known one settles the question without reading any prose.
+TIMEOUT_SQLSTATES = frozenset({"57014"})
+
+# SQLSTATEs that say nothing specific, where the prose is still worth reading.
+GENERIC_SQLSTATES = frozenset({"HY000", "XX000"})
+
+# SQLSTATE classes that mean "the server interfered", including every way a
+# statement gets cancelled. A genuine timeout arrives here (`57014`), and so do
+# the neighbouring codes an engine may use instead, so a code from this class is
+# never allowed to *deny* a timeout on its own: the prose decides.
+OPERATOR_INTERVENTION_CLASS = "57"
+
+# Error numbers MySQL uses when the *server* stopped the statement. `args[0]` of
+# a PyMySQL error is the number; its SQLSTATE is often absent for these.
+TIMEOUT_ERRNOS = frozenset(
+    {
+        3024,  # ER_QUERY_TIMEOUT: max_execution_time exceeded
+        1317,  # ER_QUERY_INTERRUPTED: the statement was killed
+    }
+)
+
+# Driver exception classes that mean a deadline elapsed. psycopg3 raises
+# `ConnectionTimeout` with no SQLSTATE at all, so the type is all there is.
+TIMEOUT_TYPE_MARKERS = (
+    "QueryCanceled",
+    "ConnectionTimeout",
+    "ConnectTimeout",
+    "StatementTimeout",
+    "QueryTimeout",
+)
+
 # Driver messages that mean "the server stopped this because it ran too long".
-# Every engine words it differently and some of them (SQLite) only say
-# "interrupted", so the check has to be a list rather than one substring.
+# Every engine words it differently and some of them (SQLite, Oracle) only have
+# prose, so the check still needs a list.
 TIMEOUT_MARKERS = (
     "timeout",
     "timed out",
@@ -902,10 +936,69 @@ TIMEOUT_MARKERS = (
     "ora-12170",
 )
 
+# A DSN echoed into an error message. py_opengauss appends the whole connection
+# string to *every* diagnostic, and its `?[connect_timeout]=10` is the only
+# "timeout" a syntax error or a bad column is ever accompanied by. Scrubbing it
+# (and any `keyword=value` connection option) keeps the prose matching honest.
+_DSN_ECHO = re.compile(r"[a-z][a-z0-9+.\-]*://\S+", re.IGNORECASE)
+_CONNECT_OPTION = re.compile(r"\b\w*timeout\w*\s*=\s*[^\s,;)\]]+", re.IGNORECASE)
+
+
+def _sqlstate_of(error: BaseException) -> str | None:
+    """The five-character SQLSTATE a driver attached, if it attached one."""
+    for name in ("sqlstate", "code"):
+        value = getattr(error, name, None)
+        if isinstance(value, str):
+            text = value.strip().upper()
+            if len(text) == 5 and text.isalnum():
+                return text
+    return None
+
+
+def _error_number_of(error: BaseException) -> int | None:
+    args = getattr(error, "args", ())
+    if args and isinstance(args[0], int) and not isinstance(args[0], bool):
+        return int(args[0])
+    return None
+
+
+def _prose_of(error: BaseException) -> str:
+    """`str(error)` with the connection echo removed."""
+    text = _DSN_ECHO.sub(" ", str(error))
+    return _CONNECT_OPTION.sub(" ", text).lower()
+
 
 def _is_timeout(error: BaseException) -> bool:
-    text = str(error).lower()
-    return any(marker in text for marker in TIMEOUT_MARKERS)
+    """Did this driver exception mean the statement ran past its deadline?
+
+    Checked strongest evidence first, because the drivers disagree on what they
+    supply: a SQLSTATE (PostgreSQL, openGauss), an error number (MySQL), only a
+    class name (psycopg3's `ConnectionTimeout`), or only prose (Oracle, SQLite).
+    Prose is the last resort and is always matched against a scrubbed string, so
+    a DSN echoed by the driver cannot masquerade as a timeout.
+    """
+    sqlstate = _sqlstate_of(error)
+    if sqlstate in TIMEOUT_SQLSTATES:
+        return True
+    # A MySQL timeout errno is checked before a non-timeout SQLSTATE: PyMySQL
+    # reports the generic "HY000" alongside 3024/1317, and the number is the
+    # specific answer.
+    if _error_number_of(error) in TIMEOUT_ERRNOS:
+        return True
+    type_names = [cls.__name__ for cls in type(error).__mro__]
+    if any(marker in name for name in type_names for marker in TIMEOUT_TYPE_MARKERS):
+        return True
+    if sqlstate is not None and sqlstate not in GENERIC_SQLSTATES:
+        # A specific SQLSTATE settles it — unless it belongs to the operator
+        # intervention class, where the code alone does not separate a timeout
+        # from a cancelled connection. Anything else the server named is a SQL
+        # error. Decisive on purpose: py_opengauss echoes the failing statement,
+        # so a query that merely mentions a `timeout` column would otherwise
+        # read as a timeout once the DSN is scrubbed.
+        if not sqlstate.startswith(OPERATOR_INTERVENTION_CLASS):
+            return False
+    prose = _prose_of(error)
+    return any(marker in prose for marker in TIMEOUT_MARKERS)
 
 
 def _timeout_error(kind: str, error: BaseException) -> DbError:

@@ -1455,12 +1455,50 @@ class BusinessKeyLookups(unittest.TestCase):
                     )
 
 
+# The connection block py_opengauss appends to every diagnostic. It is echoed
+# verbatim whatever the statement did, and "connect_timeout" in it is the only
+# "timeout" a bad column, a bad table or a syntax error is ever accompanied by.
+GAUSS_DSN_TAIL = (
+    "CONNECTION: [idle]\n"
+    "  client_address: 172.17.0.1/32\n"
+    "  client_port: 42068\n"
+    "CONNECTOR: [IP4] pq://gaussdb:***@127.0.0.1:15432/postgres?[connect_timeout]=10\n"
+    "  category: None\n"
+    "DRIVER: py_opengauss.driver.pq3.Driver"
+)
+
+
+class _DriverError(Exception):
+    """A driver exception the way py_opengauss shapes one.
+
+    `code` carries the SQLSTATE and `str()` appends the connection block, which
+    is exactly the pair that used to be flattened into one substring search.
+    """
+
+    def __init__(self, code, message, tail=GAUSS_DSN_TAIL):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.tail = tail
+
+    def __str__(self):
+        return f"{self.message}\n  CODE: {self.code}\n{self.tail}"
+
+
+class _PsycopgError(Exception):
+    """A psycopg3 error: the SQLSTATE is on `sqlstate`, not `code`."""
+
+    def __init__(self, sqlstate, message):
+        super().__init__(message)
+        self.sqlstate = sqlstate
+
+
 class TimeoutRecognition(unittest.TestCase):
     """A real driver's timeout message is recognised across every engine.
 
     The alias/weak lookups catch raw DBAPI exceptions (they have no common base
-    with DbError), so the marker list is the only thing telling a timeout apart
-    from a bad table. Each line below is the wording a driver actually emits.
+    with DbError), so this has to tell a timeout apart from a bad table. Each
+    line below is the wording a driver actually emits.
     """
 
     def test_each_drivers_own_timeout_message_is_recognised(self):
@@ -1477,6 +1515,110 @@ class TimeoutRecognition(unittest.TestCase):
 
     def test_an_ordinary_error_is_not_mistaken_for_a_timeout(self):
         self.assertFalse(engines._is_timeout(sqlite3.OperationalError("no such table: t_gone")))
+
+    def test_a_gauss_statement_error_is_not_a_timeout(self):
+        # Verbatim shape of what py_opengauss raises on the sample openGauss
+        # source; the SQLSTATE is on `.code` and the DSN rides along on `str()`.
+        cases = [
+            ("42601", 'syntax error at or near "selec"'),
+            ("42703", 'column "nope" does not exist'),
+            ("42P01", 'relation "no_such_table_xyz" does not exist on gaussdb'),
+        ]
+        for code, message in cases:
+            with self.subTest(code=code):
+                error = _DriverError(code, message)
+                self.assertIn("connect_timeout", str(error), "the DSN echo must be in play")
+                self.assertFalse(
+                    engines._is_timeout(error),
+                    f"{code} is a SQL error, not a timeout:\n{error}",
+                )
+
+    def test_a_gauss_timeout_is_still_a_timeout(self):
+        error = _DriverError("57014", "canceling statement due to statement timeout")
+        self.assertTrue(engines._is_timeout(error), str(error))
+
+    def test_the_intervention_class_never_denies_a_timeout_by_itself(self):
+        # 57 is "operator intervention": 57014 is the timeout, and the other
+        # codes in the class are a shutdown or a cancel. Those still read the
+        # prose rather than being rejected on the code alone.
+        self.assertFalse(
+            engines._is_timeout(_DriverError("57P01", "terminating connection due to administrator command"))
+        )
+        self.assertFalse(engines._is_timeout(_DriverError("57P03", "the database system is starting up")))
+        self.assertTrue(engines._is_timeout(_DriverError("57P01", "canceling statement due to statement timeout")))
+
+    def test_a_statement_that_mentions_a_timeout_column_is_not_a_timeout(self):
+        # py_opengauss echoes the failing statement, so the words of the query
+        # itself land in the message. Scrubbing the DSN is not enough on its own.
+        error = _DriverError(
+            "42703",
+            'column "connect_timeout" does not exist\nSTATEMENT: select connect_timeout from t',
+        )
+        self.assertIn("timeout", str(error).lower())
+        self.assertFalse(engines._is_timeout(error), str(error))
+
+    def test_a_psycopg_statement_error_is_not_a_timeout(self):
+        error = _PsycopgError("42P01", 'relation "no_such_table_xyz" does not exist')
+        self.assertFalse(engines._is_timeout(error))
+        self.assertTrue(engines._is_timeout(_PsycopgError("57014", "canceling statement due to statement timeout")))
+
+    def test_a_dsn_echo_alone_does_not_make_a_timeout(self):
+        # No SQLSTATE at all (a driver that only has text): the DSN block is
+        # still not evidence of anything, so it must be stripped before matching.
+        error = Exception('relation "no_such_table_xyz" does not exist\n' + GAUSS_DSN_TAIL)
+        self.assertFalse(engines._is_timeout(error))
+        self.assertFalse(engines._is_timeout(Exception(GAUSS_DSN_TAIL)))
+
+    def test_the_timeout_shapes_each_driver_really_raises(self):
+        # One per driver, shaped the way that driver actually reports a deadline:
+        # a MySQL error number, an Oracle ORA text, a psycopg3 class with no
+        # SQLSTATE, and PostgreSQL's cancelled-statement SQLSTATE.
+        class OperationalError(Exception):
+            """Stands in for pymysql.err.OperationalError / oracledb's namesake."""
+
+            def __init__(self, *args, sqlstate=None):
+                super().__init__(*args)
+                self.sqlstate = sqlstate
+
+        class QueryCanceled(_PsycopgError):
+            pass
+
+        class ConnectionTimeout(Exception):
+            """psycopg3's `ConnectionTimeout`: no sqlstate, no code, prose only."""
+
+        cases = [
+            (
+                "mysql max_execution_time",
+                OperationalError(3024, "Query execution was interrupted, maximum statement execution time exceeded"),
+            ),
+            ("mysql killed", OperationalError(1317, "Query execution was interrupted")),
+            ("postgres statement_timeout", QueryCanceled("57014", "canceling statement due to statement timeout")),
+            ("psycopg connect timeout", ConnectionTimeout("connection timeout expired")),
+            ("oracle ORA-01013", OperationalError("ORA-01013: user requested cancel of current operation")),
+            ("oracle ORA-12170", OperationalError("ORA-12170: TNS:Connect timeout occurred")),
+            ("sqlite progress handler", sqlite3.OperationalError("interrupted")),
+        ]
+        for label, error in cases:
+            with self.subTest(case=label):
+                self.assertTrue(engines._is_timeout(error), f"{label}: {error}")
+
+    def test_ordinary_errors_of_each_driver_are_not_timeouts(self):
+        class OperationalError(Exception):
+            def __init__(self, *args, sqlstate=None):
+                super().__init__(*args)
+                self.sqlstate = sqlstate
+
+        cases = [
+            ("mysql missing table", OperationalError(1146, "Table 'db.t' doesn't exist")),
+            ("mysql syntax", OperationalError(1064, "You have an error in your SQL syntax")),
+            ("oracle missing table", OperationalError("ORA-00942: table or view does not exist")),
+            ("oracle invalid identifier", OperationalError("ORA-00904: invalid identifier")),
+            ("postgres missing table", _PsycopgError("42P01", 'relation "t" does not exist')),
+            ("sqlite syntax", sqlite3.OperationalError('near "selec": syntax error')),
+        ]
+        for label, error in cases:
+            with self.subTest(case=label):
+                self.assertFalse(engines._is_timeout(error), f"{label}: {error}")
 
 
 class CellPolicy(unittest.TestCase):

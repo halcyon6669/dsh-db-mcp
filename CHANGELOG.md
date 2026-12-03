@@ -62,6 +62,24 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **A SQL mistake on an openGauss source no longer reads as a timeout.** The driver
+  (`py_opengauss`) appends the whole connection string to every diagnostic it raises,
+  and that string carries `?[connect_timeout]=10`. The timeout check was a substring
+  match over the exception text, so that option matched the word `timeout`: a syntax
+  error, an unknown column, or a missing table came back as
+  `the statement ran longer than 30s and was stopped` with the hint to raise
+  `DB_MCP_STATEMENT_TIMEOUT_MS`, even though the statement was refused in milliseconds.
+  The check now reads what the driver actually says, strongest evidence first: a
+  SQLSTATE (openGauss and PostgreSQL report `57014` for a cancelled statement, and any
+  other SQLSTATE decides it is a SQL error), then a MySQL error number (`3024`,
+  `1317`), then the exception's class name (psycopg3's `ConnectionTimeout` has no
+  SQLSTATE at all), and only then the message — with the DSN and any
+  `keyword=value` connection option scrubbed off it first, so an echoed connection
+  string can never be the reason a statement looks slow. Genuine timeouts on all four
+  engines are unchanged: PostgreSQL's `canceling statement due to statement timeout`,
+  MySQL's `max_execution_time`, Oracle's `ORA-01013` and `ORA-12170`, and SQLite's
+  interrupted-statement all still report `timeout`. (`server/engines.py`,
+  `dev/engines.test.py`.)
 - **Exporting a graph produced a file the import step refused.** The download held
   the host's whole answer — `{ok, bundle}` — instead of the bundle, so the file had
   no `schemaVersion` and pasting it back failed as *unknown bundle schemaVersion
