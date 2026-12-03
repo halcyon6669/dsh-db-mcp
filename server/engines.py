@@ -1610,43 +1610,131 @@ class _GaussConnection:
             pass
 
 
+def _gauss_is_primary(connection) -> bool:
+    """Whether this node takes writes, i.e. `pg_is_in_recovery()` is false.
+
+    A primary — and a single-node install, which is also in recovery=false —
+    answers false; a standby answers true and refuses every write with "cannot
+    execute INSERT in a read-only transaction". The probe is the only portable
+    answer to the question, because `targetServerType` is a JDBC driver setting
+    that `py_opengauss` never reads: a cluster URL that inserts from DBeaver can
+    reach a standby through this driver and fail there.
+
+    A node that cannot answer the probe is kept. The failure says nothing about
+    its role — an older build may not expose the function, or the session may be
+    in a state that refuses a query — and dropping the only connection we have
+    would turn a usable session into a connection error.
+    """
+    try:
+        statement = connection.prepare("SELECT pg_is_in_recovery()")
+        rows = list(statement() or [])
+    except Exception:  # noqa: BLE001 - the role is then simply unknown
+        return True
+    if not rows:
+        return True
+    row = rows[0]
+    if isinstance(row, (tuple, list)):
+        row = row[0] if row else None
+    if isinstance(row, bool):
+        return not row
+    if isinstance(row, (int, float)):
+        return not row
+    text = str("" if row is None else row).strip().lower()
+    return text not in ("t", "true", "1", "y", "yes", "on")
+
+
+def _gauss_open_direct(
+    config: dict,
+    password: str | None,
+    connect_seconds: int = 10,
+    prefer_master: bool = False,
+):
+    """Open one py_opengauss connection, walking the cluster's nodes in order.
+
+    Returns `(connection, attempts)`: the first node that served, or None once
+    every node has been tried, plus one line per node that did not serve so the
+    caller can name them in its error instead of reporting only the last one.
+
+    Each call gets a *single* host. The driver's own failover only looks for a
+    primary when the IRI lists several hosts, and it asks
+    `pg_stat_get_stream_replications` rather than `pg_is_in_recovery` — not the
+    question that decides whether our INSERT is refused. Walking the hosts here
+    keeps that decision next to the read-only flag, and it is what lets a
+    read-only source take the first node that answers, standby included.
+
+    The credentials go through keywords, never the IRI string: the IRI parser
+    does not percent-decode, so a password with `@ # / %` in it would reach the
+    server still encoded. `open()` normalizes the keyword arguments over the
+    parsed IRI, so they come through verbatim.
+    """
+    import py_opengauss
+
+    attempts: list[str] = []
+    user = str(config.get("user") or "") or None
+    for host, port in _host_list(config):
+        single = dict(config)
+        single["host"] = host
+        single["port"] = port
+        single.pop("hosts", None)
+        try:
+            # `connect_timeout` reaches libpq's socket factory; without it a
+            # host that accepts but never answers hangs the whole refresh (the
+            # psycopg fallback already had this bound).
+            connection = py_opengauss.open(
+                _gauss_iri(single, None),
+                user=user,
+                password=password,
+                connect_timeout=connect_seconds,
+            )
+        except Exception as error:  # noqa: BLE001 - driver specific exception types
+            attempts.append(f"{host}:{port} {error}")
+            continue
+        if prefer_master and not _gauss_is_primary(connection):
+            attempts.append(f"{host}:{port} is a standby, skipped for a writable datasource")
+            try:
+                connection.close()
+            except Exception:  # noqa: BLE001 - the handle is being dropped anyway
+                pass
+            continue
+        return connection, attempts
+    return None, attempts
+
+
 def _connect_gauss(profile: dict, config: dict, password: str | None, connect_seconds: int = 10):
     """openGauss/GaussDB, where libpq cannot do the SHA256 SASL handshake.
 
     The pure-Python driver is tried first because it is the only one that speaks
     that handshake; psycopg stays as a fallback for clusters configured with
     md5/native passwords, and its error is reported only when both fail.
+
+    A writable source has to land on the primary. `targetServerType=master` is a
+    JDBC parameter and `py_opengauss` ignores it, so the same cluster URL that
+    inserts from DBeaver reaches whichever node answers first here, and a
+    standby refuses the write. The role is therefore asked for after connecting
+    — and only when the datasource is not read-only, so a read source may take a
+    standby and spread its load.
     """
     _ssl_shim()
     errors: list[str] = []
     try:
-        import py_opengauss
-
-        # py_opengauss passes `connect_timeout` through to libpq's socket
-        # factory; without it a host that accepts but never answers hangs the
-        # whole refresh (the psycopg fallback already had this bound).
-        # The credentials go through keywords, never the IRI string: the IRI
-        # parser does not percent-decode, so a password with `@ # / %` in it
-        # would reach the server still encoded. `open()` normalizes the keyword
-        # arguments over the parsed IRI, so they come through verbatim.
-        connection = py_opengauss.open(
-            _gauss_iri(config, None),
-            user=str(config.get("user") or "") or None,
-            password=password,
-            connect_timeout=connect_seconds,
+        connection, attempts = _gauss_open_direct(
+            config, password, connect_seconds, prefer_master=not profile.get("readOnly")
         )
-        wrapped = _GaussConnection(connection)
-        if STATEMENT_TIMEOUT_MS > 0:
-            try:
-                wrapped.cursor().execute(f"SET statement_timeout = {int(STATEMENT_TIMEOUT_MS)}")
-            except Exception:  # noqa: BLE001 - older builds refuse the setting
-                pass
-        if profile.get("readOnly"):
-            try:
-                wrapped.cursor().execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
-            except Exception:  # noqa: BLE001 - older builds refuse the switch
-                pass
-        return wrapped, wrapped.close
+        if connection is None:
+            errors.append("py_opengauss: " + "; ".join(attempts))
+        else:
+            wrapped = _GaussConnection(connection)
+            if STATEMENT_TIMEOUT_MS > 0:
+                try:
+                    wrapped.cursor().execute(f"SET statement_timeout = {int(STATEMENT_TIMEOUT_MS)}")
+                except Exception:  # noqa: BLE001 - older builds refuse the setting
+                    pass
+            if profile.get("readOnly"):
+                try:
+                    wrapped.cursor().execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY")
+                except Exception:  # noqa: BLE001 - older builds refuse the switch
+                    pass
+            return wrapped, wrapped.close
     except ImportError as error:
         errors.append(f"py_opengauss is not installed ({error})")
     except Exception as error:  # noqa: BLE001 - driver specific exception types

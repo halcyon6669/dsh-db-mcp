@@ -134,6 +134,23 @@ report of each version in more detail.
   message (`the statement ran longer than 30s`) even when the slice that fired was
   0.05 s. Both now report and honour the limit actually in force.
   (`server/engines.py`, `dev/engines.test.py`.)
+- **A writable openGauss source could land on a standby and refuse every write.**
+  Cluster URLs are ported from JDBC, and they carry `targetServerType=master` — the
+  parameter that tells a JDBC driver to connect to the primary only. `py_opengauss`
+  does not read it, so the driver took the first host of `host:port,host:port,…`
+  that answered, and on a one-primary/two-standby cluster that is often a standby:
+  every `INSERT` came back as `cannot execute INSERT in a read-only transaction`,
+  while the same URL inserted happily from DBeaver. A writable source now walks the
+  node list itself, and after each successful handshake asks the node
+  `SELECT pg_is_in_recovery()`: a standby (true) is closed, recorded in the attempt
+  log and skipped, and the walk moves on until a primary answers. Read-only sources
+  keep the old behaviour on purpose — they connect to the first node that serves and
+  may sit on a standby, which is what spreads their read load. A node that cannot
+  answer the probe is kept rather than dropped: an older build may not expose the
+  function, and throwing away the only session we have would turn a usable
+  connection into an error. If no node serves, the raised error now names every
+  node that was tried instead of only the last one. (`server/engines.py`,
+  `dev/engines.test.py`.)
 - **The per-call statement limit never reached an openGauss connection.** A refresh
   bounds each table with its own slice of the run's budget by lowering the session's
   `statement_timeout` before the read, and that code — like the connect-time settings

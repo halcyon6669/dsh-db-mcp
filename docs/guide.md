@@ -213,8 +213,15 @@ openGauss and GaussDB are their own kind: their SHA256 authentication is outside
 what libpq negotiates, so the server talks to them with the pure-Python
 `py_opengauss` driver (installed with the other Python dependencies) and falls
 back to psycopg only for clusters that still use md5. Paste the cluster URL and
-every node is kept, in order — the panel shows `h1 +2:30100`. The structure page
-leaves out the `BIN$…` tables a cluster keeps in its recycle bin.
+every node is kept, in order — the panel shows `h1 +2:30100`. On a cluster with
+standbys, a source you can write to is pinned to the primary: after connecting,
+the server asks the node `SELECT pg_is_in_recovery()` and moves on if it answers
+true, so an `INSERT` cannot land on a read-only replica. `targetServerType=master`
+in a ported JDBC URL is accepted but has no effect — `py_opengauss` ignores it,
+which is exactly why the role is checked after the handshake. A read-only source
+keeps the first node that answers, standby included, so reads spread over the
+cluster. The structure page leaves out the `BIN$…` tables a cluster keeps in its
+recycle bin.
 
 MySQL, MariaDB and TDSQL clusters are supported the same way: the connection is
 tried on each node in turn, the first node that answers serves the session, and a

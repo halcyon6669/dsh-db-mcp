@@ -1827,6 +1827,35 @@ class CellPolicy(unittest.TestCase):
         self.assertEqual(engines._cell(42), 42)
 
 
+class _FakeRoleNode:
+    """Answers `prepare(...)()` with canned rows, or raises what it was given."""
+
+    def __init__(self, rows):
+        self._answer = rows
+
+    def prepare(self, sql: str):
+        answer = self._answer
+
+        def run(*args):
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        return run
+
+
+class _FakeGaussRaw(_FakeRoleNode):
+    """A node that knows whether it is a standby, and records being closed."""
+
+    def __init__(self, standby: bool):
+        super().__init__([(standby,)])
+        self.primary = not standby
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
 class GaussPlumbing(unittest.TestCase):
     """The openGauss path without a server: host list, IRI, TLS shim, placeholders.
 
@@ -1983,6 +2012,88 @@ class GaussPlumbing(unittest.TestCase):
                 sys.modules["py_opengauss"] = original
 
         self.assertEqual(calls["kw"]["password"], "secret")
+
+    def test_the_role_probe_reads_every_row_shape(self):
+        """`pg_is_in_recovery()` comes back in whatever shape the driver likes."""
+        for rows, expected in (
+            ([(True,)], False),  # tuple, standby
+            ([(False,)], True),  # tuple, primary
+            ([["t"]], False),  # list
+            (["true"], False),  # scalar text
+            (["f"], True),
+            ([(1,)], False),  # an int answer
+            ([(0,)], True),
+            ([None], True),  # no answer is not a standby
+            ([], True),
+        ):
+            self.assertEqual(engines._gauss_is_primary(_FakeRoleNode(rows)), expected, rows)
+
+    def test_a_probe_that_fails_keeps_the_connection(self):
+        """An unknown role must not cost us the only session we have."""
+        self.assertTrue(engines._gauss_is_primary(_FakeRoleNode(RuntimeError("no such function"))))
+
+    def test_a_writable_source_skips_the_standby(self):
+        """The whole fix: node 1 is a standby, node 2 is the primary."""
+        opened = []
+
+        def fake_open(iri, **kw):
+            opened.append(iri)
+            return _FakeGaussRaw(standby=len(opened) == 1)
+
+        connection, attempts = self._direct(fake_open, prefer_master=True)
+
+        self.assertEqual(opened, ["opengauss://a:1/d", "opengauss://b:2/d"])
+        self.assertIsNotNone(connection)
+        self.assertTrue(connection.primary)
+        self.assertEqual(len(attempts), 1)
+        self.assertIn("a:1", attempts[0])
+        self.assertIn("standby", attempts[0])
+
+    def test_a_read_only_source_takes_the_first_node_that_answers(self):
+        """A standby serves reads, so a read source must not walk past it."""
+        opened = []
+
+        def fake_open(iri, **kw):
+            opened.append(iri)
+            return _FakeGaussRaw(standby=True)
+
+        connection, attempts = self._direct(fake_open, prefer_master=False)
+
+        self.assertEqual(opened, ["opengauss://a:1/d"])
+        self.assertIsNotNone(connection)
+        self.assertEqual(attempts, [])
+
+    def test_every_node_of_the_cluster_is_tried(self):
+        """No primary anywhere reports each node instead of only the last."""
+        errors = iter([OSError("refused"), OSError("timed out")])
+
+        def fake_open(iri, **kw):
+            raise next(errors)
+
+        connection, attempts = self._direct(fake_open, prefer_master=True)
+
+        self.assertIsNone(connection)
+        self.assertEqual(len(attempts), 2)
+        self.assertIn("refused", attempts[0])
+        self.assertIn("timed out", attempts[1])
+
+    def _direct(self, fake_open, prefer_master):
+        """Run `_gauss_open_direct` over a two-node cluster with a fake driver."""
+        module = type("FakeModule", (), {"open": staticmethod(fake_open), "__name__": "py_opengauss"})
+        original = sys.modules.get("py_opengauss")
+        sys.modules["py_opengauss"] = module
+        try:
+            return engines._gauss_open_direct(
+                {"host": "a:1,b:2", "user": "u", "database": "d"},
+                "secret",
+                5,
+                prefer_master=prefer_master,
+            )
+        finally:
+            if original is None:
+                sys.modules.pop("py_opengauss", None)
+            else:
+                sys.modules["py_opengauss"] = original
 
     def test_one_placeholder_becomes_a_dollar_bind(self):
         rewrite = engines._GaussCursor._rewrite
