@@ -453,6 +453,7 @@ window.__ModuleLoader__.load({
         'graph.busy': 'working…',
         'graph.noSources': 'Add a data source first; a graph belongs to one datasource.',
         'graph.discover': 'Import foreign keys',
+        'graph.schemaPick': 'Which schema',
         'graph.mine': 'Mine the log',
         'graph.scan': 'Scan a project',
         'graph.scanRoot': 'Project folder',
@@ -855,6 +856,7 @@ window.__ModuleLoader__.load({
         'code.weakNeedsConfirm': 'a weak match needs a confirmation first',
         'code.weakTimeout': 'looking for weak matches ran past its deadline',
     'code.wouldOverwrite': 'that identifier belongs to a source pointing somewhere else',
+        'code.needsSchema': 'this source keeps tables in more than one schema, so one has to be named',
         'code.detail': '{text} ({detail})',
       },
       zh: {
@@ -1224,6 +1226,7 @@ window.__ModuleLoader__.load({
         'graph.busy': '处理中…',
         'graph.noSources': '先添加数据源；关系图属于某一个数据源。',
         'graph.discover': '导入外键',
+        'graph.schemaPick': '选择模式',
         'graph.mine': '从日志挖掘',
         'graph.scan': '扫描项目',
         'graph.scanRoot': '项目目录',
@@ -1626,6 +1629,7 @@ window.__ModuleLoader__.load({
         'code.weakNeedsConfirm': '弱关联需要先确认',
         'code.weakTimeout': '查找弱关联超过了时限',
     'code.wouldOverwrite': '这个标识符属于一个指向别处的数据源',
+        'code.needsSchema': '这个数据源的表分布在多个模式下，必须指定其中一个',
         'code.detail': '{text}（{detail}）',
       },
     }
@@ -4156,6 +4160,13 @@ window.__ModuleLoader__.load({
         min-width: 140px;
         flex: 0 0 auto;
       }
+      /* The schema picker only appears once a source turned out to hold several,
+         and it is narrower than the source one: the source name is what the eye
+         scans for, the schema is the answer to a question the panel just asked. */
+      .dbmcp-edge-toolbar .dbmcp-schema-pick {
+        min-width: 110px;
+        max-width: 160px;
+      }
       /* The search box narrows the rows without touching the counts, so it sits
          in the toolbar next to them, where the eye already is. */
       .dbmcp-graph-search {
@@ -5053,6 +5064,7 @@ window.__ModuleLoader__.load({
       if (value === 'weak_needs_confirm') return t('code.weakNeedsConfirm')
       if (value === 'weak_timeout') return t('code.weakTimeout')
       if (value === 'would_overwrite') return t('code.wouldOverwrite')
+      if (value === 'needs_schema') return t('code.needsSchema')
       return ''
     }
 
@@ -7651,6 +7663,14 @@ function groupTables(tables) {
       const [graphBusy, setGraphBusy] = React.useState(false)
       const [graphError, setGraphError] = React.useState(null)
       const [graphSource, setGraphSource] = React.useState(() => String(savedPanel.graphSource || ''))
+      /* Which schema the import buttons read. A source pinned to one schema
+         answers itself (the host fills it in); a server-level source has to be
+         told, and telling it is the whole point of the picker below. */
+      const [graphSchema, setGraphSchema] = React.useState(() => String(savedPanel.graphSchema || ''))
+      /* The candidates, but only once a button has actually been refused for
+         want of one: fetching them up front would list every table of the
+         source each time the page opens. */
+      const [graphSchemaChoices, setGraphSchemaChoices] = React.useState([])
       const [graphFilter, setGraphFilter] = React.useState(() => String(savedPanel.graphFilter || 'all'))
       const [graphRoot, setGraphRoot] = React.useState(() => String(savedPanel.graphRoot || ''))
       /* The scan panel is a form, not a page: it opens, takes a path and closes. */
@@ -8499,9 +8519,16 @@ function groupTables(tables) {
         setGraphBusy(true)
         setNotice(null)
         try {
-          const payload = await apiPost(path, { ...body, datasource: graphTarget })
+          const payload = await apiPost(path, { ...body, datasource: graphTarget, schema: graphSchema || undefined })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
+            /* The host answers a source with tables in several schemas with the
+               list it found, because a button cannot ask a follow-up question
+               and a refusal reading "pick a schema" with nothing to pick from
+               is the same dead end in a nicer sentence. */
+            if (failure.code === 'needs_schema' && Array.isArray(payload.schemas)) {
+              setGraphSchemaChoices(payload.schemas.map((name) => String(name)))
+            }
             setNotice({ message: failureText(t, failure, payload.message || 'the tool reported an error'), isError: true })
             return null
           }
@@ -8511,6 +8538,9 @@ function groupTables(tables) {
         } catch (error) {
           const body2 = (error && error.payload) || {}
           const failure = body2.error || {}
+          if (failure.code === 'needs_schema' && Array.isArray(body2.schemas)) {
+            setGraphSchemaChoices(body2.schemas.map((name) => String(name)))
+          }
           setNotice({ message: failureText(t, failure, body2.message || (error && error.message) || ''), isError: true })
           return null
         } finally {
@@ -11607,6 +11637,10 @@ function groupTables(tables) {
                 value: graphTarget,
                 onChange: (event) => {
                   remember('graphSource', setGraphSource)(event.target.value)
+                  /* A schema belongs to one source, so carrying it across a
+                     switch would read the wrong one and look like it worked. */
+                  remember('graphSchema', setGraphSchema)('')
+                  setGraphSchemaChoices([])
                   setGraphOpen('')
                   setGraphCondition('')
                   setGraphReason('')
@@ -11615,6 +11649,23 @@ function groupTables(tables) {
               sources.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)),
             )
           : null
+        const schemaPick = graphSchemaChoices.length
+          ? h(
+              'select',
+              {
+                className: 'dbmcp-input dbmcp-select dbmcp-schema-pick',
+                title: t('graph.schemaPick'),
+                value: graphSchema,
+                onChange: (event) => remember('graphSchema', setGraphSchema)(event.target.value),
+              },
+              [
+                h('option', { key: '', value: '' }, t('graph.schemaPick')),
+                ...graphSchemaChoices.map((name) => h('option', { key: name, value: name }, name)),
+              ],
+            )
+          : graphSchema
+            ? h('span', { className: 'dbmcp-pill' }, graphSchema)
+            : null
         return h(
           Card,
           {
@@ -11636,6 +11687,7 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-edge-toolbar' },
                 sourcePick,
+                schemaPick,
                 h('div', { className: 'dbmcp-graph-search' }, h(TextInput, {
                   value: graphQuery,
                   placeholder: t('graph.searchEdges'),

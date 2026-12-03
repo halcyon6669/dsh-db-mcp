@@ -234,6 +234,7 @@
       if (value === 'weak_needs_confirm') return t('code.weakNeedsConfirm')
       if (value === 'weak_timeout') return t('code.weakTimeout')
       if (value === 'would_overwrite') return t('code.wouldOverwrite')
+      if (value === 'needs_schema') return t('code.needsSchema')
       return ''
     }
 
@@ -2832,6 +2833,14 @@ function groupTables(tables) {
       const [graphBusy, setGraphBusy] = React.useState(false)
       const [graphError, setGraphError] = React.useState(null)
       const [graphSource, setGraphSource] = React.useState(() => String(savedPanel.graphSource || ''))
+      /* Which schema the import buttons read. A source pinned to one schema
+         answers itself (the host fills it in); a server-level source has to be
+         told, and telling it is the whole point of the picker below. */
+      const [graphSchema, setGraphSchema] = React.useState(() => String(savedPanel.graphSchema || ''))
+      /* The candidates, but only once a button has actually been refused for
+         want of one: fetching them up front would list every table of the
+         source each time the page opens. */
+      const [graphSchemaChoices, setGraphSchemaChoices] = React.useState([])
       const [graphFilter, setGraphFilter] = React.useState(() => String(savedPanel.graphFilter || 'all'))
       const [graphRoot, setGraphRoot] = React.useState(() => String(savedPanel.graphRoot || ''))
       /* The scan panel is a form, not a page: it opens, takes a path and closes. */
@@ -3680,9 +3689,16 @@ function groupTables(tables) {
         setGraphBusy(true)
         setNotice(null)
         try {
-          const payload = await apiPost(path, { ...body, datasource: graphTarget })
+          const payload = await apiPost(path, { ...body, datasource: graphTarget, schema: graphSchema || undefined })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
+            /* The host answers a source with tables in several schemas with the
+               list it found, because a button cannot ask a follow-up question
+               and a refusal reading "pick a schema" with nothing to pick from
+               is the same dead end in a nicer sentence. */
+            if (failure.code === 'needs_schema' && Array.isArray(payload.schemas)) {
+              setGraphSchemaChoices(payload.schemas.map((name) => String(name)))
+            }
             setNotice({ message: failureText(t, failure, payload.message || 'the tool reported an error'), isError: true })
             return null
           }
@@ -3692,6 +3708,9 @@ function groupTables(tables) {
         } catch (error) {
           const body2 = (error && error.payload) || {}
           const failure = body2.error || {}
+          if (failure.code === 'needs_schema' && Array.isArray(body2.schemas)) {
+            setGraphSchemaChoices(body2.schemas.map((name) => String(name)))
+          }
           setNotice({ message: failureText(t, failure, body2.message || (error && error.message) || ''), isError: true })
           return null
         } finally {
@@ -6788,6 +6807,10 @@ function groupTables(tables) {
                 value: graphTarget,
                 onChange: (event) => {
                   remember('graphSource', setGraphSource)(event.target.value)
+                  /* A schema belongs to one source, so carrying it across a
+                     switch would read the wrong one and look like it worked. */
+                  remember('graphSchema', setGraphSchema)('')
+                  setGraphSchemaChoices([])
                   setGraphOpen('')
                   setGraphCondition('')
                   setGraphReason('')
@@ -6796,6 +6819,23 @@ function groupTables(tables) {
               sources.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)),
             )
           : null
+        const schemaPick = graphSchemaChoices.length
+          ? h(
+              'select',
+              {
+                className: 'dbmcp-input dbmcp-select dbmcp-schema-pick',
+                title: t('graph.schemaPick'),
+                value: graphSchema,
+                onChange: (event) => remember('graphSchema', setGraphSchema)(event.target.value),
+              },
+              [
+                h('option', { key: '', value: '' }, t('graph.schemaPick')),
+                ...graphSchemaChoices.map((name) => h('option', { key: name, value: name }, name)),
+              ],
+            )
+          : graphSchema
+            ? h('span', { className: 'dbmcp-pill' }, graphSchema)
+            : null
         return h(
           Card,
           {
@@ -6817,6 +6857,7 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-edge-toolbar' },
                 sourcePick,
+                schemaPick,
                 h('div', { className: 'dbmcp-graph-search' }, h(TextInput, {
                   value: graphQuery,
                   placeholder: t('graph.searchEdges'),

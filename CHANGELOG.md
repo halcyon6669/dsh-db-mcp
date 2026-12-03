@@ -102,6 +102,22 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **The panel's "Import foreign keys" button imported nothing from a source with
+  more than one schema.** Reading foreign keys is a one-schema statement, so after
+  `discover_relations` learned to ask instead of silently reading `public`, the graph
+  page's button — which sends no schema at all — was answered with a `user_error` a
+  button cannot answer. On the sample openGauss source that meant nine keys in
+  `sales`/`public` became zero imported. The Host now asks the catalogue first, the
+  same way the structure page does: a source holding tables in one schema answers
+  itself, and one holding several comes back with `needs_schema` plus the list, which
+  the graph page turns into a picker next to the source selector. Switching the
+  source clears the pick, because a schema belongs to one source and carrying it over
+  would read the wrong tables while looking like it worked. The engine's own
+  catalogue schemas (`pg_catalog`, `information_schema`, `pg_*`) are left out of that
+  list — they hold no user foreign keys and the tool skips them anyway, so offering
+  them would be a choice that always answers "no keys". (`src/host.js`,
+  `client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `dev/schema-listing.test.mjs`.)
 - **A per-call statement limit was left armed for every statement after it.** A
   refresh bounds each table with its own slice of the run's budget, which on SQLite
   means installing a progress handler with an absolute deadline. Nothing took that

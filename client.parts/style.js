@@ -2525,6 +2525,13 @@
         min-width: 140px;
         flex: 0 0 auto;
       }
+      /* The schema picker only appears once a source turned out to hold several,
+         and it is narrower than the source one: the source name is what the eye
+         scans for, the schema is the answer to a question the panel just asked. */
+      .dbmcp-edge-toolbar .dbmcp-schema-pick {
+        min-width: 110px;
+        max-width: 160px;
+      }
       /* The search box narrows the rows without touching the counts, so it sits
          in the toolbar next to them, where the eye already is. */
       .dbmcp-graph-search {

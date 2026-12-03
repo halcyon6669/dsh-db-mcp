@@ -22,7 +22,7 @@ function check(name, condition, detail) {
   console.log(`${condition ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-const { schemaListing } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefined, config: {} }).__test
+const { schemaListing, scanCandidates } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefined, config: {} }).__test
 
 /* ------------------------------------------- schemas outlive the table list */
 
@@ -102,6 +102,51 @@ const { schemaListing } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefi
   check('no second total survives either', listed.allTotal === undefined)
   check('and no switch state is echoed', listed.system === undefined)
   check('the listing keeps exactly its four fields', Object.keys(listed).sort().join(',') === 'schemas,tables,total,truncated')
+}
+
+/* --------------------------------------------------- what the panel may offer */
+
+// `/relations/discover` reads one schema. Before the tool grew the question it
+// silently read `public`, so a source holding its keys in `sales` imported
+// nothing and said nothing. Now the tool refuses, and the Host fills the gap a
+// model would otherwise fill by asking: one schema answers itself, several are
+// offered as a choice.
+//
+// The candidates are filtered, not the listing: `list_tables` keeps the engine's
+// own catalogues on purpose, but `pg_catalog` and `information_schema` hold no
+// user foreign keys and the Python side skips them outright, so offering them
+// would put a choice in the picker that always answers "no keys".
+
+{
+  check(
+    'the catalog schemas are not offered as a place keys live',
+    scanCandidates('gauss', ['db4ai', 'gaussdb', 'information_schema', 'ops', 'pg_catalog', 'public', 'sales']).join(',') ===
+      'db4ai,gaussdb,ops,public,sales',
+    JSON.stringify(scanCandidates('gauss', ['db4ai', 'gaussdb', 'information_schema', 'ops', 'pg_catalog', 'public', 'sales'])),
+  )
+  check(
+    'a pg_ internal schema is dropped too',
+    scanCandidates('postgres', ['pg_toast', 'pg_temp_1', 'public']).join(',') === 'public',
+    JSON.stringify(scanCandidates('postgres', ['pg_toast', 'pg_temp_1', 'public'])),
+  )
+  check(
+    'the engine schemas that do hold tables survive',
+    scanCandidates('gauss', ['db4ai', 'dbe_perf', 'gaussdb', 'ops', 'public']).join(',') ===
+      'db4ai,dbe_perf,gaussdb,ops,public',
+    JSON.stringify(scanCandidates('gauss', ['db4ai', 'dbe_perf', 'gaussdb', 'ops', 'public'])),
+  )
+  check(
+    'another engine keeps every schema it named',
+    scanCandidates('mysql', ['information_schema', 'shop']).join(',') === 'information_schema,shop',
+    JSON.stringify(scanCandidates('mysql', ['information_schema', 'shop'])),
+  )
+  check(
+    'a kind we were not told about keeps every schema',
+    scanCandidates(undefined, ['information_schema', 'public']).join(',') === 'information_schema,public',
+    JSON.stringify(scanCandidates(undefined, ['information_schema', 'public'])),
+  )
+  check('an empty answer stays empty', scanCandidates('gauss', []).length === 0)
+  check('a reply that is not a list is not a crash', scanCandidates('gauss', null).length === 0)
 }
 
 /* --------------------------------------------------- the panel's own decision */

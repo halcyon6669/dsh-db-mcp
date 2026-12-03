@@ -4646,6 +4646,65 @@ export function createHost(options = {}) {
     };
   }
 
+  /* `/relations/discover` and `/relations/mine` read one schema, and the panel's
+     buttons do not name one. Before the tool grew the question, that silently
+     read `public`; now it is refused, which is the right answer for a model and
+     a dead end for a button. So the host asks the same catalogue the structure
+     page uses: one schema answers itself, several come back as a list the panel
+     can offer. */
+  async function resolveScanSchema(payload) {
+    const named = trimmed(payload.schema);
+    if (named) return { schema: named };
+    const id = trimmed(payload.datasource);
+    if (!id) return { schema: undefined };
+    try {
+      const registry = await readRegistry();
+      const profile = registry.error
+        ? null
+        : registry.datasources.find((item) => item.id === id) || null;
+      const result = await bridge.call("list_tables", { datasource: id }, { audit: false });
+      const value = result.value || {};
+      if (value.ok === false) return { schema: undefined };
+      const schemas = scanCandidates(profile && profile.kind, schemaListing(value).schemas);
+      if (schemas.length === 1) return { schema: schemas[0] };
+      if (schemas.length === 0) return { schema: undefined };
+      return {
+        error: {
+          ok: false,
+          error: {
+            code: "needs_schema",
+            message: `this source holds tables in ${schemas.length} schemas, so reading the foreign keys needs one: ${schemas.join(", ")}`,
+            hint: "pick a schema and send it as 'schema'; the panel offers the list next to the import button",
+          },
+          schemas,
+        },
+      };
+    } catch (error) {
+      /* A source that cannot be reached is not a schema question: let the tool
+         answer with its own connection error. */
+      return { schema: undefined };
+    }
+  }
+
+  /**
+   * The schemas worth offering for a foreign-key read.
+   *
+   * `list_tables` deliberately lists the engine's own catalogues, but two of
+   * them hold no user foreign keys and the Python side skips them outright
+   * (`user_schemas` excludes `pg_catalog` and `information_schema`). Offering
+   * them here would put a choice in the picker that the tool then answers with
+   * "no keys" — a dead end dressed up as an option. The other engine schemas
+   * (`db4ai`, `dbe_perf`, `gaussdb`, `ops`) do hold tables and are kept: a
+   * schema the catalogue cannot name is one the caller cannot pass at all.
+   */
+  function scanCandidates(kind, schemas) {
+    const list = Array.isArray(schemas) ? schemas.map((name) => String(name)) : [];
+    if (kind !== "postgres" && kind !== "gauss") return list;
+    return list.filter(
+      (name) => name !== "pg_catalog" && name !== "information_schema" && !name.startsWith("pg_"),
+    );
+  }
+
   /**
    * Read-only schema browsing for the panel (P7). It only calls list_tables and
    * describe_table, so it can never run SQL.
@@ -5359,9 +5418,11 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/discover") {
+        const scope = await resolveScanSchema(payload);
+        if (scope.error) return sendJson(response, 200, scope.error);
         const result = await callTool("discover_relations", {
           datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
+          schema: scope.schema,
         });
         return sendJson(response, result.status, result.body);
       }
@@ -5430,9 +5491,11 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/mine") {
+        const scope = await resolveScanSchema(payload);
+        if (scope.error) return sendJson(response, 200, scope.error);
         const result = await callTool("mine_relations", {
           datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
+          schema: scope.schema,
           limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
         });
         return sendJson(response, result.status, result.body);
@@ -5702,6 +5765,7 @@ export function createHost(options = {}) {
       credentialTarget,
       probeCredential,
       schemaListing,
+      scanCandidates,
       hostsOf,
       endpointLabel,
       groupsAfterDelete,

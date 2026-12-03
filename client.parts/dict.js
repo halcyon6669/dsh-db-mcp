@@ -376,6 +376,7 @@
         'graph.busy': 'working…',
         'graph.noSources': 'Add a data source first; a graph belongs to one datasource.',
         'graph.discover': 'Import foreign keys',
+        'graph.schemaPick': 'Which schema',
         'graph.mine': 'Mine the log',
         'graph.scan': 'Scan a project',
         'graph.scanRoot': 'Project folder',
@@ -778,6 +779,7 @@
         'code.weakNeedsConfirm': 'a weak match needs a confirmation first',
         'code.weakTimeout': 'looking for weak matches ran past its deadline',
     'code.wouldOverwrite': 'that identifier belongs to a source pointing somewhere else',
+        'code.needsSchema': 'this source keeps tables in more than one schema, so one has to be named',
         'code.detail': '{text} ({detail})',
       },
       zh: {
@@ -1147,6 +1149,7 @@
         'graph.busy': '处理中…',
         'graph.noSources': '先添加数据源；关系图属于某一个数据源。',
         'graph.discover': '导入外键',
+        'graph.schemaPick': '选择模式',
         'graph.mine': '从日志挖掘',
         'graph.scan': '扫描项目',
         'graph.scanRoot': '项目目录',
@@ -1549,6 +1552,7 @@
         'code.weakNeedsConfirm': '弱关联需要先确认',
         'code.weakTimeout': '查找弱关联超过了时限',
     'code.wouldOverwrite': '这个标识符属于一个指向别处的数据源',
+        'code.needsSchema': '这个数据源的表分布在多个模式下，必须指定其中一个',
         'code.detail': '{text}（{detail}）',
       },
     }
