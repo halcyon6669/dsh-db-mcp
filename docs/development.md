@@ -49,6 +49,17 @@ labels, re-export the PNGs.
 
 ![Runtime picture: browser, Host, Python child, runtime files and outside MCP clients](../asset/architecture-runtime.png)
 
+`docs/architecture.drawio` is the living file: it describes the code as it is now and
+is what the READMEs link. The release decks beside it are frozen snapshots —
+`architecture-1.0.0.drawio` (two pages: the picture at 1.0.0 with ten tools, and the
+comparison against a plain MCP database tool) and `architecture-3.0.0.drawio` (three
+pages: the picture at 3.0.0 with 21 tools plus `session_scope`, the difference between
+the three stages, and tracing a value along the graph). They are kept because they are
+the only record of what each release actually promised, and a deck that keeps being
+edited to match `main` stops answering that. Nothing links them except this paragraph,
+on purpose: they are reference material for reading a past release, not an introduction
+to the current one.
+
 ## Hot reload
 
 The Cordis Loader imports a plugin entry **once per process**, so editing
