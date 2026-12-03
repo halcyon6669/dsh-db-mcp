@@ -2423,6 +2423,46 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         engines.set_statement_timeout(profile("mysql"), connection, 900)
         self.assertIn("max_execution_time = 900", cursor.executed[0])
 
+    def test_the_gauss_cursor_can_be_used_as_a_context_manager(self):
+        """The `with` in `set_statement_timeout` has to work on the real cursor.
+
+        The test above hands the engine a fake cursor that implements `__enter__`,
+        so it proves the *statement* but not that our own cursor can carry it.
+        `_GaussCursor` did not implement the protocol, every caller wrapped the
+        write in `except Exception: pass`, and the setting was therefore silently
+        skipped: measured on a real openGauss source, `SHOW statement_timeout`
+        still answered `30s` after the code asked for 700 ms.
+        """
+
+        def raw():
+            executed = []
+
+            class Raw:
+                def prepare(self, sql):
+                    def statement(*params):
+                        executed.append(sql)
+                        return []
+
+                    return statement
+
+                def execute(self, sql):
+                    executed.append(sql)
+
+                def close(self):
+                    pass
+
+            return engines._GaussConnection(Raw()), executed
+
+        connection, executed = raw()
+        with connection.cursor() as cursor:
+            self.assertIsInstance(cursor, engines._GaussCursor)
+            cursor.execute("SHOW statement_timeout")
+        self.assertEqual(cursor._rows, [], "leaving the block closes the cursor")
+
+        connection, executed = raw()
+        engines.set_statement_timeout(profile("gauss"), connection, 700)
+        self.assertIn("SET statement_timeout = 700", executed)
+
     def test_sqlite_arms_a_progress_handler_with_a_deadline(self):
         connection = FakeSqliteConnection(FakeCursor())
         engines.set_statement_timeout(profile("sqlite"), connection, 400)

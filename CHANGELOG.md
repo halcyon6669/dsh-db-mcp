@@ -102,6 +102,24 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **The per-call statement limit never reached an openGauss connection.** A refresh
+  bounds each table with its own slice of the run's budget by lowering the session's
+  `statement_timeout` before the read, and that code — like the connect-time settings
+  — uses `with connection.cursor() as cursor:`. On openGauss the cursor is this
+  module's own `_GaussCursor`, because `py_opengauss` 1.3.x ships a DB-API module that
+  does not even parse; that class implemented `execute`/`fetch*`/`close` but not the
+  two dunder methods the `with` statement needs. The block therefore raised
+  `TypeError: '_GaussCursor' object does not support the context manager protocol`,
+  and because every caller swallows failures there on purpose ("an older server that
+  refuses a setting still keeps the connect-time limit"), the failure was invisible.
+  Measured on the sample openGauss source: after asking for 700 ms,
+  `SHOW statement_timeout` still answered `30s` — only the connect-time default was
+  ever in force, so one slow table could eat the whole run's budget. The cursor now
+  carries `__enter__`/`__exit__`, and the setting applies: the same probe answers
+  `700ms`. The existing test passed all along because it handed the engine a fake
+  cursor that does implement the protocol; the new one drives the real `_GaussCursor`
+  through a `with` block and asserts the statement arrives. (`server/engines.py`,
+  `dev/engines.test.py`.)
 - **A SQL mistake on an openGauss source no longer reads as a timeout.** The driver
   (`py_opengauss`) appends the whole connection string to every diagnostic it raises,
   and that string carries `?[connect_timeout]=10`. The timeout check was a substring

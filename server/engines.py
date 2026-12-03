@@ -1512,6 +1512,18 @@ class _GaussCursor:
         self._rows = []
         self._index = 0
 
+    # DB-API cursors are used as context managers in this module (`set_statement_timeout`
+    # and the connect-time settings both do `with connection.cursor() as cursor:`).
+    # Without these two methods that raises TypeError, and every caller wraps the
+    # block in `except Exception: pass`, so the setting was silently skipped and a
+    # gauss source ran without the per-call deadline it asked for.
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+        return False
+
 
 class _GaussConnection:
     """Keeps the commit/rollback/close surface `execute_sql` expects."""
