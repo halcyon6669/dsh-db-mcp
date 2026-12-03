@@ -1367,6 +1367,64 @@ class SchemaQuestions(unittest.TestCase):
         self.assertEqual(found, "archive")
         self.assertEqual(cursor.executed, [], "a named schema must not query the catalogue")
 
+    def test_the_choices_come_with_their_size(self):
+        # A bare list of seven schema names is a poor question. Counting is the one
+        # fact that can be stated without guessing what a schema is for — and on the
+        # sample openGauss source the caller's own work sits in the *smallest* of
+        # the seven, so size is not a shortcut for "not the engine's" either.
+        cursor = RoutingCursor(
+            {
+                "group by table_schema": [("archive", 312), ("sales", 6)],
+                "table_name = %s": [("archive",), ("sales",)],
+            }
+        )
+        with self.assertRaises(engines.DbError) as caught:
+            engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        error = caught.exception
+        self.assertIn("archive (312 tables), sales (6 tables)", error.message)
+        self.assertIn("archive (312 tables), sales (6 tables)", error.hint)
+
+    def test_a_schema_with_one_table_is_singular(self):
+        cursor = RoutingCursor(
+            {
+                "group by table_schema": [("sales", 1), ("warehouse", 40)],
+                "table_name = %s": [("sales",), ("warehouse",)],
+            }
+        )
+        with self.assertRaises(engines.DbError) as caught:
+            engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        self.assertIn("sales (1 table)", caught.exception.message)
+
+    def test_a_catalogue_that_cannot_count_falls_back_to_names(self):
+        cursor = RoutingCursor(
+            {"table_name = %s": [("archive",), ("sales",)]},
+            fail=("group by table_schema",),
+        )
+        with self.assertRaises(engines.DbError) as caught:
+            engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        self.assertIn("archive, sales", caught.exception.message)
+        self.assertNotIn("tables)", caught.exception.message)
+
+    def test_the_sizes_are_one_round_trip(self):
+        cursor = RoutingCursor(
+            {
+                "group by table_schema": [("archive", 312), ("sales", 6)],
+                "table_name = %s": [("archive",), ("sales",)],
+            }
+        )
+        found = engines.schema_sizes(
+            self.unpinned("postgres"), FakeConnection(cursor), ["archive", "sales"]
+        )
+        self.assertEqual(found, {"archive": 312, "sales": 6})
+        self.assertEqual(len(cursor.executed), 1)
+        self.assertIn("in (%s, %s)", cursor.executed[0])
+
+    def test_a_dialect_without_that_catalogue_is_not_asked_for_sizes(self):
+        cursor = RoutingCursor({})
+        self.assertEqual(
+            engines.schema_sizes(profile("sqlite"), FakeConnection(cursor), ["main"]), {}
+        )
+        self.assertEqual(cursor.executed, [])
     def test_a_pinned_profile_is_never_asked(self):
         cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
         found = engines.pick_schema(profile("postgres"), FakeConnection(cursor), "customer")
@@ -1457,6 +1515,21 @@ class WholeSchemaQuestions(unittest.TestCase):
         self.assertIn("did not name a schema", error.message)
         self.assertIn("archive, public", error.message)
         self.assertIn("pass it as 'schema'", error.hint)
+
+    def test_the_question_says_how_big_each_schema_is(self):
+        # The point of the count: `public (5 tables)` and `archive (312 tables)`
+        # are different questions from two bare names.
+        cursor = RoutingCursor(
+            {
+                "count(*) from information_schema.tables": [("archive", 312), ("public", 5)],
+                "information_schema.tables": [("archive",), ("public",)],
+            }
+        )
+        with self.assertRaises(engines.DbError) as caught:
+            engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
+        error = caught.exception
+        self.assertIn("archive (312 tables), public (5 tables)", error.message)
+        self.assertIn("archive (312 tables), public (5 tables)", error.hint)
 
     def test_a_named_schema_is_used_as_given(self):
         cursor = RoutingCursor({"FOREIGN KEY": []})

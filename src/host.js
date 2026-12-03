@@ -4651,7 +4651,13 @@ export function createHost(options = {}) {
      read `public`; now it is refused, which is the right answer for a model and
      a dead end for a button. So the host asks the same catalogue the structure
      page uses: one schema answers itself, several come back as a list the panel
-     can offer. */
+     can offer.
+
+     The list is bare names on purpose: it feeds a dropdown, where the names are
+     the choices and there is nothing to describe. The tool's own refusal carries
+     the table count instead, because that one is read by a model that has to put
+     the choice into words — and the count here would be a lie anyway, since it
+     would come from a `list_tables` reply that may be truncated. */
   async function resolveScanSchema(payload) {
     const named = trimmed(payload.schema);
     if (named) return { schema: named };

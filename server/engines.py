@@ -470,7 +470,8 @@ def qualified(profile: dict, table: str, exact: bool = False, schema: str | None
     return quote(kind, table)
 
 
-def ambiguous_schema(table: str, candidates: list[str]) -> DbError:
+def ambiguous_schema(table: str, candidates: list[str],
+                     sizes: dict | None = None) -> DbError:
     """The refusal for "this table name lives in more than one schema".
 
     Shaped like the datasource refusal (`store.resolve`): the message states the
@@ -478,14 +479,72 @@ def ambiguous_schema(table: str, candidates: list[str]) -> DbError:
     A caller that reaches this never got a read it could trust — `sales.customer`
     and `archive.customer` are different tables, and quietly picking one is how a
     read lands on the empty copy.
+
+    `sizes` adds how many tables each schema holds, which is what actually lets a
+    person answer the question (see `schema_sizes`).
     """
-    listed = ", ".join(candidates)
+    listed = _listed_with_sizes(candidates, sizes)
     return DbError(
         "user_error",
         f"{table} is in {len(candidates)} schemas, and this call did not name one: {listed}",
         f"ask which schema holds the table the caller means, then pass it as 'schema'; "
         f"candidates: {listed}",
     )
+
+
+def _listed_with_sizes(names: list[str], sizes: dict | None) -> str:
+    """`sales (6 tables), archive (312 tables)`, or bare names when unknown."""
+    if not sizes:
+        return ", ".join(names)
+    parts = []
+    for name in names:
+        count = sizes.get(name)
+        if count is None:
+            parts.append(name)
+        else:
+            parts.append(f"{name} ({count} table)" if count == 1 else f"{name} ({count} tables)")
+    return ", ".join(parts)
+
+
+def schema_sizes(profile: dict, connection, names: list[str]) -> dict[str, int]:
+    """How many tables each named schema holds, in one round trip.
+
+    A bare list is a poor question. Measured on the sample openGauss source, the
+    seven schemas a caller is asked to choose between are `db4ai` (1), `dbe_perf`
+    (177), `dbe_pldeveloper` (2), `gaussdb` (520), `ops` (3), `public` (5) and
+    `sales` (6) — and the one holding the caller's own work is the smallest of
+    them. Counting is the one thing that can be said about a schema without
+    guessing what it is for: filtering "engine schemas" by name was tried and is
+    wrong on this very source, where `ops` holds the real `ledger`, `shipment`
+    and `tracking_event` tables.
+
+    Only the dialects whose catalogue is `information_schema.tables` can answer;
+    anything else returns `{}` and the refusal falls back to bare names.
+    """
+    wanted = [str(name) for name in names if name]
+    if not wanted or profile.get("kind") not in PG_LIKE + ("mysql",):
+        return {}
+    marks = ", ".join(["%s"] * len(wanted))
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "select table_schema, count(*) from information_schema.tables "
+            f"where table_schema in ({marks}) group by table_schema",
+            tuple(wanted),
+        )
+        sizes: dict[str, int] = {}
+        for row in cursor.fetchall():
+            if not row or len(row) < 2 or not row[0]:
+                continue
+            try:
+                sizes[str(row[0])] = int(row[1])
+            except (TypeError, ValueError):
+                continue
+        return sizes
+    except Exception:  # noqa: BLE001 - a catalogue that cannot answer
+        return {}
+    finally:
+        cursor.close()
 
 
 def table_schemas(profile: dict, connection, table: str) -> list[str]:
@@ -553,7 +612,7 @@ def pick_schema(profile: dict, connection, table: str, schema: str | None = None
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1 and ask:
-        raise ambiguous_schema(table, candidates)
+        raise ambiguous_schema(table, candidates, schema_sizes(profile, connection, candidates))
     return None
 
 
@@ -584,7 +643,7 @@ def scan_schema(profile: dict, connection, schema: str | None) -> str | None:
     if len(candidates) == 1:
         return candidates[0]
     if len(candidates) > 1:
-        listed = ", ".join(candidates)
+        listed = _listed_with_sizes(candidates, schema_sizes(profile, connection, candidates))
         raise DbError(
             "user_error",
             f"this call did not name a schema, and {len(candidates)} schemas hold tables: {listed}",

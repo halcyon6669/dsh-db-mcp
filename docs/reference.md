@@ -155,16 +155,23 @@ stores a bare table name. The three tools that read one table — `describe_tabl
 `get_ddl`, `sample_rows` — and the schema-wide `discover_relations` resolve it in this
 order: a named `schema` wins, then the source's pinned schema, then the catalog when
 exactly one schema holds the name. More than one and the call is refused with
-`customer is in 2 schemas, and this call did not name one: archive, sales` and a hint
-telling the agent to ask. `discover_relations` refuses with `this call did not name a
-schema, and 2 schemas hold tables: …`, because its statement reads one schema per round
-trip by construction; its answer now also carries the `schema` it read. A source whose
-login sees a single schema still answers itself, and `list_tables` still lists every
-schema it can read. Internal steps that cannot ask a person — the trace walk's entry
-candidates, the catalog lookups behind `column_cost` and `propose_relation`, the bundle
-refresh, and `preview_aliases` — keep the old fallback to the configured schema or
-`public`, so an ambiguous name costs one step of a walk a warning instead of failing
-the whole call.
+`customer is in 2 schemas, and this call did not name one: archive (312 tables), sales
+(6 tables)` and a hint telling the agent to ask. `discover_relations` refuses with
+`this call did not name a schema, and 2 schemas hold tables: …`, because its statement
+reads one schema per round trip by construction; its answer now also carries the
+`schema` it read. Both refusals say how many tables each candidate holds, at the cost
+of one extra round trip, because a bare list of names is a poor question: on the sample
+openGauss source the seven candidates are `db4ai` (1), `dbe_perf` (177),
+`dbe_pldeveloper` (2), `gaussdb` (520), `ops` (3), `public` (5) and `sales` (6), and
+the caller's own work sits in the smallest of them. The count is a fact read off the
+catalog; the plugin does not label a schema as "the engine's own", because on that very
+source `ops` holds the real `ledger`, `shipment` and `tracking_event` tables. A catalog
+that cannot count falls back to bare names. A source whose login sees a single schema
+still answers itself, and `list_tables` still lists every schema it can read. Internal
+steps that cannot ask a person — the trace walk's entry candidates, the catalog lookups
+behind `column_cost` and `propose_relation`, the bundle refresh, and `preview_aliases` —
+keep the old fallback to the configured schema or `public`, so an ambiguous name costs
+one step of a walk a warning instead of failing the whole call.
 
 Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, capped at
 `DB_MCP_MAX_ROWS_HARD` (default 2000).

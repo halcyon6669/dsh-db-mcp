@@ -91,6 +91,21 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Changed
+- **The schema question now says how big each candidate is.**
+  `customer is in 2 schemas, and this call did not name one: archive, sales` told the
+  agent there was a choice but nothing about how to describe the choices to a person,
+  and on a real cluster that choice is lopsided. Measured on the sample openGauss
+  source, the seven schemas a `discover_relations` call is asked to choose between hold
+  1, 177, 2, 520, 3, 5 and 6 tables — `db4ai`, `dbe_perf`, `dbe_pldeveloper`,
+  `gaussdb`, `ops`, `public` and `sales` respectively — and the caller's own work is
+  in the smallest of them. Both refusals now carry a count, read in one extra round
+  trip: `customer is in 2 schemas, and this call did not name one: archive (312
+  tables), sales (6 tables)`. The count is the only thing said about a schema, and
+  deliberately so: labelling "the engine's own" schemas by name is wrong on this very
+  source, where `ops` holds the real `ledger`, `shipment` and `tracking_event` tables.
+  A catalog that cannot answer the count falls back to bare names, so an unreadable
+  catalog still asks exactly as before. (`server/engines.py`, `dev/engines.test.py`,
+  `docs/reference.md`.)
 - **The three working tabs moved to the end of the row, ahead of Share.** Relations,
   Scenes and Trace are where the panel is actually read from, but they sat fourth,
   fifth and sixth — behind the data-source forms on the left and the setup tabs
