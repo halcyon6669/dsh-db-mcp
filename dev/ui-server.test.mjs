@@ -1044,6 +1044,45 @@ async function main() {
     }
   }
 
+  /* --- 8c. one unparseable URL does not hide the other entries ----------- */
+  {
+    /* The scan answers for a whole DBeaver workspace at once, so a single entry
+       that cannot be parsed must fail on its own. A password of `100%` in a JDBC
+       URL is a real thing to save, and decoding it strictly used to throw all the
+       way out of the route: HTTP 500, and every other saved connection vanished
+       from the list with it. */
+    const box = sandbox()
+    const workspace = fakeDbeaver(join(box.dir, 'dbeaver'))
+    const file = join(workspace, 'workspace6', 'General', '.dbeaver', 'data-sources.json')
+    const saved = JSON.parse(readFileSync(file, 'utf8'))
+    saved.connections['percent-1'] = {
+      id: 'percent-1',
+      name: 'percent password',
+      provider: 'mysql',
+      driver: 'mysql8',
+      configuration: { url: 'jdbc:mysql://dba:100%@db.internal:3306/shop', configurationType: 'URL' },
+    }
+    writeFileSync(file, JSON.stringify(saved), 'utf8')
+    let app
+    try {
+      app = await start({ dir: box.runtime, dbeaverRoots: [workspace] })
+      const scan = await api(app, '/dbeaver/scan', { headers: page(app) })
+      check('a percent password does not fail the scan', scan.status === 200 && scan.json.ok !== false, `status=${scan.status} ${scan.json.error || ''}`)
+      const connections = (scan.json.sources || []).flatMap((source) => source.connections || [])
+      const names = connections.map((connection) => connection.name)
+      check(
+        'the healthy entries survive next to it',
+        names.includes('sandbox') && names.includes('percent password'),
+        JSON.stringify(names),
+      )
+      const percent = connections.find((connection) => connection.name === 'percent password')
+      check('the percent entry is importable', percent?.importable === true, String(percent?.reason))
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
   /* --- 8b. a broken file is a problem the page is told about ------------- */
   {
     /* "The page opens and shows what is wrong" is the whole point of this

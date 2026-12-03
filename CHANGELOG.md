@@ -51,6 +51,20 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Fixed
+- **A DBeaver connection whose JDBC URL holds a bare `%` no longer blanks the whole
+  import list.** `parseJdbcUrl` decoded the user, the password, the query values and
+  the database name with a bare `decodeURIComponent`, which throws `URIError: URI
+  malformed` on a percent sign that is not an escape — and `100%` is an ordinary
+  password. The throw escaped `mapDBeaverConnection`, so one such saved connection
+  turned `/dbeaver/scan` into a 500 and every other connection disappeared from the
+  page with it. All four sites now go through a `decodePart` helper that falls back
+  to the raw text when decoding fails, so `100%` stays `100%`, `pa%ss` stays `pa%ss`
+  and `100%25` still decodes to `100%`. The page side (`client.js`) already worked
+  this way; the two now agree. The other engines were checked at the same time and
+  needed nothing: PostgreSQL, MySQL and Oracle hand the password to the driver as a
+  keyword argument and never build a credential string (`oracledb.makedsn` carries
+  only the address), so `p@ss#w/ord` authenticates unchanged on all three, and SQLite
+  read-only mode escapes the file name through `Path.as_uri()`.
 - **A GaussDB password with `@ # / %` in it no longer fails to authenticate.** The
   openGauss path built the IRI handed to `py_opengauss` with
   `quote(password, safe="")`, and `py_opengauss.iri.parse` does not percent-decode

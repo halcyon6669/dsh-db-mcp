@@ -338,6 +338,29 @@ function trimmed(value) {
   return text(value).trim();
 }
 
+/* Percent-decoding that cannot fail, for the pieces of a connection URL.
+ *
+ * `decodeURIComponent` throws on a `%` that does not start a valid escape, and
+ * a connection URL is full of them: a password of `100%` is perfectly ordinary,
+ * and the JDBC spelling does not require it to be written `100%25`. One such
+ * entry used to abort the whole DBeaver scan with `URIError: URI malformed`, so
+ * every other connection in the file disappeared as well.
+ *
+ * The choice here is to keep the text as it was written when it cannot be
+ * decoded, which is what the page's own parser does for the same reason. An
+ * escaped `%25` still decodes; only the malformed case falls back, so nothing
+ * that decoded before changes.
+ */
+function decodePart(value) {
+  const raw = text(value);
+  if (!raw.includes("%")) return raw;
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
 // A password goes to the driver exactly as it was stored. Spaces at either end
 // are part of it — no driver trims them — so a probe that trimmed could not log
 // in to a source whose real queries worked. An empty or absent one means "no
@@ -1403,11 +1426,9 @@ function parseJdbcUrl(url) {
     const credentials = rest.slice(0, at);
     rest = rest.slice(at + 1);
     const colon = credentials.indexOf(":");
-    user = decodeURIComponent(
-      colon >= 0 ? credentials.slice(0, colon) : credentials,
-    );
+    user = decodePart(colon >= 0 ? credentials.slice(0, colon) : credentials);
     password =
-      colon >= 0 ? decodeURIComponent(credentials.slice(colon + 1)) : "";
+      colon >= 0 ? decodePart(credentials.slice(colon + 1)) : "";
   }
 
   let query = "";
@@ -1435,8 +1456,8 @@ function parseJdbcUrl(url) {
   for (const pair of query.split("&")) {
     if (!pair) continue;
     const equals = pair.indexOf("=");
-    const key = decodeURIComponent(equals >= 0 ? pair.slice(0, equals) : pair);
-    const value = equals >= 0 ? decodeURIComponent(pair.slice(equals + 1)) : "";
+    const key = decodePart(equals >= 0 ? pair.slice(0, equals) : pair);
+    const value = equals >= 0 ? decodePart(pair.slice(equals + 1)) : "";
     if (key) params[key] = value;
   }
 
@@ -1448,7 +1469,7 @@ function parseJdbcUrl(url) {
     host: hosts[0].host,
     port: hosts[0].port,
     hosts,
-    database: decodeURIComponent(path.split(";")[0] || ""),
+    database: decodePart(path.split(";")[0] || ""),
     params,
   };
 }

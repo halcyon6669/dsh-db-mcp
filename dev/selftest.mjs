@@ -194,6 +194,41 @@ try {
     JSON.stringify(pgUrl),
   )
 
+  // A percent sign that is not an escape is still a percent sign. DBeaver writes
+  // the password into the URL as it was typed, so `100%` is ordinary; decoding it
+  // strictly used to throw, and the throw took down the whole scan rather than
+  // one entry.
+  const barePercent = host.__test.parseJdbcUrl('jdbc:mysql://dba:100%@db.internal:3306/shop')
+  check(
+    'a bare percent in a jdbc password is kept, not fatal',
+    barePercent?.password === '100%' && barePercent?.user === 'dba' && barePercent?.database === 'shop',
+    JSON.stringify(barePercent),
+  )
+  check(
+    'an escaped percent still decodes',
+    host.__test.parseJdbcUrl('jdbc:mysql://dba:100%25@db.internal:3306/shop')?.password === '100%',
+    JSON.stringify(host.__test.parseJdbcUrl('jdbc:mysql://dba:100%25@db.internal:3306/shop')?.password),
+  )
+  check(
+    'a malformed escape in the database name is kept too',
+    host.__test.parseJdbcUrl('jdbc:postgresql://db.internal:5432/ap%p')?.database === 'ap%p',
+    JSON.stringify(host.__test.parseJdbcUrl('jdbc:postgresql://db.internal:5432/ap%p')?.database),
+  )
+  const percentEntry = host.__test.mapDBeaverConnection({
+    provider: 'mysql',
+    driver: 'mysql8',
+    name: 'percent',
+    configuration: {
+      url: 'jdbc:mysql://dba:100%@db.internal:3306/shop',
+      configurationType: 'URL',
+    },
+  })
+  check(
+    'a dbeaver entry with a bare percent still imports',
+    percentEntry.ok === true && percentEntry.config?.user === 'dba' && percentEntry.config?.database === 'shop',
+    percentEntry.reason || JSON.stringify(percentEntry.config),
+  )
+
   // A password reaches the driver byte for byte: a space at either end is part of
   // it, and no driver trims it. Trimming here once made the Test button report a
   // login failure for a source whose real queries worked.
