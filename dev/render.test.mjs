@@ -351,13 +351,18 @@ if (panel) {
   )
   const order = mod.__test.TABS.map((tab) => tab.id)
   check(
-    'main panel: the endpoint tab sits before the runtime tab',
-    order.indexOf('clients') + 1 === order.indexOf('runtime'),
+    'main panel: the setup tabs sit before the working tabs',
+    order.join(',').startsWith('list,create,import,clients,runtime,tools,audit,'),
     order.join(','),
   )
   check(
-    'main panel: the trace tab sits before the endpoint tab',
-    order.indexOf('trace') + 1 === order.indexOf('clients'),
+    'main panel: the working tabs close the row, with share last',
+    order.join(',').endsWith('graph,scenes,trace,share'),
+    order.join(','),
+  )
+  check(
+    'main panel: the trace tab sits after the audit log',
+    order.indexOf('audit') < order.indexOf('trace'),
     order.join(','),
   )
   check(
@@ -2060,8 +2065,8 @@ check('scopes card: the box scrolls on its own', /\.dbmcp-scope-box \{[^}]*overf
 const graphCard = source.slice(source.indexOf('const edgeStatusClass ='), source.indexOf('let body'))
 check('graph page: it is its own tab', /tab !== 'graph' \? null : renderGraph\(\)/.test(source))
 check(
-  'graph page: the tab sits between import and connect',
-  mod.__test.TABS.map((tab) => tab.id).indexOf('graph') === 3,
+  'graph page: the tab opens the working half of the row',
+  mod.__test.TABS.map((tab) => tab.id).indexOf('graph') === 7,
   mod.__test.TABS.map((tab) => tab.id).join(','),
 )
 check('graph page: an edge reads left to right', /edge\.from\.table\}\.\$\{edge\.from\.column/.test(graphCard) && /edge\.to\.table\}\.\$\{edge\.to\.column/.test(graphCard))
@@ -2217,8 +2222,8 @@ const traceCard = source.slice(source.indexOf('const traceStepDirection ='), sou
 const traceLogic = source.slice(source.indexOf('const traceTarget ='), source.indexOf('const [textPolicyDraft'))
 check('trace page: it is its own tab', /tab !== 'trace' \? null : renderTrace\(\)/.test(source))
 check(
-  'trace page: the tab sits after relations and scenes',
-  mod.__test.TABS.map((tab) => tab.id).indexOf('trace') === 5,
+  'trace page: the tab closes the working half, before share',
+  mod.__test.TABS.map((tab) => tab.id).indexOf('trace') === 9,
   mod.__test.TABS.map((tab) => tab.id).join(','),
 )
 check(

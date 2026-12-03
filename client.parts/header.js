@@ -23,13 +23,13 @@ window.__ModuleLoader__.load({
       { id: 'list' },
       { id: 'create' },
       { id: 'import' },
-      { id: 'graph' },
-      { id: 'scenes' },
-      { id: 'trace' },
       { id: 'clients' },
       { id: 'runtime' },
       { id: 'tools' },
       { id: 'audit' },
+      { id: 'graph' },
+      { id: 'scenes' },
+      { id: 'trace' },
       { id: 'share' },
     ]
 

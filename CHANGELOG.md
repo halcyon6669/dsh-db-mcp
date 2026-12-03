@@ -50,6 +50,17 @@ report of each version in more detail.
   `schema` when browsing rather than trusting a view of the catalogue that the
   catalogue cannot itself describe.
 
+### Changed
+- **The three working tabs moved to the end of the row, ahead of Share.** Relations,
+  Scenes and Trace are where the panel is actually read from, but they sat fourth,
+  fifth and sixth — behind the data-source forms on the left and the setup tabs
+  (Clients, Runtime, Tools, Audit log) in the middle, so the tabs a reader returns
+  to were the ones furthest from the edge they were going towards. They now close
+  the row: *Data source list · New data source · Import from DBeaver · Clients ·
+  Runtime · Tools · Audit log · Relations · Scenes · Trace · Share*. Only the order
+  changed; every tab keeps its id, so a panel remembering `graph` reopened on the
+  same tab.
+
 ### Fixed
 - **A rejected step now says what you decided, not just how many rows came back.**
   All three reject reasons (`wrong_column`, `needs_condition`, `not_unique`) are
