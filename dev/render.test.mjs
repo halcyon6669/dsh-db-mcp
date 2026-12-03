@@ -1020,20 +1020,28 @@ check(
     !/sharePreview\.(conflicts|stale|downgraded|catalogSavedAt|catalogSchema|catalogHint|importId|fingerprint)\b/.test(source),
 )
 check(
-  'share: a bundle can be chosen as a file, not only pasted',
+  'share: a bundle is chosen as a file — there is no paste box to fall back on',
   /h\('input', \{\s*[\s\S]{0,200}type: 'file'/.test(source) &&
     /accept: 'application\/json,\.json'/.test(source) &&
     /bundleFileRef\.current\.click\(\)/.test(source) &&
     /await file\.text\(\)/.test(source) &&
-    /setShareBundle\(text\)/.test(source),
+    /setShareBundle\(text\)/.test(source) &&
+    // The import area is the picker and nothing else: no textarea, no
+    // placeholder for one. A box that takes pasted JSON held a second entry
+    // point for the same state and made the card read as a JSON editor.
+    !/h\('textarea'[\s\S]{0,400}?dbmcp-bundle-text/.test(source) &&
+    !/dbmcp-bundle-text/.test(source) &&
+    !/share\.importPlaceholder/.test(source),
 )
 check(
-  'share: choosing a file keeps the path a pasted or picked bundle takes',
+  'share: choosing a file keeps the path a picked bundle takes',
   /const pickBundleFile = async \(file\) =>/.test(source) &&
     /bundleFileRef\.current\.click\(\)/.test(source) &&
-    // The picker must not bypass the preview/confirm two-step that a paste uses.
+    // The picker must not bypass the preview/confirm two-step.
     !/pickBundleFile[\s\S]{0,400}apiPost\('\/bundle\/import'/.test(source) &&
-    /if \(shareFile\) setShareFile\(''\)/.test(source),
+    // One bundle in, one state: choosing a file replaces the previous bundle
+    // outright, because a typed edit can no longer exist.
+    /setShareBundle\(text\)/.test(source),
 )
 check(
   'share: a file that cannot be read says so instead of clearing the error',
@@ -1854,6 +1862,64 @@ if (stripTree) {
   check('strip: no repeated version pill', versionPill.length === 0, `got ${versionPill.length}`)
 }
 
+/* A long list of failures must not widen the counters pill. Five failing sources
+   used to spell every name out, pushing the pill past the card edge and out of
+   the page; three names plus a remainder keep it inside, and the tooltip still
+   carries the whole list. */
+const manyFailures = ['gauss-sample', 'record', 'trace-demo', 'docker-oracle (FREE)', 'postgres'].map((name, i) => ({
+  id: 'f' + i,
+  name,
+}))
+const { failedNamesLabel, failedNameList, FAILING_NAMES_SHOWN } = mod.__test
+// `t` here is the identity, so the two placeholder templates are spelled out
+// the way the English dictionary spells them.
+const tTemplate = (key) =>
+  ({ 'status.failingNames': '({names})', 'status.failingMore': '{names} +{n} more' })[key] || key
+check('strip: at most three names are shown', FAILING_NAMES_SHOWN === 3, String(FAILING_NAMES_SHOWN))
+check(
+  'strip: a short list is spelled out in full',
+  failedNamesLabel(tTemplate, manyFailures.slice(0, 3)) === '(gauss-sample, record, trace-demo)',
+  failedNamesLabel(tTemplate, manyFailures.slice(0, 3)),
+)
+check(
+  'strip: a long list keeps three names and counts the rest',
+  failedNamesLabel(tTemplate, manyFailures) === '(gauss-sample, record, trace-demo +2 more)',
+  failedNamesLabel(tTemplate, manyFailures),
+)
+check('strip: no names renders an empty list, not "undefined"', failedNameList([]).join() === '', failedNameList([]).join())
+check(
+  'strip: a source with no name falls back to its id',
+  failedNameList([{ id: 'only-id' }]).join() === 'only-id',
+  failedNameList([{ id: 'only-id' }]).join(),
+)
+const manyTree = render('status strip many failures', () =>
+  StatusStrip({
+    t: tTemplate,
+    data: { mcp: { phase: 'ready' }, plugin: { version: '0.7.5' } },
+    sources: manyFailures.map((source) => ({ ...source, kind: 'postgres', lastProbe: { ok: false, message: 'timed out' } })),
+    failedSources: manyFailures,
+    groupNames: [],
+    filter: 'all',
+    setFilter: noop,
+    query: '',
+    setQuery: noop,
+  }),
+)
+if (manyTree) {
+  const errorStat = collect(manyTree, (node) => /dbmcp-stat[^ ]* is-error/.test(String(node.props.className)))[0]
+  check('strip: the failure counter exists with many failures', Boolean(errorStat))
+  // The whole list stays reachable even when only three names are drawn.
+  check(
+    'strip: the tooltip carries every failing name',
+    String(errorStat && errorStat.props.title) ===
+      'gauss-sample, record, trace-demo, docker-oracle (FREE), postgres',
+    String(errorStat && errorStat.props.title),
+  )
+  const manyText = texts(manyTree).join('|')
+  check('strip: the drawn text stops after three names', manyText.includes('trace-demo +2 more'), manyText)
+  check('strip: the drawn text never lists the fourth name', !manyText.includes('docker-oracle (FREE)'), manyText)
+}
+
 /* A configuration error used to be invisible until somebody pressed Test. The
    banner says it on the first paint, in the viewer's language, and a name in it
    opens that source — the same click the row would have taken. */
@@ -2241,8 +2307,16 @@ check(
   /status === 'stale'/.test(graphCard) && /removeEdge\(edge\)/.test(graphCard),
 )
 check(
-  'graph page: a confirmed or trusted edge has no verdict buttons',
-  /status === 'confirmed' \|\| status === 'trusted'/.test(graphCard) && !/status === 'confirmed'[^\n]*sendFeedback/.test(graphCard),
+  'graph page: a confirmed or trusted edge offers no second confirmation',
+  /status === 'confirmed' \|\| status === 'trusted'/.test(graphCard) &&
+    !/status === 'confirmed' \|\| status === 'trusted'[\s\S]{0,600}?sendFeedback\(edge, 'ok'\)/.test(graphCard),
+)
+/* A verdict given by mistake used to be permanent: the row's only door was its
+   record, and the record is read-only. The correction returns the edge to
+   pending, which is where every other action already lives. */
+check(
+  'graph page: a confirmation can be taken back',
+  /sendFeedback\(edge, 'withdrawn'\)/.test(graphCard) && /graph\.withdraw/.test(source),
 )
 check(
   'graph page: its confirmation record can be opened',

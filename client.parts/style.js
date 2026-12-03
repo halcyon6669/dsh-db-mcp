@@ -1654,17 +1654,31 @@
       .dbmcp-stats {
         display: inline-flex;
         align-items: center;
+        /* The counters wrap instead of growing: with several failing sources the
+           names used to push the pill past the card's right edge and out of the
+           page. Each counter keeps its own line intact. */
+        flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
         gap: 12px;
         padding: 2px 10px;
         border-radius: 999px;
         color: var(--dsw-alias-label-secondary);
         font-variant-numeric: tabular-nums;
-        white-space: nowrap;
       }
       .dbmcp-stat {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        min-width: 0;
+        max-width: 100%;
+        white-space: nowrap;
+      }
+      /* Only the failure counter carries free text, so only it is allowed to
+         break. Clipping it with an ellipsis would hide which sources are down. */
+      .dbmcp-stat.is-error {
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       .dbmcp-stat::before {
         content: none;
@@ -2477,16 +2491,6 @@
       .dbmcp-input.is-invalid:focus {
         border-color: var(--dsw-alias-state-error-primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
-      }
-      /* A pasted bundle is one paragraph of JSON, so it wraps instead of
-         scrolling sideways inside a card. */
-      .dbmcp-bundle-text {
-        min-height: 96px;
-        resize: vertical;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 12px;
-        line-height: 1.5;
-        overflow-wrap: anywhere;
       }
       .dbmcp-share-preview {
         margin-top: 12px;

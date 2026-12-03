@@ -227,7 +227,7 @@ class ToolSurface(unittest.TestCase):
 
     def test_the_feedback_tool_explains_every_verdict(self):
         text = main.feedback_relation.__doc__ or ""
-        for verdict in ("ok", "too_many", "missing", "irrelevant"):
+        for verdict in ("ok", "too_many", "missing", "irrelevant", "withdrawn"):
             self.assertIn(verdict, text)
         for reason in ("wrong_column", "needs_condition", "not_unique"):
             self.assertIn(reason, text)

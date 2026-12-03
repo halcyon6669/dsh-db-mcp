@@ -895,6 +895,12 @@ def feedback_relation(
     - `missing` — a row that should have been reached was not. Also `stale`.
     - `irrelevant` — the edge has nothing to do with this value at all. The edge
       is `rejected`, which is the blacklist: only proposing it again lifts it.
+    - `withdrawn` — take a confirmation back. This is the correction for a click
+      that said the wrong thing: a `confirmed` or `trusted` edge returns to
+      `pending`, its run of confirmations starts again from zero, and the
+      withdrawal is written into the edge history. The cost figures and timings
+      stay — they measured the column, not the decision. An edge that is not
+      confirmed has nothing to withdraw and comes back as a `user_error`.
 
     `fanout` is the average number of rows the parent side matched; pass what the
     trace reported so trust can be recomputed from real measurements rather than

@@ -2663,7 +2663,25 @@ function groupTables(tables) {
       )
     }
 
-    /** Quiet strip above the list: bridge health, totals, filters and search. */
+  /* Names in the strip are a hint, not an inventory. Five failing sources used
+     to spell every name out, and the counters pill grew past the card edge and
+     spilled out of the page. Three names plus "+N" is enough to recognise the
+     set, and the tooltip carries the whole list for the case where it is not. */
+  const FAILING_NAMES_SHOWN = 3
+
+  function failedNameList(sources) {
+    return sources.map((source) => source.name || source.id).filter(Boolean)
+  }
+
+  function failedNamesLabel(t, sources) {
+    const names = failedNameList(sources)
+    const shown = names.slice(0, FAILING_NAMES_SHOWN).join(', ')
+    const rest = Math.max(names.length - FAILING_NAMES_SHOWN, 0)
+    const body = rest > 0 ? t('status.failingMore').replace('{names}', shown).replace('{n}', String(rest)) : shown
+    return t('status.failingNames').replace('{names}', body)
+  }
+
+  /** Quiet strip above the list: bridge health, totals, filters and search. */
   function StatusStrip(props) {
     const { t, data, sources, failedSources, groupNames, filter, setFilter, query, setQuery } = props
     if (!data) return null
@@ -2700,13 +2718,10 @@ function groupTables(tables) {
           failed > 0
             ? h(
                 'span',
-                { className: 'dbmcp-stat is-error' },
+                { className: 'dbmcp-stat is-error', title: failedNameList(failedSources).join(', ') },
                 t('status.failing').replace('{n}', String(failed)),
                 ' ',
-                t('status.failingNames').replace(
-                  '{names}',
-                  failedSources.map((source) => source.name || source.id).join(', '),
-                ),
+                failedNamesLabel(t, failedSources),
               )
             : null,
         ),
@@ -2879,9 +2894,9 @@ function groupTables(tables) {
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
       const [graphConditionDraft, setGraphConditionDraft] = React.useState('')
-      /* Sharing moves a whole graph + scenes through one JSON bundle. The pasted
-         text and the last preview are transient: a bundle can carry somebody's
-         table names, so neither is written to the browser store. */
+      /* Sharing moves a whole graph + scenes through one JSON bundle. The text
+         read from a chosen file and the last preview are transient: a bundle can
+         carry somebody's table names, so neither is written to the browser store. */
       const [shareBundle, setShareBundle] = React.useState('')
       const [shareFile, setShareFile] = React.useState('')
       const [sharePreview, setSharePreview] = React.useState(null)
@@ -3796,7 +3811,7 @@ function groupTables(tables) {
       /* Sharing: export is a GET the browser saves as a file; import is two
          POSTs — preview first (pure, writes nothing) then confirm. Nothing here
          is remembered between mounts: a bundle can carry another team's table
-         names, so neither the pasted text nor the preview goes to localStorage. */
+         names, so neither the chosen file nor the preview goes to localStorage. */
       const shareSource = () => graphSource || (sources[0] && sources[0].id) || ''
       /* Resolved once per render so every action below sends the same datasource. */
       const shareTarget = shareSource()
@@ -3841,7 +3856,7 @@ function groupTables(tables) {
       const refreshCatalog = async () => {
         // The only action in this tab that opens a database connection, and it
         // reads catalog metadata only — a person asked for it by clicking. It
-        // reads exactly the tables the pasted bundle mentions, so the answer
+        // reads exactly the tables the chosen bundle mentions, so the answer
         // covers the joins being previewed and nothing else.
         setShareBusy(true)
         setShareError(null)
@@ -3890,10 +3905,9 @@ function groupTables(tables) {
         }
       }
       const schemaValue = () => String(shareSchema || '').trim()
-      /* A bundle usually arrives as a file (the export half writes one), so the
-         picker feeds the same `shareBundle` state the textarea does and every
-         step below — parse, preview, confirm — stays exactly as it was. The text
-         box keeps its job for a bundle pasted out of a chat message. */
+      /* A bundle arrives as a file (the export half writes one), so the picker
+         is the whole entry point: it reads the file into `shareBundle` and every
+         step below — parse, preview, confirm — works off that one string. */
       const bundleFileRef = React.useRef(null)
       const pickBundleFile = async (file) => {
         if (!file) return
@@ -4052,7 +4066,9 @@ function groupTables(tables) {
               ? t('verdict.missing')
               : verdict === 'irrelevant'
                 ? t('verdict.irrelevant')
-                : String(verdict || '')
+                : verdict === 'withdrawn'
+                  ? t('verdict.withdrawn')
+                  : String(verdict || '')
 
       const sendFeedback = (edge, verdict, reason) =>
         graphAction(
@@ -5871,18 +5887,6 @@ function groupTables(tables) {
                 shareFile ? fmt(t('share.fileChosen'), { name: shareFile }) : t('share.noFile'),
               ),
             ),
-            h('textarea', {
-              className: 'dbmcp-textarea dbmcp-bundle-text',
-              value: shareBundle,
-              placeholder: t('share.importPlaceholder'),
-              'aria-label': t('share.importLabel'),
-              rows: 6,
-              onChange: (event) => {
-                setShareBundle(event.target.value)
-                // Typed text is no longer the file that was chosen.
-                if (shareFile) setShareFile('')
-              },
-            }),
           ),
           h(
             'label',
@@ -6733,8 +6737,10 @@ function groupTables(tables) {
             h('button', { key: 'gone', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void removeEdge(edge) }, t('graph.remove')),
           )
         }
-        /* confirmed and trusted rows carry no buttons: they are the answer, and
-           the only way to change one is to open its record and withdraw it. */
+        /* A confirmed row is the answer, so it carries no verdict buttons — but a
+           verdict can be given by mistake, and a badge nobody can take back is a
+           trap. One correction is offered next to the record: it returns the edge
+           to pending, which is where every other action lives. */
         if (status === 'confirmed' || status === 'trusted') {
           const open = graphOpen === edge.id
           buttons.push(
@@ -6747,6 +6753,18 @@ function groupTables(tables) {
                 onClick: () => setGraphOpen(open ? '' : edge.id),
               },
               open ? t('graph.hideRecord') : t('graph.record'),
+            ),
+            h(
+              'button',
+              {
+                key: 'back',
+                type: 'button',
+                className: 'dbmcp-btn is-small is-plain',
+                disabled: graphBusy,
+                title: t('graph.withdrawHint'),
+                onClick: () => void sendFeedback(edge, 'withdrawn'),
+              },
+              t('graph.withdraw'),
             ),
           )
         }
@@ -9792,6 +9810,9 @@ function groupTables(tables) {
         sourceErrors,
         ProblemsCard,
         StatusStrip,
+        failedNameList,
+        failedNamesLabel,
+        FAILING_NAMES_SHOWN,
         WriteSwitch,
         sourceMatches,
         sectionOrder,

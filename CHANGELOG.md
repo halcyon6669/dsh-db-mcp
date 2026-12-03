@@ -54,6 +54,26 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
+- **A confirmation given by mistake can be taken back.** Every state on the relation
+  graph had a door out of it except the one that matters most: a `confirmed` or
+  `trusted` edge carried its status chip, its cost line and its confirmation record,
+  and the record is read-only — so a single wrong click on **Confirm** was permanent
+  until the edge was deleted, and deleting it threw away the measurements too. A
+  fourth verdict, `withdrawn`, returns the edge to `pending`: `confirmCount` starts
+  again from zero (a leftover run would hand the trust badge straight back on the next
+  `ok`, which is precisely the mistake being corrected), `lastVerifiedAt` is cleared,
+  and the withdrawal is written into the history as `withdrawn` so the record still
+  says what happened. It is deliberately *not* a rejection: the join was never wrong,
+  the click was, so `rejectCount` and `lastFailure` are untouched and the edge is not
+  filed in the blacklist. The cost figures and the timing window stay, because they
+  measured the column rather than the decision. An edge that is not `confirmed` or
+  `trusted` has nothing to withdraw and comes back as a `user_error` with the reason —
+  the alternative, silently ignoring it, would report a correction that never
+  happened. On the panel every confirmed/trusted row now shows **撤销确认** next to its
+  record; it disappears with the status, since pending rows already carry Confirm.
+  (`server/relations.py`, `server/main.py`, `client.parts/app.js`,
+  `client.parts/dict.js`, `dev/relations.test.py`, `dev/render.test.mjs`,
+  `docs/reference.md`, `docs/design-notes.md`.)
 - **The tools card groups its switches, and each group has one of its own.**
   Twenty-one rows in one flat list stopped being readable once the row count passed
   a screen: the tools that belong to one question — describe a table, read a few
@@ -129,6 +149,19 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Changed
+- **The Share tab's import area is a file picker and nothing else.**
+  "A bundle to import" carried a six-row textarea below **Choose a file…**, so the
+  card read as a JSON editor: on a bundle chosen from disk the box held the whole
+  file, redraw and all, and pushed *How to import join status* and the two-step
+  buttons out of view. A bundle arrives as a file — the export half writes one —
+  so the box was a second entry point for the same `shareBundle` state with no job
+  of its own. It is gone, along with `share.importPlaceholder` and the
+  `.dbmcp-bundle-text` rule; the hint under the button now says `还没选文件。`
+  instead of pointing at a box that no longer exists, and `share.needBundle` asks
+  for a file rather than "a file or a paste". Preview and confirm are unchanged:
+  the picker still fills `shareBundle` and every step reads it from there.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`.)
 - **The schema question now says how big each candidate is.**
   `customer is in 2 schemas, and this call did not name one: archive, sales` told the
   agent there was a choice but nothing about how to describe the choices to a person,
@@ -155,6 +188,15 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **A strip of failing sources grew past the card once several of them failed.**
+  The health strip printed every failing source name, so five down sources already
+  pushed the line out of the card and off the page — exactly the case where the strip
+  matters most. It now names the first three and counts the rest (`+2 more`,
+  `及其它 9 个`); the full list stays in the element's `title`, so hovering still
+  answers "which ones". The strip is allowed to wrap, and only the failure counter may
+  break mid-name — the healthy counts keep their one line, because an ellipsis there
+  would hide which sources are down rather than save space. (`client.parts/app.js`,
+  `client.parts/dict.js`, `client.parts/style.js`, `dev/render.test.mjs`.)
 - **The panel's "Import foreign keys" button imported nothing from a source with
   more than one schema.** Reading foreign keys is a one-schema statement, so after
   `discover_relations` learned to ask instead of silently reading `public`, the graph

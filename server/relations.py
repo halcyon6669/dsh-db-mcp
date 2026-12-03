@@ -92,7 +92,7 @@ COST_CAPS = {
     "bigTableRows": (1_000, 1_000_000_000),
 }
 
-VERDICTS = ("ok", "too_many", "missing", "irrelevant")
+VERDICTS = ("ok", "too_many", "missing", "irrelevant", "withdrawn")
 TOO_MANY_REASONS = ("wrong_column", "needs_condition", "not_unique")
 
 
@@ -804,6 +804,14 @@ def feedback(
     condition, while `irrelevant` sends it to `rejected`, the blacklist that only
     a fresh `propose_relation` can lift.
 
+    `withdrawn` takes a confirmation back. It is the correction for a click that
+    said the wrong thing: a `confirmed` or `trusted` edge returns to `pending`,
+    the run of confirmations starts again from zero (`confirmCount`, so trust is
+    earned again from measurements rather than inherited), and the withdrawal is
+    written into the history. The cost figures and the timings stay — they measured
+    the column, not the decision — and nothing else about the edge changes. An edge
+    that is not confirmed yet has nothing to withdraw and is a `user_error`.
+
     Trust is recomputed on every `ok` rather than latched: an edge whose fanout
     grew, whose reject count stopped being zero, or whose recent steps got slow
     falls back to `confirmed` instead of keeping a badge it no longer deserves.
@@ -842,7 +850,24 @@ def feedback(
         stats["rowEstimate"] = int(row_estimate)
     _timed(stats, ms)
 
-    if wanted_verdict == "ok":
+    if wanted_verdict == "withdrawn":
+        # Taking a confirmation back is not evidence about the join, so it is not
+        # filed as a rejection: the edge was never wrong, the click was. It goes
+        # back to pending with the run reset, because trust has to be re-earned by
+        # measurements and a leftover count would hand the badge straight back on
+        # the next `ok`. Cost and timings stay: they measured the column, not the
+        # decision.
+        if previous not in ("confirmed", "trusted"):
+            raise store.StoreError(
+                "user_error",
+                f"nothing to withdraw: the edge is {previous or 'pending'}",
+                "only a confirmed or trusted edge carries a confirmation to take back",
+            )
+        stats["confirmCount"] = 0
+        stats["lastVerifiedAt"] = None
+        edge["status"] = "pending"
+        _record(edge, "withdrawn", note=note)
+    elif wanted_verdict == "ok":
         stats["confirmCount"] = int(stats.get("confirmCount") or 0) + 1
         stats["lastVerifiedAt"] = now
         stats["lastFailure"] = None

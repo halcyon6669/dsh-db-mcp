@@ -389,6 +389,15 @@ a search that matches nothing says so rather than showing the filter's empty sta
 Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
 which is what makes a graph of fifty joins readable in one screenful.
 
+A confirmed edge is not a dead end. Its row carries **Withdraw confirmation** beside
+its record, and pressing it puts the edge back to **pending** — the status a
+confirmation was given from. The record keeps the withdrawal as its own line, so the
+history still says what happened, and the confirmation count starts again from zero:
+an edge that was trusted has to earn that height back from fresh measurements rather
+than inherit it. Nothing was measured differently by the mistake, so the cost line
+and the timings stay as they were. Pending rows carry **Confirm** again, which is all
+"undo" needs to be.
+
 ## Sharing a graph
 
 The **Share** page moves a whole graph — the joins and all the scenes of one data
@@ -397,13 +406,12 @@ connection details or result rows, so it is safe to paste into a ticket.
 
 - **Export a bundle** downloads that JSON. The count line tells you how many
   joins and scenes went in.
-- To import, press **Choose a file…** and pick the bundle someone sent, or paste
-  its text into the box below the button. Then press **Preview changes** first.
-  Nothing is written at this step. The preview shows the bundle fingerprint (a
-  short hash of its endpoints, so you can tell whether it describes the same set
-  of tables), any joins whose condition differs from the local one or is missing
-  locally, and keys that point at tables your catalogue no longer has. Those
-  conditions are *not* adopted, and those keys are marked stale.
+- To import, press **Choose a file…** and pick the bundle someone sent. Then press
+  **Preview changes** first. Nothing is written at this step. The preview shows the
+  bundle fingerprint (a short hash of its endpoints, so you can tell whether it
+  describes the same set of tables), any joins whose condition differs from the
+  local one or is missing locally, and keys that point at tables your catalogue no
+  longer has. Those conditions are *not* adopted, and those keys are marked stale.
 - **How to import join status** has two choices: *use the sender status (when the
   catalog allows)* — the default — or *make every join pending*. **Trust is
   never inherited; a confirmation is only a reference.** The preview checks each
@@ -420,7 +428,7 @@ connection details or result rows, so it is safe to paste into a ticket.
   directory is.
 - **Refresh directory** refreshes the cached table/column catalog. It is the only
   action here that opens a connection, and it reads metadata only — never row
-  data. It reads exactly the tables the pasted bundle mentions, not "the first
+  data. It reads exactly the tables the chosen bundle mentions, not "the first
   five hundred", and tries the case variants an engine may insist on. Three
   outcomes are reported apart: tables read, tables that really are gone, and
   tables it never got to (timed out or failed) — a table it never reached is

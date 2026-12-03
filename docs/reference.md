@@ -40,7 +40,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /relations?datasource=…[&status=…][&source=…]` | the relation graph of one datasource: every edge with its endpoints, source, status, condition, counters and history, plus `counts` over the whole graph (the filter never shrinks the counters). `datasource` is required: a call without one is `400`, the same as `GET /schema` |
 | `POST /relations/discover` | import the foreign keys the catalog declares (`{ datasource, schema? }`) |
 | `POST /relations/propose` | record a join the catalog does not declare (`{ from_table, from_column, to_table, to_column, datasource?, condition?, note? }`); it starts out `pending` |
-| `POST /relations/feedback` | move one edge (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `ok`, `too_many`, `missing` or `irrelevant`. `edge_id` is required (`400` when empty) |
+| `POST /relations/feedback` | move one edge (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `ok`, `too_many`, `missing`, `irrelevant` or `withdrawn`. `edge_id` is required (`400` when empty) |
 | `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it, an empty `edge_id` is `400`) |
 | `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`; `edge_id` is required) |
 | `POST /relations/mine` | mine joins out of the audit log (`{ datasource?, schema?, limit? }`) |
@@ -238,7 +238,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `discover_relations` | `datasource?`, `schema?` | `{ imported, updated, skipped, edges, counts, schema, total, truncated }` — imports the declared foreign keys into the graph; `schema` is the one it read, and a source that holds tables in several schemas is refused with the list rather than half-imported from `public` |
 | `mine_relations` | `datasource?`, `schema?`, `limit=20` | `{ mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of the audit log; see below |
 | `scan_code_relations` | `root`, `datasource?`, `schema?`, `limit=20` | `{ root, scanned, mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of a project's mapper XML, `@Select`-style annotations and MyBatis-Plus fragments; see below |
-| `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?`, `fanout?`, `ms?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `ok`, `too_many`, `missing` or `irrelevant`; `ms` records how long this step took; see below |
+| `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?`, `fanout?`, `ms?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `ok`, `too_many`, `missing`, `irrelevant` or `withdrawn`; `ms` records how long this step took; see below |
 | `set_relation_condition` | `edge_id`, `condition?`, `datasource?` | `{ edge, changed }` — an empty `condition` clears it |
 | `delete_edge` | `edge_id`, `datasource?` | `{ deleted, counts }` |
 | `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `scene?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, scene, entry, summary, nodes, steps, stages, outside, pending, warnings, stoppedAt, confirmTargets }` — walks only `confirmed` and `trusted` edges; `scene` narrows the walk to that scene's tables and reports the rest under `outside`; `nodes` is the same walk as a parent/child tree; `stages` is the scene's business-order reading (null for a free walk); `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
@@ -716,6 +716,7 @@ the verdict decides what happens next:
 | `too_many` | `wrong_column` / `needs_condition` / `not_unique` | `stale` | stops being followed until fixed |
 | `missing` | — | `stale` | a row that should have been reached was not |
 | `irrelevant` | — | `rejected` | blacklisted; only proposing it again lifts it |
+| `withdrawn` | — | `pending` | takes back a confirmation that was given by mistake |
 
 `trusted` is recomputed on every `ok`, never latched, and needs all four: three
 confirmations **in a row**, an average fanout of 5 or less, and the last few measured
@@ -727,6 +728,14 @@ the count starts again from zero; `irrelevant` does not — "this edge has nothi
 do with the value" says nothing about whether the join is right, and it is undone by
 proposing the edge again. `rejectCount` is kept for the history and the panel, not as
 a gate.
+
+A confirmation given by mistake is undone by `withdrawn`, not by a rejection: the
+edge goes back to `pending`, `confirmCount` starts again from zero so trust has to be
+re-earned by measurements, and the withdrawal is written into the history. The cost
+figures and timings stay — they measured the column, not the decision. An edge that
+is not `confirmed` or `trusted` has nothing to withdraw and answers `400`. On the
+panel every `confirmed`/`trusted` row carries **Withdraw confirmation** next to its
+record, which is the door this verdict opens.
 
 Trust is withdrawn when the measurements turn against the edge. When a trace writes
 its timings, a trusted edge whose **majority** of recent samples are over the slow

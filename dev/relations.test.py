@@ -493,6 +493,46 @@ class RelationGraph(unittest.TestCase):
         self.assertEqual(actions[0], "created")
         self.assertEqual(actions[-1], "confirmed")
 
+    def test_a_withdrawn_verdict_takes_a_confirmation_back(self):
+        # The correction for a click that said the wrong thing: the edge goes back
+        # to pending, and the run of confirmations starts again — otherwise the
+        # next `ok` would hand back a trust badge that was never re-earned.
+        edge = self._edge()
+        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
+        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
+        self.assertEqual(self._stored(edge["id"])["status"], "confirmed")
+        result = relations.feedback(source(), edge["id"], "withdrawn")
+        self.assertEqual(result["previousStatus"], "confirmed")
+        self.assertEqual(result["edge"]["status"], "pending")
+        self.assertEqual(result["edge"]["stats"]["confirmCount"], 0)
+        self.assertIsNone(result["edge"]["stats"]["lastVerifiedAt"])
+        self.assertEqual(result["edge"]["stats"]["rejectCount"], 0, "withdrawing is not a rejection")
+        self.assertEqual(result["edge"]["stats"]["timings"], [10, 10], "the measurements still stand")
+
+    def test_a_withdrawn_edge_earns_trust_again_from_zero(self):
+        edge = self._edge()
+        for _ in range(3):
+            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
+        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
+        relations.feedback(source(), edge["id"], "withdrawn")
+        after = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
+        self.assertEqual(after["edge"]["status"], "confirmed", "one confirmation is not a run")
+
+    def test_withdrawing_leaves_a_record(self):
+        edge = self._edge()
+        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0)
+        relations.feedback(source(), edge["id"], "withdrawn", note="wrong join")
+        last = self._stored(edge["id"])["history"][-1]
+        self.assertEqual(last["action"], "withdrawn")
+        self.assertEqual(last["note"], "wrong join")
+
+    def test_withdrawing_an_unconfirmed_edge_is_a_user_error(self):
+        edge = self._edge()
+        with self.assertRaises(Exception) as caught:
+            relations.feedback(source(), edge["id"], "withdrawn")
+        self.assertEqual(getattr(caught.exception, "code", None), "user_error")
+        self.assertEqual(self._stored(edge["id"])["status"], "pending")
+
 
 class EdgeCost(unittest.TestCase):
     """What an edge costs to walk, and when that cost has to be asked about.

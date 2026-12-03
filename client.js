@@ -420,9 +420,8 @@ window.__ModuleLoader__.load({
         'share.export': 'Export a bundle',
         'share.exportDone': 'Bundle downloaded — {edges} join(s), {scenes} scene(s).',
         'share.importLabel': 'A bundle to import',
-        'share.importPlaceholder': '{ "kind": "db-mcp-bundle", ... }',
         'share.chooseFile': 'Choose a file…',
-        'share.noFile': 'No file chosen — or paste the bundle below.',
+        'share.noFile': 'No file chosen yet.',
         'share.fileChosen': 'From {name}',
         'share.fileUnreadable': 'That file could not be read: {name}',
         'share.preview': 'Preview changes',
@@ -437,7 +436,7 @@ window.__ModuleLoader__.load({
         'share.importDone': 'Imported — {imported} join(s), {scenes} scene(s).',
         'share.undo': 'Undo this import',
         'share.undoDone': 'Removed the joins and scenes from that import.',
-        'share.needBundle': 'Choose a bundle file, or paste one, first.',
+        'share.needBundle': 'Choose a bundle file first.',
         'share.error': 'The bundle was not accepted.',
         'share.statusMode': 'How to import join status',
         'share.statusOriginal': 'Use the sender status (when the catalog allows)',
@@ -547,6 +546,8 @@ window.__ModuleLoader__.load({
         'graph.remove': 'Delete',
         'graph.record': 'Confirmation record',
         'graph.hideRecord': 'Hide record',
+        'graph.withdraw': 'Withdraw confirmation',
+        'graph.withdrawHint': 'Take the confirmation back — the edge returns to pending.',
         'graph.recordHint': 'This edge is followed. Withdraw a confirmation if it was wrong.',
         'graph.noHistory': 'No record yet.',
         'trace.title': 'Trace a value',
@@ -756,6 +757,7 @@ window.__ModuleLoader__.load({
         'verdict.tooManyNotUnique': 'Flagged: value is not unique (matched too many rows)',
         'verdict.missing': 'Flagged: rows are missing',
         'verdict.irrelevant': 'Flagged: not related',
+        'verdict.withdrawn': 'Confirmation withdrawn',
         'notice.conditionSet': 'Condition saved.',
         'notice.conditionCleared': 'Condition cleared.',
         'notice.edgeDeleted': 'Edge deleted.',
@@ -825,6 +827,7 @@ window.__ModuleLoader__.load({
         'status.healthy': '{n} healthy',
         'status.failing': '{n} failing',
         'status.failingNames': '({names})',
+        'status.failingMore': '{names} +{n} more',
         'filter.all': 'All',
         'filter.failed': 'Only failures',
         'sources.searchPlaceholder': 'Search data sources…',
@@ -1210,9 +1213,8 @@ window.__ModuleLoader__.load({
         'share.export': '导出包',
         'share.exportDone': '包已下载——{edges} 条连接、{scenes} 个场景。',
         'share.importLabel': '要导入的包',
-        'share.importPlaceholder': '{ "kind": "db-mcp-bundle", ... }',
         'share.chooseFile': '选择文件……',
-        'share.noFile': '还没选文件——也可以直接粘贴到下面。',
+        'share.noFile': '还没选文件。',
         'share.fileChosen': '来自 {name}',
         'share.fileUnreadable': '这个文件读不出来：{name}',
         'share.preview': '预览改动',
@@ -1227,7 +1229,7 @@ window.__ModuleLoader__.load({
         'share.importDone': '已导入——{imported} 条连接、{scenes} 个场景。',
         'share.undo': '撤销本次导入',
         'share.undoDone': '已移除那次导入的连接和场景。',
-        'share.needBundle': '请先选一个包文件，或者粘贴一个。',
+        'share.needBundle': '请先选一个包文件。',
         'share.error': '这个包未被接受。',
         'share.statusMode': '连接状态的导入方式',
         'share.statusOriginal': '按原状态导入（目录允许时）',
@@ -1337,6 +1339,8 @@ window.__ModuleLoader__.load({
         'graph.remove': '删除',
         'graph.record': '确认记录',
         'graph.hideRecord': '收起记录',
+        'graph.withdraw': '撤销确认',
+        'graph.withdrawHint': '撤销这次确认——这条边退回待确认。',
         'graph.recordHint': '这条边会被跟随。如果确认错了，可以在这里撤销。',
         'graph.noHistory': '还没有记录。',
         'trace.title': '按值追踪',
@@ -1546,6 +1550,7 @@ window.__ModuleLoader__.load({
         'verdict.tooManyNotUnique': '已标记：值不唯一（命中过多）',
         'verdict.missing': '已标记：漏了行',
         'verdict.irrelevant': '已标记：无关',
+        'verdict.withdrawn': '已撤销确认',
         'notice.conditionSet': '条件已保存。',
         'notice.conditionCleared': '条件已清除。',
         'notice.edgeDeleted': '边已删除。',
@@ -1615,6 +1620,7 @@ window.__ModuleLoader__.load({
         'status.healthy': '{n} 正常',
         'status.failing': '{n} 异常',
         'status.failingNames': '({names})',
+        'status.failingMore': '{names} 及其它 {n} 个',
         'filter.all': '全部',
         'filter.failed': '仅看异常',
         'sources.searchPlaceholder': '搜索数据源…',
@@ -3332,17 +3338,31 @@ window.__ModuleLoader__.load({
       .dbmcp-stats {
         display: inline-flex;
         align-items: center;
+        /* The counters wrap instead of growing: with several failing sources the
+           names used to push the pill past the card's right edge and out of the
+           page. Each counter keeps its own line intact. */
+        flex-wrap: wrap;
+        min-width: 0;
+        max-width: 100%;
         gap: 12px;
         padding: 2px 10px;
         border-radius: 999px;
         color: var(--dsw-alias-label-secondary);
         font-variant-numeric: tabular-nums;
-        white-space: nowrap;
       }
       .dbmcp-stat {
         display: inline-flex;
         align-items: center;
         gap: 6px;
+        min-width: 0;
+        max-width: 100%;
+        white-space: nowrap;
+      }
+      /* Only the failure counter carries free text, so only it is allowed to
+         break. Clipping it with an ellipsis would hide which sources are down. */
+      .dbmcp-stat.is-error {
+        white-space: normal;
+        overflow-wrap: anywhere;
       }
       .dbmcp-stat::before {
         content: none;
@@ -4155,16 +4175,6 @@ window.__ModuleLoader__.load({
       .dbmcp-input.is-invalid:focus {
         border-color: var(--dsw-alias-state-error-primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
-      }
-      /* A pasted bundle is one paragraph of JSON, so it wraps instead of
-         scrolling sideways inside a card. */
-      .dbmcp-bundle-text {
-        min-height: 96px;
-        resize: vertical;
-        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-        font-size: 12px;
-        line-height: 1.5;
-        overflow-wrap: anywhere;
       }
       .dbmcp-share-preview {
         margin-top: 12px;
@@ -7609,7 +7619,25 @@ function groupTables(tables) {
       )
     }
 
-    /** Quiet strip above the list: bridge health, totals, filters and search. */
+  /* Names in the strip are a hint, not an inventory. Five failing sources used
+     to spell every name out, and the counters pill grew past the card edge and
+     spilled out of the page. Three names plus "+N" is enough to recognise the
+     set, and the tooltip carries the whole list for the case where it is not. */
+  const FAILING_NAMES_SHOWN = 3
+
+  function failedNameList(sources) {
+    return sources.map((source) => source.name || source.id).filter(Boolean)
+  }
+
+  function failedNamesLabel(t, sources) {
+    const names = failedNameList(sources)
+    const shown = names.slice(0, FAILING_NAMES_SHOWN).join(', ')
+    const rest = Math.max(names.length - FAILING_NAMES_SHOWN, 0)
+    const body = rest > 0 ? t('status.failingMore').replace('{names}', shown).replace('{n}', String(rest)) : shown
+    return t('status.failingNames').replace('{names}', body)
+  }
+
+  /** Quiet strip above the list: bridge health, totals, filters and search. */
   function StatusStrip(props) {
     const { t, data, sources, failedSources, groupNames, filter, setFilter, query, setQuery } = props
     if (!data) return null
@@ -7646,13 +7674,10 @@ function groupTables(tables) {
           failed > 0
             ? h(
                 'span',
-                { className: 'dbmcp-stat is-error' },
+                { className: 'dbmcp-stat is-error', title: failedNameList(failedSources).join(', ') },
                 t('status.failing').replace('{n}', String(failed)),
                 ' ',
-                t('status.failingNames').replace(
-                  '{names}',
-                  failedSources.map((source) => source.name || source.id).join(', '),
-                ),
+                failedNamesLabel(t, failedSources),
               )
             : null,
         ),
@@ -7825,9 +7850,9 @@ function groupTables(tables) {
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
       const [graphConditionDraft, setGraphConditionDraft] = React.useState('')
-      /* Sharing moves a whole graph + scenes through one JSON bundle. The pasted
-         text and the last preview are transient: a bundle can carry somebody's
-         table names, so neither is written to the browser store. */
+      /* Sharing moves a whole graph + scenes through one JSON bundle. The text
+         read from a chosen file and the last preview are transient: a bundle can
+         carry somebody's table names, so neither is written to the browser store. */
       const [shareBundle, setShareBundle] = React.useState('')
       const [shareFile, setShareFile] = React.useState('')
       const [sharePreview, setSharePreview] = React.useState(null)
@@ -8742,7 +8767,7 @@ function groupTables(tables) {
       /* Sharing: export is a GET the browser saves as a file; import is two
          POSTs — preview first (pure, writes nothing) then confirm. Nothing here
          is remembered between mounts: a bundle can carry another team's table
-         names, so neither the pasted text nor the preview goes to localStorage. */
+         names, so neither the chosen file nor the preview goes to localStorage. */
       const shareSource = () => graphSource || (sources[0] && sources[0].id) || ''
       /* Resolved once per render so every action below sends the same datasource. */
       const shareTarget = shareSource()
@@ -8787,7 +8812,7 @@ function groupTables(tables) {
       const refreshCatalog = async () => {
         // The only action in this tab that opens a database connection, and it
         // reads catalog metadata only — a person asked for it by clicking. It
-        // reads exactly the tables the pasted bundle mentions, so the answer
+        // reads exactly the tables the chosen bundle mentions, so the answer
         // covers the joins being previewed and nothing else.
         setShareBusy(true)
         setShareError(null)
@@ -8836,10 +8861,9 @@ function groupTables(tables) {
         }
       }
       const schemaValue = () => String(shareSchema || '').trim()
-      /* A bundle usually arrives as a file (the export half writes one), so the
-         picker feeds the same `shareBundle` state the textarea does and every
-         step below — parse, preview, confirm — stays exactly as it was. The text
-         box keeps its job for a bundle pasted out of a chat message. */
+      /* A bundle arrives as a file (the export half writes one), so the picker
+         is the whole entry point: it reads the file into `shareBundle` and every
+         step below — parse, preview, confirm — works off that one string. */
       const bundleFileRef = React.useRef(null)
       const pickBundleFile = async (file) => {
         if (!file) return
@@ -8998,7 +9022,9 @@ function groupTables(tables) {
               ? t('verdict.missing')
               : verdict === 'irrelevant'
                 ? t('verdict.irrelevant')
-                : String(verdict || '')
+                : verdict === 'withdrawn'
+                  ? t('verdict.withdrawn')
+                  : String(verdict || '')
 
       const sendFeedback = (edge, verdict, reason) =>
         graphAction(
@@ -10817,18 +10843,6 @@ function groupTables(tables) {
                 shareFile ? fmt(t('share.fileChosen'), { name: shareFile }) : t('share.noFile'),
               ),
             ),
-            h('textarea', {
-              className: 'dbmcp-textarea dbmcp-bundle-text',
-              value: shareBundle,
-              placeholder: t('share.importPlaceholder'),
-              'aria-label': t('share.importLabel'),
-              rows: 6,
-              onChange: (event) => {
-                setShareBundle(event.target.value)
-                // Typed text is no longer the file that was chosen.
-                if (shareFile) setShareFile('')
-              },
-            }),
           ),
           h(
             'label',
@@ -11679,8 +11693,10 @@ function groupTables(tables) {
             h('button', { key: 'gone', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void removeEdge(edge) }, t('graph.remove')),
           )
         }
-        /* confirmed and trusted rows carry no buttons: they are the answer, and
-           the only way to change one is to open its record and withdraw it. */
+        /* A confirmed row is the answer, so it carries no verdict buttons — but a
+           verdict can be given by mistake, and a badge nobody can take back is a
+           trap. One correction is offered next to the record: it returns the edge
+           to pending, which is where every other action lives. */
         if (status === 'confirmed' || status === 'trusted') {
           const open = graphOpen === edge.id
           buttons.push(
@@ -11693,6 +11709,18 @@ function groupTables(tables) {
                 onClick: () => setGraphOpen(open ? '' : edge.id),
               },
               open ? t('graph.hideRecord') : t('graph.record'),
+            ),
+            h(
+              'button',
+              {
+                key: 'back',
+                type: 'button',
+                className: 'dbmcp-btn is-small is-plain',
+                disabled: graphBusy,
+                title: t('graph.withdrawHint'),
+                onClick: () => void sendFeedback(edge, 'withdrawn'),
+              },
+              t('graph.withdraw'),
             ),
           )
         }
@@ -14738,6 +14766,9 @@ function groupTables(tables) {
         sourceErrors,
         ProblemsCard,
         StatusStrip,
+        failedNameList,
+        failedNamesLabel,
+        FAILING_NAMES_SHOWN,
         WriteSwitch,
         sourceMatches,
         sectionOrder,
