@@ -5553,6 +5553,7 @@ function groupTables(tables) {
         // `plan`, and reading the envelope is what made this page claim "0 joins".
         const plan = sharePlan(sharePreview)
         const conflicts = plan.conflicts || []
+        const sceneConflicts = plan.sceneConflicts || []
         const stale = plan.stale || []
         const planScenes = plan.scenes || 0
         const downgraded = plan.downgraded || []
@@ -5888,6 +5889,20 @@ function groupTables(tables) {
                       h('p', { className: 'dbmcp-label' }, t('share.conflicts')),
                       conflicts.map((item, index) =>
                         h('p', { key: index, className: 'dbmcp-hint' }, `${item.table}.${item.column}`),
+                      ),
+                    )
+                  : null,
+                // A scene is named and a datasource keeps one per name, so an
+                // arrival whose name is already taken is left alone rather than
+                // written as a second copy. Saying which names were skipped is
+                // what stops "0 scenes" from reading like a broken import.
+                sceneConflicts.length
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, t('share.sceneConflicts')),
+                      sceneConflicts.map((item, index) =>
+                        h('p', { key: index, className: 'dbmcp-hint' }, String(item.name || '—')),
                       ),
                     )
                   : null,

@@ -407,6 +407,7 @@ window.__ModuleLoader__.load({
         'share.fingerprintMatch': 'same set of endpoints as this graph',
         'share.fingerprintMismatch': 'a different set of endpoints — the joins may not belong to this database',
         'share.conflicts': 'Kept the local condition for these joins',
+        'share.sceneConflicts': 'These scenes already exist here and were left alone',
         'share.stale': 'Missing tables (marked stale)',
         'share.confirm': 'Import for real',
         'share.importDone': 'Imported — {imported} join(s), {scenes} scene(s).',
@@ -1177,6 +1178,7 @@ window.__ModuleLoader__.load({
         'share.fingerprintMatch': '与当前图的端点集合一致',
         'share.fingerprintMismatch': '端点集合不同——这些连接可能不属于这个库',
         'share.conflicts': '这些连接保留了本地条件',
+        'share.sceneConflicts': '这些场景本地已经有了，原样保留',
         'share.stale': '缺失的表（标记为过期）',
         'share.confirm': '正式导入',
         'share.importDone': '已导入——{imported} 条连接、{scenes} 个场景。',
@@ -10370,6 +10372,7 @@ function groupTables(tables) {
         // `plan`, and reading the envelope is what made this page claim "0 joins".
         const plan = sharePlan(sharePreview)
         const conflicts = plan.conflicts || []
+        const sceneConflicts = plan.sceneConflicts || []
         const stale = plan.stale || []
         const planScenes = plan.scenes || 0
         const downgraded = plan.downgraded || []
@@ -10705,6 +10708,20 @@ function groupTables(tables) {
                       h('p', { className: 'dbmcp-label' }, t('share.conflicts')),
                       conflicts.map((item, index) =>
                         h('p', { key: index, className: 'dbmcp-hint' }, `${item.table}.${item.column}`),
+                      ),
+                    )
+                  : null,
+                // A scene is named and a datasource keeps one per name, so an
+                // arrival whose name is already taken is left alone rather than
+                // written as a second copy. Saying which names were skipped is
+                // what stops "0 scenes" from reading like a broken import.
+                sceneConflicts.length
+                  ? h(
+                      'div',
+                      null,
+                      h('p', { className: 'dbmcp-label' }, t('share.sceneConflicts')),
+                      sceneConflicts.map((item, index) =>
+                        h('p', { key: index, className: 'dbmcp-hint' }, String(item.name || '—')),
                       ),
                     )
                   : null,

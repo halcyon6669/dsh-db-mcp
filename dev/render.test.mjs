@@ -1084,6 +1084,15 @@ check(
   /setShareNotice\(null\)[\s\S]{0,400}apiPost\('\/bundle\/preview'/.test(source) &&
     !/setShareNotice\(fmt\(t\('share\.previewDone'\)/.test(source),
 )
+// A scene is named and a datasource keeps one per name, so an arrival whose
+// name is taken is skipped rather than written as a second copy. The preview
+// has to say which names were left alone, or "0 scenes" reads as a broken import.
+check(
+  'share: scenes skipped by name are listed, not silently dropped',
+  /const sceneConflicts = plan\.sceneConflicts \|\| \[\]/.test(source) &&
+    /t\('share\.sceneConflicts'\)/.test(source) &&
+    /sceneConflicts\.map\(/.test(source),
+)
 // "There is no cached directory" and "that directory is over a week old" cannot
 // both be true, and the panel printed both at once.
 check(

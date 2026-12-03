@@ -325,6 +325,65 @@ class ImportingABundle(unittest.TestCase):
         result = bundle.import_bundle(self.profile, self._bundle(edges=[wire], scenes_list=[_scene()]))
         self.assertEqual(result["scenes"], 1)
 
+    def test_importing_the_same_bundle_twice_does_not_pile_up_scenes(self):
+        # A scene is named, and a datasource keeps one scene per name: resolving
+        # a name takes the first match, so a second copy is a scene nobody edits
+        # while the trace page reads it. Importing the same file three times left
+        # three "订单到收款" before this; the second and third arrivals are now
+        # skipped and the plan says so.
+        payload = self._bundle(scenes_list=[_scene(name="order to cash")])
+        for _ in range(3):
+            result = bundle.import_bundle(self.profile, payload)
+            bundle.apply_import(self.profile, result)
+        kept = scenes.load(self.profile)["scenes"]
+        self.assertEqual(len(kept), 1, f"scenes piled up: {[item.get('name') for item in kept]}")
+
+    def test_a_second_arrival_of_a_known_scene_is_reported_not_dropped(self):
+        payload = self._bundle(scenes_list=[_scene(name="order to cash")])
+        bundle.apply_import(self.profile, bundle.import_bundle(self.profile, payload))
+        again = bundle.import_bundle(self.profile, payload)
+        self.assertEqual(again["scenes"], 0, "a scene the graph already holds is not written again")
+        self.assertEqual([item["name"] for item in again["sceneConflicts"]], ["order to cash"])
+
+    def test_two_scenes_of_one_name_inside_one_bundle_collapse(self):
+        payload = self._bundle(scenes_list=[_scene(name="twice"), _scene(name="Twice")])
+        result = bundle.import_bundle(self.profile, payload)
+        self.assertEqual(result["scenes"], 1)
+        self.assertEqual(len(result["sceneConflicts"]), 1)
+
+    def test_a_re_import_does_not_claim_scenes_it_skipped(self):
+        # `applied` used to report the total the file now holds, so re-importing
+        # a known bundle said "1 scene" while nothing was written — the answer to
+        # "what did this import do" has to be its own count.
+        payload = self._bundle(scenes_list=[_scene(name="order to cash")])
+        first = bundle.apply_import(self.profile, bundle.import_bundle(self.profile, payload))
+        self.assertEqual(first["scenes"], 1)
+        second = bundle.apply_import(self.profile, bundle.import_bundle(self.profile, payload))
+        self.assertEqual(second["scenes"], 0, "a skipped scene is not counted as written")
+        self.assertEqual(len(scenes.load(self.profile)["scenes"]), 1)
+
+    def test_an_undone_import_leaves_a_scene_that_predates_it(self):
+        # Skipping rather than overwriting is what makes undo safe: a scene the
+        # person wrote before importing must survive "undo this import". The
+        # second bundle carries the same scene plus a join the graph does not
+        # have yet, so the undo has something of its own to take away.
+        first = self._bundle(edges=[self._wire(_edge("t_order", "id", "t_line", "order_id"))], scenes_list=[_scene(name="kept")])
+        bundle.apply_import(self.profile, bundle.import_bundle(self.profile, first))
+        second = self._bundle(
+            edges=[
+                self._wire(_edge("t_order", "id", "t_line", "order_id")),
+                self._wire(_edge("t_payment", "order_id", "t_order", "id")),
+            ],
+            scenes_list=[_scene(name="kept")],
+        )
+        plan = bundle.import_bundle(self.profile, second)
+        self.assertEqual(plan["scenes"], 0, "the known scene is not written again")
+        self.assertEqual(plan["imported"], 1, "the new join still arrives")
+        bundle.apply_import(self.profile, plan)
+        bundle.apply_import(self.profile, bundle.undo_import(self.profile, plan["importId"]))
+        names = [item.get("name") for item in scenes.load(self.profile)["scenes"]]
+        self.assertEqual(names, ["kept"], f"undo took away a scene it did not add: {names}")
+
     def test_a_written_document_is_private_on_posix(self):
         if os.name == "nt":
             self.skipTest("POSIX permission bits are not meaningful on Windows")

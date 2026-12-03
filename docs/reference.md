@@ -876,7 +876,8 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   reader; it is never copied into the local graph as trust.
 - `import_bundle(...)` is also pure and returns the *plan* — `imported`,
   `updated`, `skipped`, `conflicts`, `unknown`, stale keys, the `downgraded` list,
-  `scenes` (how many the package carries), the fingerprint and whether it matches
+  `sceneConflicts`, `scenes` (how many scenes it would actually **write**), the
+  fingerprint and whether it matches
   the local graph — plus the two documents
   it *would* write. It ignores any per-edge fingerprint in the file and recomputes
   each edge id from the normalized endpoints, reusing the local `edge_id` rule, so
@@ -884,6 +885,16 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   edge counts, scene counts and package bytes are bounded by constants; an
   unknown `schemaVersion` is rejected and unknown fields are dropped rather
   than stored.
+
+  **A scene name is an identity, so a name that is already taken is skipped.**
+  `scenes.find` resolves a name to the first match, so a second scene of one name
+  is a copy nobody edits while the trace page reads it. An arriving scene whose
+  name the graph already holds is therefore left alone — listed in
+  `sceneConflicts`, and `scenes` counts only what the import writes, so
+  re-importing the same file reports zero scenes rather than promising copies it
+  dropped. The same rule collapses two scenes of one name *inside* one package.
+  Skipping rather than overwriting is what keeps the undo honest: an overwrite
+  would make **Undo this import** delete a scene that predates the import.
 
   **Trust is never inherited; a confirmation is only a reference.** Status is
   decided by the local catalog first, then the sender's hint: an endpoint missing

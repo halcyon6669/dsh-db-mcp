@@ -566,11 +566,27 @@ def import_bundle(
         skipped += 1
 
     stale: list[str] = []
+    # A scene carries its name, and a datasource allows one scene per name:
+    # `scenes.find` resolves a name to the first match, so a second "order to
+    # cash" is a copy nobody edits while a trace reads it. Appending a fresh id
+    # for every arrival did exactly that — importing the same file three times
+    # left three scenes with one name. An arrival whose name the graph already
+    # holds is therefore skipped, the same way an edge whose join is already
+    # there is skipped: the local copy wins and the plan says so. Overwriting
+    # instead would make "Undo this import" delete a scene that predates it.
+    by_scene_name = {scenes._fold(item.get("name")): item for item in current_scn.get("scenes", []) if isinstance(item, dict)}
+    scene_conflicts: list[dict] = []
+    scenes_added = 0
     for wire in raw_scenes:
         if not isinstance(wire, dict):
             unknown.append("a scene was not an object")
             continue
         scene = _wire_scene(wire)
+        held = by_scene_name.get(scenes._fold(scene.get("name")))
+        if held is not None:
+            scene_conflicts.append({"name": scene.get("name"), "id": held.get("id")})
+            skipped += 1
+            continue
         scene["id"] = scenes._new_id()
         scene["importId"] = import_id
         scene["createdAt"] = scene.get("createdAt") or _now()
@@ -592,6 +608,9 @@ def import_bundle(
             if scenes._fold(table) not in members:
                 stale.append(f"weak {match.get('fromStage')}: {target}")
         current_scn.setdefault("scenes", []).append(scene)
+        # Two scenes of one name inside a single bundle collide the same way.
+        by_scene_name[scenes._fold(scene.get("name"))] = scene
+        scenes_added += 1
 
     fingerprint = bundle_fingerprint(raw_edges)
     catalog_checked = isinstance(catalog, dict)
@@ -605,8 +624,14 @@ def import_bundle(
         "downgraded": downgraded,
         # How many scenes this preview would add. The panel used to read a
         # top-level `scenes` array that the plan never carried, so it always
-        # reported zero; the count belongs in the plan beside `imported`.
-        "scenes": len([wire for wire in raw_scenes if isinstance(wire, dict)]),
+        # reported zero; the count belongs in the plan beside `imported`. It
+        # counts what import would *write*, so a package re-imported into the
+        # same graph says "0 scenes" instead of promising copies it skips.
+        "scenes": scenes_added,
+        # Names this bundle asks for that the graph already holds. The panel says
+        # so rather than silently dropping them, the same way it lists edges whose
+        # condition disagrees.
+        "sceneConflicts": scene_conflicts,
         "catalogChecked": catalog_checked,
         "catalogHint": not catalog_checked,
         "catalogStale": catalog_stale,
@@ -806,7 +831,10 @@ def _publish_documents(rpath: Path, spath: Path, result: dict) -> dict:
         "ok": True,
         "importId": result.get("importId"),
         "imported": result.get("imported", 0),
-        "scenes": len(result.get("scenesDoc", {}).get("scenes", [])),
+        # How many scenes THIS import wrote, not how many the file now holds.
+        # Reporting the total made a re-import of a known bundle say "1 scene"
+        # while nothing was added, which reads like the skip did not happen.
+        "scenes": result.get("scenes", 0),
     }
 
 

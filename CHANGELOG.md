@@ -70,6 +70,20 @@ report of each version in more detail.
   itself and counts what it wrote, and a file downloaded while the old shape was
   in place still imports: an answer with a `bundle` key and no `schemaVersion` is
   unwrapped on the way in.
+- **Importing the same bundle twice piled up scenes with one name.** A scene is
+  named and a datasource keeps one scene per name — `scenes.find` resolves a name
+  to the first match, so the second copy was a scene nobody edited while the trace
+  page read it. Every arrival used to get a fresh id, so importing a file three
+  times left three *订单到收款*. An arrival whose name the graph already holds is
+  now skipped and listed under `sceneConflicts`, the same way an edge whose join is
+  already there is skipped; the plan counts only the scenes it would actually
+  write, so a re-import says "0 scenes" and says which names it left alone.
+  Skipping rather than overwriting is what keeps **Undo this import** honest: an
+  overwrite would have made undo delete a scene that predates the import.
+- **The import answer counted the whole file, not what it wrote.** `applied.scenes`
+  reported how many scenes the document held afterwards, so re-importing a known
+  bundle said *imported 1 scene* while nothing was added. It is the import's own
+  count now.
 - **The preview said the same sentence twice, and contradicted itself once.** The
   counts appeared in a notice above the preview card *and* inside it, and "this
   datasource has no cached directory" was printed together with "that directory is
