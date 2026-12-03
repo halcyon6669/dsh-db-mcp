@@ -70,6 +70,10 @@ report of each version in more detail.
   itself and counts what it wrote, and a file downloaded while the old shape was
   in place still imports: an answer with a `bundle` key and no `schemaVersion` is
   unwrapped on the way in.
+- **The preview said the same sentence twice, and contradicted itself once.** The
+  counts appeared in a notice above the preview card *and* inside it, and "this
+  datasource has no cached directory" was printed together with "that directory is
+  over a week old" — two statements that cannot both be true.
 - **A rejected step now says what you decided, not just how many rows came back.**
   All three reject reasons (`wrong_column`, `needs_condition`, `not_unique`) are
   filed under the one `too_many` verdict, so the toast read *Flagged: too many

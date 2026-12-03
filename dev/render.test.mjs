@@ -1077,6 +1077,19 @@ check(
   /const inner = parsed\.bundle/.test(source) &&
     /parsed\.schemaVersion === undefined\) return inner/.test(source),
 )
+// The preview card already prints "will add N joins, M scenes". A notice on top
+// of it printed the same sentence again, so the tab said it twice.
+check(
+  'share: the preview counts are printed once, in the preview card',
+  /setShareNotice\(null\)[\s\S]{0,400}apiPost\('\/bundle\/preview'/.test(source) &&
+    !/setShareNotice\(fmt\(t\('share\.previewDone'\)/.test(source),
+)
+// "There is no cached directory" and "that directory is over a week old" cannot
+// both be true, and the panel printed both at once.
+check(
+  'share: no catalog and an old catalog are never said together',
+  /catalogStale && !plan\.catalogHint/.test(source),
+)
 /* There is no default source any more, so nothing may quietly pick one. The
    three pages that used to fall back to `isDefault` now fall back to the first
    entry, which is a decision the person made by looking at the list — and the

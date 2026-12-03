@@ -8725,6 +8725,10 @@ function groupTables(tables) {
         setShareBusy(true)
         setShareError(null)
         setSharePreview(null)
+        // The counts belong to the preview card that is about to appear; a notice
+        // on top of it said the same sentence twice. Clearing the older notice
+        // keeps the last message from a previous action from sitting there.
+        setShareNotice(null)
         try {
           const data = await apiPost('/bundle/preview', {
             datasource: shareTarget,
@@ -8737,8 +8741,6 @@ function groupTables(tables) {
             return
           }
           setSharePreview(data)
-          const plan = sharePlan(data)
-          setShareNotice(fmt(t('share.previewDone'), { imported: plan.imported || 0, scenes: plan.scenes || 0 }))
         } catch (error) {
           setShareError(String((error && error.message) || error))
         } finally {
@@ -10667,7 +10669,11 @@ function groupTables(tables) {
                       }),
                     )
                   : null,
-                catalogStale
+                // "No catalog at all" and "the catalog is over a week old" cannot
+                // both be true. When there was nothing to compare against, the
+                // line above already says so, and repeating the age warning would
+                // contradict it.
+                catalogStale && !plan.catalogHint
                   ? h('p', { className: 'dbmcp-hint is-warn' }, t('share.staleCatalog'))
                   : null,
                 downgraded.length
