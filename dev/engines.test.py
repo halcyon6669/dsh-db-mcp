@@ -20,6 +20,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 # Recorded before any test can install the shim: the shim only exists to replace
 # a `ssl.wrap_socket` that Python 3.12 removed, so on an older interpreter the
@@ -1546,16 +1547,143 @@ class GaussPlumbing(unittest.TestCase):
         self.assertEqual(engines._host_list({}), [("localhost", 5432)])
 
     def test_the_iri_carries_every_host(self):
+        # The password has an `@` in it, so it cannot ride in the userinfo —
+        # `_connect_gauss` passes it (and the user) as keywords instead.
         iri = engines._gauss_iri({"host": "a,b:2", "port": 1, "database": "demo", "user": "u"}, "p@ss")
-        self.assertEqual(iri, "opengauss://u:p%40ss@a:1,b:2/demo")
+        self.assertEqual(iri, "opengauss://a:1,b:2/demo")
 
-    def test_the_iri_escapes_the_password(self):
-        iri = engines._gauss_iri({"host": "h", "user": "u"}, "p@ss/word")
+    def test_plain_credentials_are_still_embedded(self):
+        iri = engines._gauss_iri({"host": "h", "database": "d", "user": "u"}, "secret")
+        self.assertEqual(iri, "opengauss://u:secret@h:5432/d")
+
+    def test_a_password_with_iri_syntax_stays_out_of_the_iri(self):
+        # py_opengauss.iri.parse does not percent-decode: encoding the password
+        # here would hand the driver `p%40ss%2Fword` as the literal secret, and
+        # the server rejects it. It has to stay out of the IRI entirely.
+        iri = engines._gauss_iri({"host": "h", "user": "u", "database": "d"}, "p@ss/word")
+        self.assertEqual(iri, "opengauss://h:5432/d")
         self.assertNotIn("p@ss", iri)
-        self.assertIn("p%40ss%2Fword", iri)
+        self.assertNotIn("%40", iri)
+
+    def test_a_user_with_iri_syntax_stays_out_of_the_iri(self):
+        self.assertEqual(
+            engines._gauss_iri({"host": "h", "user": "u@corp", "database": "d"}, "secret"),
+            "opengauss://h:5432/d",
+        )
 
     def test_a_password_only_source_has_no_credentials_prefix(self):
         self.assertEqual(engines._gauss_iri({"host": "h", "database": "d"}, None), "opengauss://h:5432/d")
+
+    def test_the_database_name_is_not_encoded(self):
+        # The driver keeps the path verbatim, so quoting it would just rename
+        # the database on the server.
+        self.assertEqual(
+            engines._gauss_iri({"host": "h", "database": "my db"}, None), "opengauss://h:5432/my db"
+        )
+
+    def test_the_special_password_reaches_the_driver_verbatim(self):
+        """The regression guard: what `py_opengauss.open` finally passes down.
+
+        `open()` merges `**kw` over the parsed IRI (`clientparameters.normalize`),
+        so the keyword path bypasses the parser that mangles the secret.
+        """
+        try:
+            from py_opengauss import clientparameters, iri as iri_module
+        except ImportError:  # pragma: no cover - environment problem
+            self.skipTest("py_opengauss is not installed")
+
+        secret = "p@ss#w/ord"
+        config = {"host": "h", "port": 1, "database": "d", "user": "u"}
+        iri = engines._gauss_iri(config, None)
+        self.assertNotIn("p@ss", iri)
+
+        # An empty IRI folding plus the credential keywords is exactly the
+        # merge `open()` performs.
+        params = clientparameters.normalize(
+            list(clientparameters.denormalize_parameters(iri_module.parse(iri)[0]))
+            + list(
+                clientparameters.denormalize_parameters(
+                    {"user": "u", "password": secret, "connect_timeout": 5}
+                )
+            )
+        )
+        self.assertEqual(params["password"], secret)
+        self.assertEqual(params["user"], "u")
+        self.assertEqual(params["database"], "d")
+        self.assertEqual(params["host"], "h")
+        self.assertEqual(params["connect_timeout"], 5)
+
+    def test_the_old_encoding_is_what_broke_it(self):
+        """Guard the premise: an encoded secret is *not* decoded by the parser."""
+        try:
+            from py_opengauss import iri as iri_module
+        except ImportError:  # pragma: no cover - environment problem
+            self.skipTest("py_opengauss is not installed")
+
+        encoded = quote("p@ss#w/ord", safe="")
+        self.assertEqual(encoded, "p%40ss%23w%2Ford")
+        parsed = iri_module.parse(f"opengauss://u:{encoded}@h:1/d")[0]
+        # The bug in one line: the driver would authenticate with this.
+        self.assertEqual(parsed["password"], encoded)
+
+    def test_connect_gauss_passes_the_password_as_a_keyword(self):
+        """`_connect_gauss` hands the driver an IRI with no credentials in it."""
+        calls = {}
+
+        def fake_open(iri, **kw):
+            calls["iri"] = iri
+            calls["kw"] = kw
+            raise RuntimeError("stop here")
+
+        module = type("FakeModule", (), {"open": staticmethod(fake_open), "__name__": "py_opengauss"})
+        original = sys.modules.get("py_opengauss")
+        sys.modules["py_opengauss"] = module
+        try:
+            with self.assertRaises(engines.DbError):
+                engines._connect_gauss(
+                    {"readOnly": True},
+                    # A closed port, so the psycopg fallback fails at once too.
+                    {"host": "127.0.0.1", "port": 1, "user": "u", "database": "d"},
+                    "p@ss#w/ord",
+                    5,
+                )
+        finally:
+            if original is None:
+                sys.modules.pop("py_opengauss", None)
+            else:
+                sys.modules["py_opengauss"] = original
+
+        self.assertNotIn("p@ss", calls["iri"])
+        self.assertNotIn("%40", calls["iri"])
+        self.assertEqual(calls["iri"], "opengauss://127.0.0.1:1/d")
+        self.assertEqual(calls["kw"]["password"], "p@ss#w/ord")
+        self.assertEqual(calls["kw"]["user"], "u")
+        self.assertEqual(calls["kw"]["connect_timeout"], 5)
+
+    def test_connect_gauss_still_passes_plain_credentials_as_keywords(self):
+        """The keyword path is the only one, so a simple password rides it too."""
+        calls = {}
+
+        def fake_open(iri, **kw):
+            calls["iri"] = iri
+            calls["kw"] = kw
+            raise RuntimeError("stop here")
+
+        module = type("FakeModule", (), {"open": staticmethod(fake_open), "__name__": "py_opengauss"})
+        original = sys.modules.get("py_opengauss")
+        sys.modules["py_opengauss"] = module
+        try:
+            with self.assertRaises(engines.DbError):
+                engines._connect_gauss(
+                    {}, {"host": "127.0.0.1", "port": 1, "user": "u", "database": "d"}, "secret", 5
+                )
+        finally:
+            if original is None:
+                sys.modules.pop("py_opengauss", None)
+            else:
+                sys.modules["py_opengauss"] = original
+
+        self.assertEqual(calls["kw"]["password"], "secret")
 
     def test_one_placeholder_becomes_a_dollar_bind(self):
         rewrite = engines._GaussCursor._rewrite

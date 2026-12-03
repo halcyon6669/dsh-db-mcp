@@ -16,7 +16,6 @@ import ssl
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 import store
 import writes
@@ -1146,12 +1145,36 @@ def _host_list(config: dict) -> list[tuple[str, int]]:
     return entries or [("localhost", default_port)]
 
 
-def _gauss_iri(config: dict, password: str | None) -> str:
-    user = quote(str(config.get("user") or ""), safe="")
-    secret = quote(password or "", safe="")
+_IRI_UNSAFE_USERINFO = (":", "@", "/", "%", ",", "?", "#", ";", " ")
+
+
+def _gauss_iri(config: dict, password: str | None = None) -> str:
+    """The IRI handed to py_opengauss — hosts and database, normally no credentials.
+
+    `py_opengauss.iri.parse` does *not* percent-decode what it reads: `ri.split`
+    re-quotes the password field and `structure` unescapes it only once, so the
+    net effect is that `quote(password)` arrives at the server verbatim
+    (`p@ss#w/ord` → `p%40ss%23w%2Ford` → `AuthenticationSpecificationError`).
+    Credentials therefore travel as keyword arguments to `py_opengauss.open`,
+    which merges them over the parsed IRI and never re-parses them — see
+    `_connect_gauss`. Nothing here may encode the password.
+
+    Userinfo is only embedded when both the user and the (non-empty) password
+    are free of IRI syntax characters (`:` separates user from password, `@`
+    ends the userinfo, `/` starts the path, `%` would be read as an escape, `,`
+    separates hosts and `?`/`#` start settings). Otherwise it is left out
+    entirely and the keyword path supplies both — which it always does anyway,
+    so the embedded form is only a convenience, never the carrier.
+    """
     authority = ",".join(f"{host}:{port}" for host, port in _host_list(config))
-    database = quote(str(config.get("database") or ""), safe="")
-    credentials = f"{user}:{secret}@" if user else ""
+    database = str(config.get("database") or "")
+    # Not quote()d either: the driver keeps the path verbatim, so encoding a
+    # name would only invent a database called "%E4%B8%AD..." on the server.
+    user = str(config.get("user") or "")
+    secret = password or ""
+    credentials = ""
+    if user and secret and not any(char in user + secret for char in _IRI_UNSAFE_USERINFO):
+        credentials = f"{user}:{secret}@"
     return f"opengauss://{credentials}{authority}/{database}"
 
 
@@ -1309,7 +1332,16 @@ def _connect_gauss(profile: dict, config: dict, password: str | None, connect_se
         # py_opengauss passes `connect_timeout` through to libpq's socket
         # factory; without it a host that accepts but never answers hangs the
         # whole refresh (the psycopg fallback already had this bound).
-        connection = py_opengauss.open(_gauss_iri(config, password), connect_timeout=connect_seconds)
+        # The credentials go through keywords, never the IRI string: the IRI
+        # parser does not percent-decode, so a password with `@ # / %` in it
+        # would reach the server still encoded. `open()` normalizes the keyword
+        # arguments over the parsed IRI, so they come through verbatim.
+        connection = py_opengauss.open(
+            _gauss_iri(config, None),
+            user=str(config.get("user") or "") or None,
+            password=password,
+            connect_timeout=connect_seconds,
+        )
         wrapped = _GaussConnection(connection)
         if STATEMENT_TIMEOUT_MS > 0:
             try:

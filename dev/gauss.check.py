@@ -21,9 +21,16 @@ def run() -> None:
     hosts = engines._host_list({"hosts": [{"host": "h1", "port": 1}, "h2"], "port": 5432})
     check("declared hosts array wins over host", hosts == [("h1", 1), ("h2", 5432)])
 
+    # `py_opengauss.iri.parse` does not percent-decode, so a password with IRI
+    # syntax characters must stay out of the IRI and ride the keyword path.
     iri = engines._gauss_iri({"host": "a,b:2", "port": 1, "database": "demo", "user": "u"}, "p@ss")
-    check("iri carries both hosts", iri == "opengauss://u:p%40ss@a:1,b:2/demo")
-    check("iri escapes the password", "@" not in iri.split("/")[2].split("@")[1])
+    check("iri carries both hosts", iri == "opengauss://a:1,b:2/demo")
+    check("iri holds no password", "p@ss" not in iri and "%40" not in iri)
+    check(
+        "plain credentials may still be embedded",
+        engines._gauss_iri({"host": "h", "user": "u", "database": "d"}, "secret")
+        == "opengauss://u:secret@h:5432/d",
+    )
 
     if not hasattr(ssl, "wrap_socket"):
         engines._ssl_shim()

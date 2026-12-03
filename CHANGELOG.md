@@ -39,6 +39,22 @@ report of each version in more detail.
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
 
 ### Fixed
+- **A GaussDB password with `@ # / %` in it no longer fails to authenticate.** The
+  openGauss path built the IRI handed to `py_opengauss` with
+  `quote(password, safe="")`, and `py_opengauss.iri.parse` does not percent-decode
+  what it reads — `ri.split` re-quotes the password field and `structure` unescapes
+  it only once, so the two cancel out. A password `p@ss#w/ord` therefore reached
+  the server as `p%40ss%23w%2Ford` and every login was refused. Measured against a
+  local GaussDB cluster with a deliberately wrong password, the driver reported
+  `AuthenticationSpecificationError: Invalid username/password,login denied.
+  (SQLSTATE 28P01)` — which the multi-host `ConnectionError([{host: e}, …])` repr
+  then masked into `could not establish connection to server (08001)`, so the
+  refusal read as a network problem. Credentials are now passed as keyword
+  arguments to `py_opengauss.open(iri, user=…, password=…, connect_timeout=…)`,
+  which `clientparameters.normalize` merges over the parsed IRI and never
+  re-parses, so the secret arrives byte for byte; the IRI carries only the
+  `host:port` list and the database, and nothing is percent-encoded any more —
+  the database name included, which the driver likewise keeps verbatim.
 - **`sample_rows` obeys the panel's sample setting.** The panel shows two row
   numbers — *rows per sample* (`limits.sampleRows`) and *rows per query*
   (`limits.maxRows`) — but `sample_rows` read `maxRows` for both, so the sample box
