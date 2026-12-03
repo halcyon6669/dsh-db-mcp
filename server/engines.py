@@ -597,11 +597,17 @@ def scan_schema(profile: dict, connection, schema: str | None) -> str | None:
 def user_schemas(profile: dict, connection) -> list[str]:
     """The schemas that hold at least one table.
 
-    `information_schema.schemata` is not the right list: on openGauss it also
-    reports `dbe_perf`, `db4ai` and friends, so "this source has one schema"
-    would never be true and every call would be asked a pointless question.
+    `information_schema.schemata` is not the right list: measured on a sample
+    openGauss cluster it reports 17 schemas, of which `blockchain`, `cstore`,
+    `snapshot`, `sqladvisor` and friends hold nothing at all, so "this source has
+    one schema" would never be true and every call would ask a pointless question.
     Listing the schemas that actually hold a table describes the choices the
-    caller can pick from.
+    caller can pick from, and it is the same list `list_tables` shows.
+
+    The engine's own schemas are *not* filtered out here on purpose: `db4ai`,
+    `dbe_perf` and `pg_catalog` really do hold tables, `list_tables` deliberately
+    lists them, and a schema the catalogue cannot show is one the caller cannot
+    name. Filtering them would also split this list from that one.
     """
     if profile.get("kind") not in PG_LIKE:
         return []
