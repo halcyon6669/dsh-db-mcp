@@ -1120,8 +1120,12 @@ def _is_timeout(error: BaseException) -> bool:
     return any(marker in prose for marker in TIMEOUT_MARKERS)
 
 
-def _timeout_error(kind: str, error: BaseException) -> DbError:
-    seconds = STATEMENT_TIMEOUT_MS / 1000.0
+def _timeout_error(kind: str, error: BaseException, limit_ms: int | None = None) -> DbError:
+    # The message has to name the limit that actually fired. A refresh lowers it
+    # for one table, so reporting the module default would tell the caller to
+    # narrow a query that had 50ms rather than the 30s it prints.
+    millis = STATEMENT_TIMEOUT_MS if limit_ms is None else int(limit_ms)
+    seconds = millis / 1000.0
     return DbError(
         "timeout",
         f"the statement ran longer than {seconds:g}s and was stopped: {error}",
@@ -1130,21 +1134,69 @@ def _timeout_error(kind: str, error: BaseException) -> DbError:
     )
 
 
-def _arm_sqlite_timeout(connection) -> None:
+# SQLite keeps its deadline on a progress handler, and a handler outlives the
+# call that installed it: `describe_table(timeout_ms=50)` used to leave an
+# absolute instant behind, so the *next* statement on that connection was
+# interrupted the moment it started. The refresh reuses one connection for
+# every table, so that leak failed the table after the slow one for no reason.
+#
+# `sqlite3.Connection` accepts neither attributes nor weak references, so the
+# per-call limit travels in this table, keyed by the connection's identity and
+# removed by whoever armed it.
+_SQLITE_DEADLINES: dict[int, tuple[float, int]] = {}
+_SQLITE_DEADLINE_LOCK = threading.Lock()
+
+
+def _sqlite_guard(deadline: float):
+    def guard() -> int:
+        return 1 if time.monotonic() > deadline else 0
+
+    return guard
+
+
+def _recorded_sqlite_deadline(connection) -> tuple[float, int] | None:
+    with _SQLITE_DEADLINE_LOCK:
+        return _SQLITE_DEADLINES.get(id(connection))
+
+
+def _take_sqlite_deadline(connection) -> tuple[float, int] | None:
+    """Read and forget: a recorded slice bounds the one statement that follows."""
+    with _SQLITE_DEADLINE_LOCK:
+        return _SQLITE_DEADLINES.pop(id(connection), None)
+
+
+def _arm_sqlite_timeout(connection) -> int | None:
     """Interrupt a SQLite statement that runs past the limit.
 
     SQLite has no server-side timeout, but it calls a progress handler every N
     virtual-machine steps and stops the statement when the handler returns
     non-zero. That is the only way to bound a runaway query without a second
     thread.
+
+    A per-call deadline recorded by `set_statement_timeout` wins over the
+    module default: re-arming with the default here is what silently widened a
+    50ms slice back to 30s.
+
+    Returns the limit it armed, in milliseconds, so a timeout can name the
+    number that actually fired.
     """
-    if STATEMENT_TIMEOUT_MS <= 0 or not hasattr(connection, "set_progress_handler"):
-        return
-    deadline = time.monotonic() + STATEMENT_TIMEOUT_MS / 1000.0
-    connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)
+    recorded = _take_sqlite_deadline(connection)
+    if recorded is not None:
+        deadline, limit = recorded
+    elif STATEMENT_TIMEOUT_MS > 0:
+        limit = STATEMENT_TIMEOUT_MS
+        deadline = time.monotonic() + limit / 1000.0
+    else:
+        return None
+    if not hasattr(connection, "set_progress_handler"):
+        return None
+    connection.set_progress_handler(_sqlite_guard(deadline), 10_000)
+    return limit
 
 
 def _disarm_sqlite_timeout(connection) -> None:
+    with _SQLITE_DEADLINE_LOCK:
+        _SQLITE_DEADLINES.pop(id(connection), None)
     if not hasattr(connection, "set_progress_handler"):
         return
     try:
@@ -1169,10 +1221,15 @@ def set_statement_timeout(profile: dict, connection, timeout_ms: int | None) -> 
     limit = int(timeout_ms)
     try:
         if kind == "sqlite":
-            # A progress handler with a per-call deadline.
+            # Record it, then install a handler that reads it. Recording first
+            # means `_arm_sqlite_timeout` (which `execute_sql` calls) re-arms
+            # with this slice instead of widening it back to the default, and
+            # that whoever arms it can forget it again in `_disarm`.
             if hasattr(connection, "set_progress_handler"):
                 deadline = time.monotonic() + limit / 1000.0
-                connection.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 10_000)
+                with _SQLITE_DEADLINE_LOCK:
+                    _SQLITE_DEADLINES[id(connection)] = (deadline, limit)
+                connection.set_progress_handler(_sqlite_guard(deadline), 10_000)
         elif kind in ("postgres", "gauss"):
             with connection.cursor() as cursor:
                 cursor.execute(f"SET statement_timeout = {limit}")
@@ -2392,6 +2449,12 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
         extras = _describe_extras(kind, cursor, table, owner)
     finally:
         cursor.close()
+        if timeout_ms is not None and kind == "sqlite":
+            # The slice ends with this call. Leaving the handler armed kept an
+            # absolute instant on the connection, and a refresh reuses one
+            # connection for every table — so the next read was interrupted the
+            # instant it began, long after the slow table had been given up on.
+            _disarm_sqlite_timeout(connection)
     if not columns:
         raise DbError("user_error", f"table not found: {table}", "call list_tables to see the available tables")
     for column in columns:
@@ -3200,8 +3263,9 @@ def execute_sql(profile: dict, connection, sql: str, max_rows: int, full_text: b
     # The first keyword is not enough: `with x as (delete … returning *) select …`
     # starts with `with` but changes rows, and used to be rolled back here.
     is_write = not read_only_statement(statement, kind)
+    armed: int | None = None
     if kind == "sqlite":
-        _arm_sqlite_timeout(connection)
+        armed = _arm_sqlite_timeout(connection)
     cursor = _read_cursor(connection, kind, is_write, statement)
     affected = None
     try:
@@ -3215,7 +3279,7 @@ def execute_sql(profile: dict, connection, sql: str, max_rows: int, full_text: b
             columns, rows, truncated = _rows(cursor, max_rows, full_text)
         except Exception as error:  # noqa: BLE001 - re-raised as a DbError below
             if _is_timeout(error):
-                raise _timeout_error(kind, error) from error
+                raise _timeout_error(kind, error, armed) from error
             raise
 
         if is_write:

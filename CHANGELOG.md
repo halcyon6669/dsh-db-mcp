@@ -102,6 +102,22 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **A per-call statement limit was left armed for every statement after it.** A
+  refresh bounds each table with its own slice of the run's budget, which on SQLite
+  means installing a progress handler with an absolute deadline. Nothing took that
+  handler off again, and a refresh reuses one connection for the whole payload, so
+  the first table to run out of budget poisoned the rest: every later statement was
+  interrupted the moment it began and reported the *earlier* table's limit. Measured
+  on a 20 000-row self-join: after one `describe_table(..., timeout_ms=40)` the next
+  read came back `interrupted` in 0 ms instead of running its 1.2 s. The deadline now
+  travels with the connection (the SQLite connection object takes neither attributes
+  nor weak references, so it is keyed by identity in a module-side table) and is
+  popped when the call that set it finishes. Two smaller faults came out of the same
+  place: `execute_sql` re-armed the *module default* over a per-call slice, so a call
+  asking for 50 ms still ran 30 s, and a timeout always named the default in its
+  message (`the statement ran longer than 30s`) even when the slice that fired was
+  0.05 s. Both now report and honour the limit actually in force.
+  (`server/engines.py`, `dev/engines.test.py`.)
 - **The per-call statement limit never reached an openGauss connection.** A refresh
   bounds each table with its own slice of the run's budget by lowering the session's
   `statement_timeout` before the read, and that code — like the connect-time settings

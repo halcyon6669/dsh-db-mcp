@@ -2471,6 +2471,46 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         self.assertEqual(steps, 10_000)
         self.assertEqual(handler(), 0, "a fresh deadline is not expired")
 
+    def test_a_per_call_slice_survives_execute_sql_re_arming(self):
+        # Measured: `set_statement_timeout(conn, 50)` followed by
+        # `execute_sql` ran for the module's 30s, because `execute_sql` called
+        # `_arm_sqlite_timeout`, which rebuilt the deadline from
+        # `STATEMENT_TIMEOUT_MS` and threw the caller's slice away.
+        engines.STATEMENT_TIMEOUT_MS = 30_000
+        connection = FakeSqliteConnection(FakeCursor(description=[("n",)], rows=[(1,)]))
+        engines.set_statement_timeout(profile("sqlite"), connection, 50)
+        armed = engines._arm_sqlite_timeout(connection)
+        self.assertEqual(armed, 50, "the slice, not the module default")
+        # The fresh 50 ms deadline must not yet have expired on a fast runner.
+        handler, _steps = connection.handlers[-1]
+        self.assertEqual(handler(), 0)
+
+    def test_a_timeout_names_the_slice_that_fired(self):
+        cursor = FakeCursor()
+        cursor.fail_with = RuntimeError("interrupted")
+        connection = FakeSqliteConnection(cursor)
+        engines.STATEMENT_TIMEOUT_MS = 30_000
+        with self.assertRaises(engines.DbError) as caught:
+            engines.execute_sql(profile("sqlite"), connection, "select 1", 200)
+        self.assertEqual(caught.exception.code, "timeout")
+        self.assertIn("30s", caught.exception.message)
+
+    def test_a_sqlite_slice_is_not_left_armed_for_the_next_table(self):
+        # Measured: a refresh reuses one connection for every table, and a
+        # per-call deadline used to outlive its call — so the table after the
+        # slow one was interrupted at 0 ms with the previous table's limit in
+        # the message.
+        #
+        # PRAGMA table_info answers (cid, name, type, notnull, default, pk).
+        cursor = FakeCursor(
+            description=[("cid",), ("name",), ("type",), ("notnull",), ("default",), ("pk",)],
+            rows=[(0, "id", "INTEGER", 0, None, 1)],
+        )
+        connection = FakeSqliteConnection(cursor)
+        engines.describe_table(profile("sqlite"), connection, "t", None, timeout_ms=40)
+        self.assertNotIn(id(connection), engines._SQLITE_DEADLINES)
+        self.assertIsNone(connection.handlers[-1][0], "the handler is taken off again")
+
     def test_oracle_gets_a_client_side_call_timeout(self):
         class OracleStub:
             call_timeout = 0
