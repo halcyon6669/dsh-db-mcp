@@ -147,6 +147,25 @@ default source: with several, a call that names none is refused with
 `this call did not name a datasource, and N are configured`, and the hint lists the
 ids, so the agent asks rather than guessing. An `isDefault` flag left in an older
 registry is ignored.
+
+`schema` works the same way one level down, and this was fixed later than
+`datasource`: a source can point at a whole server, where the same table name exists
+in two schemas (`archive.customer` beside `sales.customer`), while the relation graph
+stores a bare table name. The three tools that read one table — `describe_table`,
+`get_ddl`, `sample_rows` — and the schema-wide `discover_relations` resolve it in this
+order: a named `schema` wins, then the source's pinned schema, then the catalog when
+exactly one schema holds the name. More than one and the call is refused with
+`customer is in 2 schemas, and this call did not name one: archive, sales` and a hint
+telling the agent to ask. `discover_relations` refuses with `this call did not name a
+schema, and 2 schemas hold tables: …`, because its statement reads one schema per round
+trip by construction; its answer now also carries the `schema` it read. A source whose
+login sees a single schema still answers itself, and `list_tables` still lists every
+schema it can read. Internal steps that cannot ask a person — the trace walk's entry
+candidates, the catalog lookups behind `column_cost` and `propose_relation`, the bundle
+refresh, and `preview_aliases` — keep the old fallback to the configured schema or
+`public`, so an ambiguous name costs one step of a walk a warning instead of failing
+the whole call.
+
 Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, capped at
 `DB_MCP_MAX_ROWS_HARD` (default 2000).
 
@@ -209,7 +228,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` |
 | `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, stats, cost, createdAt, updatedAt }], counts, total, truncated }` |
 | `propose_relation` | `from_table`, `from_column`, `to_table`, `to_column`, `datasource?`, `condition?`, `note?` | `{ edge, cost, created, reopened }` — the edge starts as `pending`; `cost` reads the target column's index and the table's row estimate |
-| `discover_relations` | `datasource?`, `schema?` | `{ imported, updated, skipped, edges, counts }` — imports the declared foreign keys into the graph |
+| `discover_relations` | `datasource?`, `schema?` | `{ imported, updated, skipped, edges, counts, schema, total, truncated }` — imports the declared foreign keys into the graph; `schema` is the one it read, and a source that holds tables in several schemas is refused with the list rather than half-imported from `public` |
 | `mine_relations` | `datasource?`, `schema?`, `limit=20` | `{ mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of the audit log; see below |
 | `scan_code_relations` | `root`, `datasource?`, `schema?`, `limit=20` | `{ root, scanned, mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of a project's mapper XML, `@Select`-style annotations and MyBatis-Plus fragments; see below |
 | `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?`, `fanout?`, `ms?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `ok`, `too_many`, `missing` or `irrelevant`; `ms` records how long this step took; see below |
