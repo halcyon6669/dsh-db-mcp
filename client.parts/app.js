@@ -14,6 +14,21 @@
       return service
     }
 
+    /** The active locale id, under either shape of the locale service.
+     *  DSH's service answers `getLocale()` with a snapshot whose `active` is the
+     *  id; the standalone page's shell (ui/shell.js) is smaller and only has a
+     *  `language` getter. Reading just one of them silently pinned every link to
+     *  the English page the moment the panel left DSH. */
+    function activeLocale(service) {
+      if (!service) return ''
+      if (typeof service.getLocale === 'function') {
+        const snapshot = service.getLocale()
+        if (snapshot && snapshot.active) return String(snapshot.active)
+      }
+      if (typeof service.language === 'string') return service.language
+      return ''
+    }
+
     /* ---------- theme-aware solid surfaces ----------
        A custom theme may paint translucent surfaces over a wallpaper: cards then
        dissolve into the picture and labels lose contrast. Re-derive solid
@@ -9488,6 +9503,24 @@ function groupTables(tables) {
           h('h1', null, t('panel.title')),
           h('span', { className: 'dbmcp-sub' }, t('panel.subtitle')),
           h('span', { className: 'dbmcp-masthead-spacer' }),
+          /* The docs button sits left of the status pills, on the same line, so
+             it reads as an action rather than as a third status. It is an anchor
+             and not a button: the target is a page in the reader's browser, and
+             DSH's window hands http(s) opens to the OS browser. `rel="noreferrer"`
+             matches `target="_blank"` — the docs page has no reason to see the
+             app it was opened from. */
+          h(
+            'a',
+            {
+              className: 'dbmcp-docs',
+              href: docsUrl(activeLocale(service)),
+              target: '_blank',
+              rel: 'noreferrer',
+              title: t('header.docsHint'),
+            },
+            t('header.docs'),
+            h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
+          ),
           h(
             'span',
             { className: 'dbmcp-pill' },
@@ -9557,6 +9590,8 @@ function groupTables(tables) {
       __test: {
         TABS,
         tabLabel,
+        docsUrl,
+        activeLocale,
         parseConnectionText,
         uniqueId,
         slugId,

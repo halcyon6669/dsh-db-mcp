@@ -62,6 +62,18 @@ report of each version in more detail.
   transparent surround: the svg stays the manifest icon, the png is exported at
   `./icon.png`, listed in `files`, and `dev/infra.test.mjs` now checks that it is a
   real PNG, under the cap, and actually inside `npm pack`.
+- **The panel has a way out to the documentation.** Everything the plugin explains —
+  the `docs/*.md` pages behind the `## 文档` table in `README.zh.md` — was reachable
+  only by finding the package directory first, and the Runtime tab's *open folder*
+  answer made it worse by being the folder rather than the page. The masthead now
+  carries a **在线文档 / Docs** link left of the status pills: it opens the repository
+  README in the reader's language (`README.zh.md` for a `zh` locale, `README.md`
+  otherwise), which is the index every other page hangs off. It is an anchor, not a
+  button and not a pill — the old Star link read as a third status and was removed
+  for exactly that reason, so this one carries no border, says where it goes, and
+  marks the outbound jump with an arrow. There is no hosted documentation site: both
+  `halcyon666.top/docs/…` and the `halcyon6669.github.io` pages answer 404, so the
+  GitHub README is the address that actually resolves.
 - **The scene form finally has a stage editor.** A scene's `stages` are the reading
   order a business question implies (order, payment, shipment), and a weak link is
   keyed by a stage name — so without a way to declare stages, the *from stage*

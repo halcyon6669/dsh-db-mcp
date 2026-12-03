@@ -61,6 +61,35 @@
         font-size: 15px;
         line-height: 1;
       }
+      /* The docs link is the one way out of the panel that is not a status pill:
+         it keeps the plain-ink look of the back link (no border, no fill) so it
+         cannot be mistaken for the connected/version pills beside it, and the
+         arrow says the page opens somewhere else. */
+      .dbmcp-docs {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--dsw-alias-label-secondary);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      .dbmcp-docs:hover {
+        color: var(--dsw-alias-brand-primary);
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+      }
+      .dbmcp-docs:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary);
+        outline-offset: 1px;
+      }
+      .dbmcp-docs-arrow {
+        font-size: 11px;
+        line-height: 1;
+        opacity: 0.8;
+      }
       /* Seven tabs do not fit a sidebar. They used to be clipped, then they
          scrolled sideways with the bar hidden — which only traded one clipped tab
          for a half-cut pill whenever the active tab was the last one. The row

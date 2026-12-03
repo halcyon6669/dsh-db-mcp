@@ -374,11 +374,45 @@ if (panel) {
   check('main panel: back-to-chat button', back.length === 1, String(back.length))
   /* The masthead used to carry a Star link out to the repository. It read as a
      third status pill next to the connection and version ones, so it moved out:
-     the masthead states the panel's state and nothing else. */
+     the masthead states the panel's state and nothing else. The docs link is the
+     one deliberate exception — it is not a pill, it says where it goes, and the
+     address is the repository README, which is the index of every other page. */
   const star = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-star'))
   check('main panel: no star link in the masthead', star.length === 0, String(star.length))
   const mastheadLinks = collect(panel, (node) => node.type === 'a' && String(node.props.className).includes('dbmcp-pill'))
   check('main panel: the masthead carries no links at all', mastheadLinks.length === 0, String(mastheadLinks.length))
+  const docs = collect(panel, (node) => node.type === 'a' && node.props.className === 'dbmcp-docs')
+  check('main panel: one docs link in the masthead', docs.length === 1, String(docs.length))
+  if (docs.length === 1) {
+    check(
+      'main panel: the docs link opens the repository README',
+      String(docs[0].props.href) === 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/README.md',
+      String(docs[0].props.href),
+    )
+    check(
+      'main panel: the docs link opens away from the panel',
+      docs[0].props.target === '_blank' && docs[0].props.rel === 'noreferrer',
+      `${docs[0].props.target} / ${docs[0].props.rel}`,
+    )
+    check('main panel: the docs link is labelled and has a tooltip', texts(docs[0]).join('').includes('header.docs') && docs[0].props.title === 'header.docsHint')
+  }
+  /* The docs button follows the reader: a Chinese reader lands on README.zh.md,
+     everyone else on README.md, and an unknown locale must not produce a broken
+     address — it falls through to the English page. */
+  const { docsUrl } = mod.__test
+  check('docs link: zh takes the Chinese README', docsUrl('zh') === 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/README.zh.md', docsUrl('zh'))
+  check('docs link: a regional zh tag takes the Chinese README too', docsUrl('zh-CN') === 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/README.zh.md', docsUrl('zh-CN'))
+  check('docs link: en takes the English README', docsUrl('en') === 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/README.md', docsUrl('en'))
+  check('docs link: no locale still lands on a real page', docsUrl('') === 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/README.md' && docsUrl(undefined) === docsUrl(''), docsUrl(undefined))
+  /* Two locale services exist: DSH's answers getLocale(), the standalone page's
+     shell only has a `language` getter. Reading one alone pinned the standalone
+     panel to the English page, so both shapes are pinned here. */
+  const { activeLocale } = mod.__test
+  check('locale read: a missing service is an empty id', activeLocale(null) === '' && activeLocale(undefined) === '', String(activeLocale(null)))
+  check('locale read: the DSH shape reads the snapshot', activeLocale({ getLocale: () => ({ active: 'zh', revision: 3 }) }) === 'zh')
+  check('locale read: the standalone shape reads language', activeLocale({ language: 'zh' }) === 'zh', activeLocale({ language: 'zh' }))
+  check('locale read: a snapshot without active falls back to language', activeLocale({ getLocale: () => ({}), language: 'zh' }) === 'zh')
+  check('locale read: neither shape answers means no locale', activeLocale({}) === '', JSON.stringify(activeLocale({})))
   const crumbs = collect(panel, (node) => node.props.className === 'dbmcp-crumbs')
   check('main panel: tabs replace the breadcrumb trail', crumbs.length === 0, String(crumbs.length))
   const toolbar = collect(panel, (node) => node.props.className === 'dbmcp-toolbar')

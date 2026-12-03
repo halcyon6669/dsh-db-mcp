@@ -67,6 +67,15 @@ window.__ModuleLoader__.load({
       return 'list'
     }
     const API = '/plugins/db-mcp/api'
+    /* Where the online documentation lives. The repository README is the index
+       every other page hangs off, so the button opens it and nothing else: a
+       link per docs/*.md file would need this list kept in step with the files. */
+    const DOCS_BASE = 'https://github.com/halcyon6669/dsh-db-mcp/blob/main/'
+    /** The README in the reader's language; 'zh-CN' and 'zh-TW' both take the Chinese one. */
+    function docsUrl(localeId) {
+      const tag = String(localeId || '').trim().toLowerCase()
+      return `${DOCS_BASE}${tag.startsWith('zh') ? 'README.zh.md' : 'README.md'}`
+    }
     const KINDS = ['sqlite', 'postgres', 'gauss', 'mysql', 'oracle']
     const DEFAULT_PORTS = { postgres: '5432', gauss: '5432', mysql: '3306', oracle: '1521' }
 
@@ -738,6 +747,8 @@ window.__ModuleLoader__.load({
         'notice.edgeProposed': 'Join recorded; it starts out pending.',
         'notice.edgeExisted': 'That join was already in the graph — nothing was added.',
         'header.backToChat': 'Back to chat',
+        'header.docs': 'Docs',
+        'header.docsHint': 'Open the online documentation in your browser',
         'form.group': 'Group',
         'form.groupHint': 'Sources sharing a group are listed together',
         'group.unassigned': 'Ungrouped',
@@ -1511,6 +1522,8 @@ window.__ModuleLoader__.load({
         'notice.edgeProposed': '连接已记录，起始状态为待确认。',
         'notice.edgeExisted': '这条连接本来就在关系图里——没有新增。',
         'header.backToChat': '返回会话',
+        'header.docs': '在线文档',
+        'header.docsHint': '在浏览器里打开在线文档',
         'form.group': '分组',
         'form.groupHint': '同一分组的数据源会列在一起',
         'group.unassigned': '未分组',
@@ -1695,6 +1708,35 @@ window.__ModuleLoader__.load({
       .dbmcp-back-caret {
         font-size: 15px;
         line-height: 1;
+      }
+      /* The docs link is the one way out of the panel that is not a status pill:
+         it keeps the plain-ink look of the back link (no border, no fill) so it
+         cannot be mistaken for the connected/version pills beside it, and the
+         arrow says the page opens somewhere else. */
+      .dbmcp-docs {
+        display: inline-flex;
+        align-items: center;
+        gap: 3px;
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--dsw-alias-label-secondary);
+        text-decoration: none;
+        white-space: nowrap;
+      }
+      .dbmcp-docs:hover {
+        color: var(--dsw-alias-brand-primary);
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent);
+      }
+      .dbmcp-docs:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary);
+        outline-offset: 1px;
+      }
+      .dbmcp-docs-arrow {
+        font-size: 11px;
+        line-height: 1;
+        opacity: 0.8;
       }
       /* Seven tabs do not fit a sidebar. They used to be clipped, then they
          scrolled sideways with the bar hidden — which only traded one clipped tab
@@ -4842,6 +4884,21 @@ window.__ModuleLoader__.load({
       )
       React.useSyncExternalStore(subscribe, getSnapshot)
       return service
+    }
+
+    /** The active locale id, under either shape of the locale service.
+     *  DSH's service answers `getLocale()` with a snapshot whose `active` is the
+     *  id; the standalone page's shell (ui/shell.js) is smaller and only has a
+     *  `language` getter. Reading just one of them silently pinned every link to
+     *  the English page the moment the panel left DSH. */
+    function activeLocale(service) {
+      if (!service) return ''
+      if (typeof service.getLocale === 'function') {
+        const snapshot = service.getLocale()
+        if (snapshot && snapshot.active) return String(snapshot.active)
+      }
+      if (typeof service.language === 'string') return service.language
+      return ''
     }
 
     /* ---------- theme-aware solid surfaces ----------
@@ -14318,6 +14375,24 @@ function groupTables(tables) {
           h('h1', null, t('panel.title')),
           h('span', { className: 'dbmcp-sub' }, t('panel.subtitle')),
           h('span', { className: 'dbmcp-masthead-spacer' }),
+          /* The docs button sits left of the status pills, on the same line, so
+             it reads as an action rather than as a third status. It is an anchor
+             and not a button: the target is a page in the reader's browser, and
+             DSH's window hands http(s) opens to the OS browser. `rel="noreferrer"`
+             matches `target="_blank"` — the docs page has no reason to see the
+             app it was opened from. */
+          h(
+            'a',
+            {
+              className: 'dbmcp-docs',
+              href: docsUrl(activeLocale(service)),
+              target: '_blank',
+              rel: 'noreferrer',
+              title: t('header.docsHint'),
+            },
+            t('header.docs'),
+            h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
+          ),
           h(
             'span',
             { className: 'dbmcp-pill' },
@@ -14387,6 +14462,8 @@ function groupTables(tables) {
       __test: {
         TABS,
         tabLabel,
+        docsUrl,
+        activeLocale,
         parseConnectionText,
         uniqueId,
         slugId,
