@@ -54,6 +54,22 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
+- **The tools card groups its switches, and each group has one of its own.**
+  Twenty-one rows in one flat list stopped being readable once the row count passed
+  a screen: the tools that belong to one question — describe a table, read a few
+  rows, follow a value — sat scattered between tools from other questions, and
+  turning a whole capability off (say, everything that writes to the relation graph)
+  meant twenty-one visits to the same switch. The card now shows six sections in a
+  fixed order — connections, tables and columns, reading rows, the relation graph,
+  following a value, scenes and aliases — each with the count it holds (`5 / 8`) and
+  a switch in its header that turns the whole section on or off in one save. A tool
+  the server publishes that no section names is not dropped: it lands in a trailing
+  *Other* section, because a missing row and a broken switch look identical from the
+  page. `dev/tool-groups.test.mjs` pins both directions — every published tool is
+  declared, every declared tool is published — so a tool added to the Python server
+  without a home fails the build instead of quietly disappearing from the page.
+  (`src/tools.js`, `src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `client.parts/style.js`, `dev/tool-groups.test.mjs`.)
 - **The plugin ships a PNG copy of its icon.** The card reads `icon` from the
   manifest, inlines the file and only accepts SVG, PNG, JPEG or WebP under 256 KiB,
   so `icon.svg` was the only form the artwork existed in — awkward for anything that

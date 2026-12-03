@@ -5128,6 +5128,7 @@ export function createHost(options = {}) {
             catalog: settingsNow.catalog,
             catalogRules: catalogRules(),
             tools: listing.tools,
+            groups: listing.groups,
             scopeTool: listing.scopeTool,
           });
         }

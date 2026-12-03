@@ -4783,14 +4783,30 @@ function groupTables(tables) {
         }
       }
 
-      const toggleTool = async (name, on) => {
-        const current = (tools && Array.isArray(tools.disabled) ? tools.disabled : []).filter((item) => item !== name)
-        const next = on ? current : [...current, name]
+      /* One save for however many names are flipping. A group switch moves nine
+         tools at once, and nine round trips would leave the page showing a
+         half-applied state if one of them lost a race with the next click. */
+      const toggleTools = async (names, on, label) => {
+        const off = new Set(tools && Array.isArray(tools.disabled) ? tools.disabled : [])
+        for (const name of names) {
+          if (on) off.delete(name)
+          else off.add(name)
+        }
+        const next = [...off]
         setBusy(true)
         setNotice(null)
         try {
           await apiPost('/settings', { disabledTools: next })
-          setNotice({ message: on ? fmt(t('tools.on'), { name }) : fmt(t('tools.off'), { name }), isError: false })
+          setNotice({
+            message: label
+              ? on
+                ? fmt(t('tools.groupOn'), { name: label })
+                : fmt(t('tools.groupOff'), { name: label })
+              : on
+                ? fmt(t('tools.on'), { name: names[0] })
+                : fmt(t('tools.off'), { name: names[0] }),
+            isError: false,
+          })
           await load()
         } catch (error) {
           setNotice({ message: String((error && error.message) || error), isError: true })
@@ -4798,6 +4814,26 @@ function groupTables(tables) {
           setBusy(false)
         }
       }
+
+      const toggleTool = (name, on) => toggleTools([name], on)
+
+      /* Written out rather than built from the group id: the i18n guard counts
+         literal translation calls, so a key assembled from a template would look
+         unused and a key it could not see would look missing. */
+      const groupLabel = (id) =>
+        id === 'connection'
+          ? t('tools.group.connection')
+          : id === 'catalog'
+            ? t('tools.group.catalog')
+            : id === 'query'
+              ? t('tools.group.query')
+              : id === 'graph'
+                ? t('tools.group.graph')
+                : id === 'trace'
+                  ? t('tools.group.trace')
+                  : id === 'scenes'
+                    ? t('tools.group.scenes')
+                    : t('tools.group.other')
 
       /** Declared groups plus any group that a source already carries. */
       const groupNames = (() => {
@@ -5979,42 +6015,72 @@ function groupTables(tables) {
              limits and the long-text policy below are not per-agent and stay. */
           standalone ? null : h('p', { className: 'dbmcp-hint' }, t('tools.hint')),
           standalone ? null : h('p', { className: 'dbmcp-hint is-scope' }, t('tools.dshOnly')),
-          h(
-            'div',
-            { className: 'dbmcp-tools' },
-            (tools && tools.tools ? tools.tools : []).map((tool) =>
+          (Array.isArray(tools && tools.groups) && tools.groups.length
+            ? tools.groups
+            : [{ id: 'other', tools: (tools && tools.tools ? tools.tools : []).map((tool) => tool.name) }]
+          ).map((group) => {
+            const members = (tools && tools.tools ? tools.tools : []).filter((tool) => group.tools.includes(tool.name))
+            const on = members.filter((tool) => tool.enabled !== false).length
+            return h(
+              'section',
+              { key: group.id, className: 'dbmcp-tool-group' },
               h(
-                'div',
-                {
-                  key: tool.name,
-                  className: tool.enabled ? 'dbmcp-tool' : 'dbmcp-tool is-off',
-                  title: tool.description || tool.name,
-                  /* The whole row flips, the way the old label did. The switch
-                     stops its own click, so a click either lands on exactly one
-                     control or on the row. */
-                  onClick: standalone
-                    ? undefined
-                    : () => {
-                        if (!busy) void toggleTool(tool.name, tool.enabled === false)
-                      },
-                },
+                'header',
+                { className: 'dbmcp-tool-group-head' },
                 standalone
                   ? null
                   : h(Switch, {
-                      checked: tool.enabled !== false,
-                      title: tool.enabled !== false ? t('tools.disable') : t('tools.enable'),
-                      disabled: busy,
-                      onChange: (next) => toggleTool(tool.name, next),
+                      checked: on > 0,
+                      title: on > 0 ? t('tools.groupOffHint') : t('tools.groupOnHint'),
+                      disabled: busy || members.length === 0,
+                      onChange: (next) =>
+                        toggleTools(
+                          members.map((tool) => tool.name),
+                          next,
+                          groupLabel(group.id),
+                        ),
                     }),
-                h(
-                  'div',
-                  { className: 'dbmcp-tool-main' },
-                  h('code', { className: 'dbmcp-tool-name' }, tool.full || tool.name),
-                  h('span', { className: 'dbmcp-tool-desc' }, firstLine(tool.description)),
+                h('h4', { className: 'dbmcp-tool-group-name' }, groupLabel(group.id)),
+                h('span', { className: 'dbmcp-tool-group-count' }, `${on} / ${members.length}`),
+              ),
+              h(
+                'div',
+                { className: 'dbmcp-tools' },
+                members.map((tool) =>
+                  h(
+                    'div',
+                    {
+                      key: tool.name,
+                      className: tool.enabled ? 'dbmcp-tool' : 'dbmcp-tool is-off',
+                      title: tool.description || tool.name,
+                      /* The whole row flips, the way the old label did. The switch
+                         stops its own click, so a click either lands on exactly one
+                         control or on the row. */
+                      onClick: standalone
+                        ? undefined
+                        : () => {
+                            if (!busy) void toggleTool(tool.name, tool.enabled === false)
+                          },
+                    },
+                    standalone
+                      ? null
+                      : h(Switch, {
+                          checked: tool.enabled !== false,
+                          title: tool.enabled !== false ? t('tools.disable') : t('tools.enable'),
+                          disabled: busy,
+                          onChange: (next) => toggleTool(tool.name, next),
+                        }),
+                    h(
+                      'div',
+                      { className: 'dbmcp-tool-main' },
+                      h('code', { className: 'dbmcp-tool-name' }, tool.full || tool.name),
+                      h('span', { className: 'dbmcp-tool-desc' }, firstLine(tool.description)),
+                    ),
+                  ),
                 ),
               ),
-            ),
-          ),
+            )
+          }),
           tools && tools.disabled && tools.disabled.length && !standalone
             ? h('p', { className: 'dbmcp-hint' }, fmt(t('tools.offCount'), { n: tools.disabled.length }))
             : null,

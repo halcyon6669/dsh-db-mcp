@@ -18,6 +18,76 @@ const GENERATION = new URL(import.meta.url).searchParams.get('v') || '0';
 const { McpClient, McpError, childEnvironment } = await import(new URL(`./mcp.js?v=${GENERATION}`, import.meta.url).href);
 
 export const TOOL_PREFIX = 'mcp__db__';
+
+/**
+ * How the panel groups the tools it lists: the order here is the order the page
+ * shows, and each entry is one switch.
+ *
+ * A tool the server offers that no group names is not lost — `toolCatalog()`
+ * puts it in a trailing `other` group — but it would then have no label, so add
+ * new tools here when adding them to the Python server.
+ */
+export const TOOL_GROUPS = [
+  { id: 'connection', tools: ['test_connection', 'list_datasources'] },
+  { id: 'catalog', tools: ['list_tables', 'describe_table', 'get_ddl'] },
+  { id: 'query', tools: ['sample_rows', 'execute_sql', 'explain_query'] },
+  {
+    id: 'graph',
+    tools: [
+      'list_edges',
+      'propose_relation',
+      'discover_relations',
+      'mine_relations',
+      'scan_code_relations',
+      'feedback_relation',
+      'set_relation_condition',
+      'delete_edge',
+    ],
+  },
+  { id: 'trace', tools: ['trace_by_key'] },
+  { id: 'scenes', tools: ['list_scenes', 'save_scene', 'delete_scene', 'preview_aliases'] },
+];
+
+/**
+ * The declared groups, in declared order, each with the tools it holds.
+ *
+ * Tools the server offers that no group names are collected into one trailing
+ * `other` group rather than dropped: a tool missing from the page would look
+ * like a tool that is gone, and the only way to find it again would be to read
+ * the declaration. `count`/`total` are here so the page can say "3 of 5"
+ * without counting twice.
+ *
+ * A pure function on the catalog so the grouping can be tested without a
+ * Python child: what matters is that no tool falls out, not what it takes to
+ * start one.
+ */
+export function groupTools(tools, groups = TOOL_GROUPS) {
+  const byName = new Map(tools.map((tool) => [tool.name, tool]));
+  const seen = new Set();
+  const listed = [];
+  for (const group of groups) {
+    const members = group.tools.map((name) => byName.get(name)).filter(Boolean);
+    if (!members.length) continue;
+    for (const tool of members) seen.add(tool.name);
+    listed.push({
+      id: group.id,
+      tools: members.map((tool) => tool.name),
+      count: members.filter((tool) => tool.enabled !== false).length,
+      total: members.length,
+    });
+  }
+  const rest = tools.filter((tool) => !seen.has(tool.name));
+  if (rest.length) {
+    listed.push({
+      id: 'other',
+      tools: rest.map((tool) => tool.name),
+      count: rest.filter((tool) => tool.enabled !== false).length,
+      total: rest.length,
+    });
+  }
+  return listed;
+}
+
 /** Path the streamable-HTTP transport answers on; kept in one place. */
 const HTTP_PATH = '/dsh-db-mcp';
 const TOOL_TIMEOUT_MS = 60_000;
@@ -762,7 +832,12 @@ export function createBridge({
           : null,
       };
     });
-    return { tools, scopeTool: scopeDisposer !== null, disabled: [...disabledTools] };
+    return {
+      tools,
+      groups: groupTools(tools),
+      scopeTool: scopeDisposer !== null,
+      disabled: [...disabledTools],
+    };
   }
 
   function registerTools(all) {

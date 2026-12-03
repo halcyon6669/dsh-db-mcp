@@ -1128,6 +1128,40 @@
         flex-direction: column;
         gap: 3px;
       }
+      /* One section per group: the header carries the label, the count and the
+         group switch, so a group can be emptied without visiting every row. */
+      .dbmcp-tool-group {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+      .dbmcp-tool-group + .dbmcp-tool-group {
+        margin-top: 12px;
+      }
+      .dbmcp-tool-group-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-height: 22px;
+        padding: 0 2px;
+      }
+      .dbmcp-tool-group-name {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 600;
+        letter-spacing: -0.002em;
+        color: var(--dsw-alias-label-primary);
+        white-space: nowrap;
+      }
+      .dbmcp-tool-group-count {
+        margin-left: auto;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .dbmcp-tool-group .dbmcp-tool {
+        margin-left: 22px;
+      }
       .dbmcp-tool {
         display: flex;
         align-items: center;
