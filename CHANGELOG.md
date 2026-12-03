@@ -62,6 +62,14 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **Exporting a graph produced a file the import step refused.** The download held
+  the host's whole answer — `{ok, bundle}` — instead of the bundle, so the file had
+  no `schemaVersion` and pasting it back failed as *unknown bundle schemaVersion
+  None*. The counts beside the button were read off that same envelope and said
+  *0 joins, 0 scenes* for a graph that had both. Export now writes the bundle
+  itself and counts what it wrote, and a file downloaded while the old shape was
+  in place still imports: an answer with a `bundle` key and no `schemaVersion` is
+  unwrapped on the way in.
 - **A rejected step now says what you decided, not just how many rows came back.**
   All three reject reasons (`wrong_column`, `needs_condition`, `not_unique`) are
   filed under the one `too_many` verdict, so the toast read *Flagged: too many

@@ -1061,6 +1061,22 @@ check(
     /connection: t\('share\.reason\.connection'\)/.test(source) &&
     /statement: t\('share\.reason\.statement'\)/.test(source),
 )
+// Export used to write the host's whole answer to disk, so the file had no
+// `schemaVersion` and the import step refused it as "unknown bundle
+// schemaVersion None" — exporting then importing could not work. The file must
+// be the bundle, and the count beside the button must be counted from it.
+check(
+  'share: export writes the bundle to disk, not the envelope around it',
+  /const bundleValue = data\.bundle && typeof data\.bundle === 'object' \? data\.bundle : data/.test(source) &&
+    /new Blob\(\[JSON\.stringify\(bundleValue, null, 2\)\]/.test(source) &&
+    /edges: \(bundleValue\.edges \|\| \[\]\)\.length/.test(source) &&
+    /scenes: \(bundleValue\.scenes \|\| \[\]\)\.length/.test(source),
+)
+check(
+  'share: a file downloaded before the export shape was fixed still imports',
+  /const inner = parsed\.bundle/.test(source) &&
+    /parsed\.schemaVersion === undefined\) return inner/.test(source),
+)
 /* There is no default source any more, so nothing may quietly pick one. The
    three pages that used to fall back to `isDefault` now fall back to the first
    entry, which is a decision the person made by looking at the list — and the

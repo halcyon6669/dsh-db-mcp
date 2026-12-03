@@ -8586,7 +8586,14 @@ function groupTables(tables) {
             setShareError(bundleFailure(data))
             return
           }
-          const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+          /* The host answers `{ok, bundle}`; the file is the bundle, not the
+             envelope. Downloading the envelope made the two halves of this page
+             disagree: the file held the joins and the notice beside the button
+             counted `data.edges` — which lives one level down — and said "0 joins,
+             0 scenes". Pasted back, that same file then failed as "unknown bundle
+             schemaVersion None", so exporting and re-importing never worked. */
+          const bundleValue = data.bundle && typeof data.bundle === 'object' ? data.bundle : data
+          const blob = new Blob([JSON.stringify(bundleValue, null, 2)], { type: 'application/json' })
           const url = URL.createObjectURL(blob)
           const link = document.createElement('a')
           link.href = url
@@ -8595,7 +8602,12 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setShareNotice(fmt(t('share.exportDone'), { edges: (data.edges || []).length, scenes: (data.scenes || []).length }))
+          setShareNotice(
+            fmt(t('share.exportDone'), {
+              edges: (bundleValue.edges || []).length,
+              scenes: (bundleValue.scenes || []).length,
+            }),
+          )
         } catch (error) {
           setShareError(String((error && error.message) || error))
         } finally {
@@ -8677,7 +8689,15 @@ function groupTables(tables) {
         const text = String(shareBundle || '').trim()
         if (!text) return null
         try {
-          return JSON.parse(text)
+          const parsed = JSON.parse(text)
+          /* Bundles written before the export shape was fixed are a whole host
+             answer — `{ok, bundle}` — so a file downloaded back then still has
+             to import. Accept both and hand the plain bundle on. */
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            const inner = parsed.bundle
+            if (inner && typeof inner === 'object' && parsed.schemaVersion === undefined) return inner
+          }
+          return parsed
         } catch (error) {
           setShareError(String((error && error.message) || error))
           return null
