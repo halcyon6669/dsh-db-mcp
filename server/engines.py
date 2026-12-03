@@ -89,6 +89,18 @@ MYSQL_READ_SETTINGS = (
 # drivers (psycopg) cannot negotiate.
 PG_LIKE = ("postgres", "gauss")
 
+# How many tables one listing carries before it says `truncated`. A catalogue is
+# not a result set: the reply is a menu, and 500 entries already fill it.
+#
+# Nothing is filtered out on the way in. An earlier version dropped the engine's
+# own schemas (`pg_catalog`, `dbe_perf`, `mysql`, …) to keep that budget for the
+# user's tables, but the exclusion could not be made consistent: PostgreSQL and
+# MySQL had it hard-coded in SQL, openGauss had it again in Python, and Oracle's
+# `ORACLE_MAINTAINED` flag filtered a third way — so a switch that claimed to
+# reveal them only ever revealed one of the three layers. Listing everything and
+# letting the caller filter is the honest version of the same feature.
+TABLE_LIST_LIMIT = 500
+
 
 def allow_write() -> bool:
     """Global write switch, read from `settings.json` on every call.
@@ -1574,7 +1586,21 @@ def probe(profile: dict, password: str | None, manual: bool = False) -> dict:
 # introspection
 
 
-def list_tables(profile: dict, connection, schema: str | None, limit: int = 500) -> dict:
+def list_tables(
+    profile: dict,
+    connection,
+    schema: str | None,
+    limit: int = TABLE_LIST_LIMIT,
+) -> dict:
+    """List every table and view the connection can read.
+
+    The engine's own schemas are listed along with the user's: `pg_catalog`,
+    `information_schema`, `dbe_perf` and friends are ordinary rows here, and a
+    caller that does not want them filters on `schema`. Hiding them was tried and
+    removed — PostgreSQL has no "is this mine" flag, so it needed a name list,
+    and the name list disagreed with the one written into the SQL, which left
+    `pg_catalog` unreachable even by name.
+    """
     kind = profile.get("kind")
     config = profile.get("config") or {}
     effective = schema or config.get("schema") or None
@@ -1587,12 +1613,9 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
             )
             rows = [[name, "view" if kind_of == "view" else "table", "main"] for name, kind_of in cursor.fetchall()]
         elif kind in PG_LIKE:
-            base = (
-                "select table_schema, table_name, table_type from information_schema.tables "
-                "where table_schema not in ('pg_catalog','information_schema')"
-            )
+            base = "select table_schema, table_name, table_type from information_schema.tables"
             if effective:
-                cursor.execute(base + " and table_schema = %s order by table_schema, table_name", (str(effective),))
+                cursor.execute(base + " where table_schema = %s order by table_schema, table_name", (str(effective),))
             else:
                 cursor.execute(base + " order by table_schema, table_name")
             rows = [[name, "view" if "VIEW" in str(kind_of).upper() else "table", owner] for owner, name, kind_of in cursor.fetchall()]
@@ -1600,8 +1623,7 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
             # An unpinned listing covers every schema the account can read, not
             # just the one the connection happens to have selected: `database()`
             # made a server with `shop` and `reporting` look like it only had
-            # `shop`, so nothing else was browsable. MySQL's own four schemas are
-            # excluded — they are catalogue, not the user's data.
+            # `shop`, so nothing else was browsable.
             if effective:
                 cursor.execute(
                     "select table_schema, table_name, table_type from information_schema.tables "
@@ -1611,7 +1633,6 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
             else:
                 cursor.execute(
                     "select table_schema, table_name, table_type from information_schema.tables "
-                    "where table_schema not in ('information_schema','mysql','performance_schema','sys') "
                     "order by table_schema, table_name"
                 )
             rows = [[name, "view" if "VIEW" in str(kind_of).upper() else "table", owner] for owner, name, kind_of in cursor.fetchall()]
@@ -1670,9 +1691,7 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
                 else:
                     cursor.execute(
                         "select owner, table_name, 'TABLE' from all_tables "
-                        "where owner not in ('SYS','SYSTEM','OUTLN','XDB','DBSNMP','APPQOSSYS','WMSYS') "
                         "union all select owner, view_name, 'VIEW' from all_views "
-                        "where owner not in ('SYS','SYSTEM','OUTLN','XDB','DBSNMP','APPQOSSYS','WMSYS') "
                         "order by 1, 2",
                         [],
                     )
@@ -1685,13 +1704,11 @@ def list_tables(profile: dict, connection, schema: str | None, limit: int = 500)
     # they are not part of the schema a user browses.
     rows = [item for item in rows if not str(item[0]).startswith("BIN$")]
     truncated = len(rows) > limit
-    # Every schema the catalog returned, with the write switch each one would
-    # get: the structure view asks which schemas this source may write to.
-    #
-    # Computed from the full row list, not from the trimmed one. A catalogue with
-    # more tables than `limit` used to lose whole schemas here — the tables were
-    # cut and the schema list, built from the survivors, silently agreed with the
-    # cut, so the panel could not even offer a filter for what it had dropped.
+    # Every schema the catalog returned, not just the ones that survived the
+    # limit. Built from the full row list: a catalogue with more tables than
+    # `limit` used to lose whole schemas here — the tables were cut and the
+    # schema list, built from the survivors, silently agreed with the cut, so
+    # the panel could not even offer a filter for what it had dropped.
     schemas = sorted({str(item[2]) for item in rows if item[2]})
     result = {
         "schema": effective,

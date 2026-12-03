@@ -493,6 +493,7 @@ function describeTarget(kind, config) {
  */
 function schemaListing(value) {
   const tables = Array.isArray(value.tables) ? value.tables : [];
+  const total = typeof value.total === "number" ? value.total : tables.length;
   const listed =
     Array.isArray(value.schemas) && value.schemas.length > 0
       ? value.schemas
@@ -503,7 +504,7 @@ function schemaListing(value) {
     // Saying so is the difference between "this database has 500 tables" and
     // "this database has more than 500".
     truncated: value.truncated === true,
-    total: typeof value.total === "number" ? value.total : tables.length,
+    total,
   };
 }
 
@@ -4643,6 +4644,11 @@ export function createHost(options = {}) {
     try {
       if (!table) {
         const args = schema ? { datasource: id, schema } : { datasource: id };
+        // The structure view offers "include the engine's own schemas" and a way
+        // past the reply cap; both are query flags here rather than new endpoints,
+        // so one page still maps to one tool call.
+        const wide = Number(search.get("limit"));
+        if (Number.isFinite(wide) && wide > 0) args.limit = Math.floor(wide);
         const result = await bridge.call("list_tables", args, { audit: false });
         const value = result.value || {};
         if (value.ok === false) {

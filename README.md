@@ -152,7 +152,7 @@ for real before you commit the source.
 | Tool | Purpose |
 | ---- | ------- |
 | `mcp__db__list_datasources` | registered sources: id, kind, target, read-only |
-| `mcp__db__list_tables` | tables and views of a source |
+| `mcp__db__list_tables` | tables and views of a source, across every schema the account can read |
 | `mcp__db__describe_table` | columns, types, nullability, primary key, plus indexes, comments and a size estimate |
 | `mcp__db__list_edges` | the relation graph: what joins what, with each edge's status and counts |
 | `mcp__db__propose_relation` | record a join the catalog does not declare |

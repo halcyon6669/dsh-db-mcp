@@ -536,6 +536,24 @@
       .dbmcp-schema-main {
         min-width: 0;
       }
+      /* The include-system switch and "list everything" button sit on one line
+         under the filter: both widen what the tree below shows, so they belong
+         together and not mixed into the table rows. */
+      .dbmcp-schema-scope {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .dbmcp-schema-scope .dbmcp-switch {
+        margin: 0;
+      }
+      .dbmcp-schema-all {
+        margin-left: auto;
+      }
+      .dbmcp-schema-hidden {
+        overflow-wrap: anywhere;
+      }
       /* The scene rail. Same box as the catalogue rail beside it, but the rows are
          buttons — a scene is picked, not opened — so the scroll box lives here and
          the page keeps its height no matter how many scenes are saved. */

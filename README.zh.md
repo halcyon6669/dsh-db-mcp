@@ -100,7 +100,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | 工具 | 作用 |
 | ---- | ---- |
 | `mcp__db__list_datasources` | 已登记的数据源：id、类型、目标、是否只读 |
-| `mcp__db__list_tables` | 某个源里的表与视图 |
+| `mcp__db__list_tables` | 某个源里的表与视图，覆盖该账号能读到的所有 schema |
 | `mcp__db__describe_table` | 列、类型、可空、主键，外加索引、注释与行数估计 |
 | `mcp__db__list_edges` | 关系图：什么连什么，每条边的状态与计数 |
 | `mcp__db__propose_relation` | 记下目录里没有声明的 join |

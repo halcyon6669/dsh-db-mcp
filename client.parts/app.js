@@ -2210,9 +2210,14 @@ function groupTables(tables) {
       const [busy, setBusy] = React.useState(true)
       const [filter, setFilter] = React.useState('')
       const [collapsed, setCollapsed] = React.useState({})
+      // null means "the server's default cap". A number is a deliberate "list
+      // everything", which is why the button disables itself while one is set.
+      const [limit, setLimit] = React.useState(null)
 
       const refresh = React.useCallback(async () => {
-        const data = await apiGet(`/schema?datasource=${encodeURIComponent(source.id)}`)
+        const query = [`datasource=${encodeURIComponent(source.id)}`]
+        if (limit) query.push(`limit=${limit}`)
+        const data = await apiGet(`/schema?${query.join('&')}`)
         if (!data.ok) {
           const failure = data.error || {}
           const error = new Error(failure.message || t('schema.error'))
@@ -2220,7 +2225,7 @@ function groupTables(tables) {
           throw error
         }
         return data
-      }, [source.id, t])
+      }, [source.id, t, limit])
 
       React.useEffect(() => {
         let alive = true
@@ -2309,6 +2314,25 @@ function groupTables(tables) {
           label: t('schema.search'),
           onChange: setFilter,
         }),
+        h(
+          'div',
+          { className: 'dbmcp-schema-scope' },
+          // Only worth offering once the listing was actually cut. A source whose
+          // whole catalogue fits has nothing to widen, and a button that changes
+          // nothing reads as a promise the page cannot keep.
+          cut.truncated
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain dbmcp-schema-all',
+                  disabled: limit !== null,
+                  onClick: () => setLimit(5000),
+                },
+                limit === null ? t('schema.showAll') : t('schema.showingAll'),
+              )
+            : null,
+        ),
         cut.truncated
           ? h('div', { className: 'dbmcp-hint dbmcp-schema-truncated' }, fmt(t('schema.truncated'), { shown: tables ? tables.length : 0, total: cut.total }))
           : null,

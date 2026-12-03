@@ -37,6 +37,18 @@ report of each version in more detail.
   elsewhere: true` instead of counting as configured, and the panel shows
   *points at another runtime*. For TOML clients the comparison unescapes the basic
   string first, so a Windows path written as `C:\\Users\\…` still compares equal.
+- **The structure view lists every schema, the engine's own included.** `list_tables`
+  left out `pg_catalog`, `dbe_perf`, `mysql` and friends, and stopped at 500 tables.
+  On a PostgreSQL source carrying 520 scratch tables that reported `ops` and `sales`
+  as empty groups, and the filter box — which only searches what came back — matched
+  nothing for `sales_order` although the table exists. Hiding was never one decision
+  but three: the SQL said `not in ('pg_catalog', …)`, Python re-filtered by name, and
+  Oracle relied on `ORACLE_MAINTAINED`. They disagreed, so `?schema=pg_catalog` was
+  answered by `not in ('pg_catalog') and table_schema = 'pg_catalog'` and came back
+  empty. Both filters are gone and the reply is simply the catalogue; `limit` still
+  defaults to 500, and the panel's *List everything* button widens it. Narrow by
+  `schema` when browsing rather than trusting a view of the catalogue that the
+  catalogue cannot itself describe.
 
 ### Fixed
 - **A GaussDB password with `@ # / %` in it no longer fails to authenticate.** The

@@ -1785,9 +1785,9 @@ class EverySchemaIsListed(unittest.TestCase):
     """
 
     def test_postgres_lists_tables_from_every_schema_the_catalog_returns(self):
-        cursor = RoutingCursor(
+        cursor = RecordingCursor(
             {
-                "table_schema not in": [
+                "information_schema.tables": [
                     ("public", "orders", "BASE TABLE"),
                     ("sales", "quotes", "BASE TABLE"),
                     ("audit", "events", "VIEW"),
@@ -1808,7 +1808,7 @@ class EverySchemaIsListed(unittest.TestCase):
         # schema list has to survive it, or the panel cannot offer a filter.
         rows = [("public", f"t{index}", "BASE TABLE") for index in range(3)]
         rows.append(("late", "only_one", "BASE TABLE"))
-        cursor = RoutingCursor({"table_schema not in": rows})
+        cursor = RecordingCursor({"information_schema.tables": rows})
         result = engines.list_tables(profile("postgres"), FakeConnection(cursor), None, limit=3)
         self.assertEqual(len(result["tables"]), 3)
         self.assertTrue(result["truncated"])
@@ -1855,6 +1855,103 @@ class EverySchemaIsListed(unittest.TestCase):
         cursor = RecordingCursor({"all_tables": [("APP", "ORDERS", "TABLE")]})
         engines.list_tables(profile("oracle"), FakeConnection(cursor), "app")
         self.assertIn("o.owner = :1", cursor.executed[0])
+
+
+class EngineOwnSchemasAreListedToo(unittest.TestCase):
+    """The catalogue is reported whole, engine bookkeeping included.
+
+    An earlier version hid the engine's own schemas (`pg_catalog`, `dbe_perf`,
+    `mysql`, …) behind a `system` switch, so that a few hundred catalogue rows
+    would not bury the user's five. It was removed: PostgreSQL has no "is this
+    mine" flag, so hiding needed a name list — and that list disagreed with the
+    exclusions written into the SQL, which made `pg_catalog` unreachable even by
+    passing `schema=pg_catalog`. Listing everything has no such failure mode.
+    """
+
+    def test_postgres_lists_its_own_catalogue_alongside_the_user_schema(self):
+        cursor = RecordingCursor(
+            {
+                "information_schema.tables": [
+                    ("pg_catalog", "pg_class", "BASE TABLE"),
+                    ("information_schema", "tables", "VIEW"),
+                    ("public", "orders", "BASE TABLE"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("postgres"), FakeConnection(cursor), None)
+        self.assertEqual(
+            [(t["schema"], t["name"]) for t in result["tables"]],
+            [
+                ("pg_catalog", "pg_class"),
+                ("information_schema", "tables"),
+                ("public", "orders"),
+            ],
+        )
+        self.assertEqual(result["schemas"], ["information_schema", "pg_catalog", "public"])
+        self.assertEqual(result["total"], 3)
+
+    def test_the_sql_no_longer_names_schemas_to_skip(self):
+        # The exclusion lived in the WHERE clause, which is why it could not be
+        # undone from Python. Nothing in the statement may filter on a schema.
+        cursor = RecordingCursor({"information_schema.tables": []})
+        engines.list_tables(profile("postgres"), FakeConnection(cursor), None)
+        statement = cursor.executed[0]
+        self.assertIn("information_schema.tables", statement)
+        self.assertNotIn("pg_catalog", statement)
+        self.assertNotIn("not in", statement.lower())
+
+    def test_pinning_pg_catalog_returns_its_tables(self):
+        # This is the case that used to return zero rows: the statement said
+        # `not in ('pg_catalog', …) and table_schema = 'pg_catalog'`.
+        cursor = RecordingCursor({"information_schema.tables": [("pg_catalog", "pg_class", "BASE TABLE")]})
+        result = engines.list_tables(profile("postgres"), FakeConnection(cursor), "pg_catalog")
+        self.assertEqual(len(result["tables"]), 1)
+        self.assertEqual(result["tables"][0]["schema"], "pg_catalog")
+        self.assertIn("table_schema = %s", cursor.executed[0])
+
+    def test_gauss_lists_dbe_perf_and_db4ai_like_any_other_schema(self):
+        cursor = RecordingCursor(
+            {
+                "information_schema.tables": [
+                    ("dbe_perf", "pg_stat_activity", "VIEW"),
+                    ("db4ai", "snapshot", "BASE TABLE"),
+                    ("public", "orders", "BASE TABLE"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("gauss"), FakeConnection(cursor), None)
+        self.assertEqual([t["schema"] for t in result["tables"]], ["dbe_perf", "db4ai", "public"])
+        self.assertEqual(result["schemas"], ["db4ai", "dbe_perf", "public"])
+
+    def test_mysql_lists_its_four_catalogue_databases(self):
+        cursor = RecordingCursor(
+            {
+                "information_schema.tables": [
+                    ("mysql", "user", "BASE TABLE"),
+                    ("performance_schema", "threads", "BASE TABLE"),
+                    ("shop", "orders", "BASE TABLE"),
+                    ("sys", "metrics", "BASE TABLE"),
+                ]
+            }
+        )
+        result = engines.list_tables(profile("mysql"), FakeConnection(cursor), None)
+        self.assertEqual(
+            [t["schema"] for t in result["tables"]],
+            ["mysql", "performance_schema", "shop", "sys"],
+        )
+        self.assertNotIn("not in", cursor.executed[0].lower())
+
+    def test_a_schema_past_the_limit_is_still_named(self):
+        # The reason `schemas` is built before the cap: 500 rows of one schema
+        # must not erase the existence of the others.
+        rows = [("bulk", f"t{index:04d}", "BASE TABLE") for index in range(9)]
+        rows.append(("small", "only_one", "BASE TABLE"))
+        cursor = RecordingCursor({"information_schema.tables": rows})
+        result = engines.list_tables(profile("postgres"), FakeConnection(cursor), None, limit=3)
+        self.assertEqual(len(result["tables"]), 3)
+        self.assertTrue(result["truncated"])
+        self.assertEqual(result["total"], 10)
+        self.assertEqual(result["schemas"], ["bulk", "small"])
 
 
 class RelationTruncation(unittest.TestCase):

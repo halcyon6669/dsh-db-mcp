@@ -779,6 +779,8 @@ window.__ModuleLoader__.load({
         'schema.schemas': '{n} schema(s)',
         'schema.cutOff': 'Its tables come after the reply limit, so none are listed here.',
         'schema.truncated': 'Showing {shown} of {total} tables; the rest are past the reply limit.',
+        'schema.showAll': 'List everything',
+        'schema.showingAll': 'Everything listed',
         'schema.readonlyNote': 'Read-only view: this page never runs SQL.',
         'status.mcpOk': 'MCP server healthy',
         'status.mcpDown': 'MCP server down',
@@ -1538,6 +1540,8 @@ window.__ModuleLoader__.load({
         'schema.schemas': '{n} 个 schema',
         'schema.cutOff': '它的表排在返回上限之后，所以这里没有列出。',
         'schema.truncated': '只列出 {total} 张表里的 {shown} 张，其余排在返回上限之后。',
+        'schema.showAll': '列出全部',
+        'schema.showingAll': '已列出全部',
         'schema.readonlyNote': '只读视图：这个页面不会执行任何 SQL。',
         'status.mcpOk': 'MCP 服务正常',
         'status.mcpDown': 'MCP 服务未就绪',
@@ -2142,6 +2146,24 @@ window.__ModuleLoader__.load({
       }
       .dbmcp-schema-main {
         min-width: 0;
+      }
+      /* The include-system switch and "list everything" button sit on one line
+         under the filter: both widen what the tree below shows, so they belong
+         together and not mixed into the table rows. */
+      .dbmcp-schema-scope {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .dbmcp-schema-scope .dbmcp-switch {
+        margin: 0;
+      }
+      .dbmcp-schema-all {
+        margin-left: auto;
+      }
+      .dbmcp-schema-hidden {
+        overflow-wrap: anywhere;
       }
       /* The scene rail. Same box as the catalogue rail beside it, but the rows are
          buttons — a scene is picked, not opened — so the scroll box lives here and
@@ -6980,9 +7002,14 @@ function groupTables(tables) {
       const [busy, setBusy] = React.useState(true)
       const [filter, setFilter] = React.useState('')
       const [collapsed, setCollapsed] = React.useState({})
+      // null means "the server's default cap". A number is a deliberate "list
+      // everything", which is why the button disables itself while one is set.
+      const [limit, setLimit] = React.useState(null)
 
       const refresh = React.useCallback(async () => {
-        const data = await apiGet(`/schema?datasource=${encodeURIComponent(source.id)}`)
+        const query = [`datasource=${encodeURIComponent(source.id)}`]
+        if (limit) query.push(`limit=${limit}`)
+        const data = await apiGet(`/schema?${query.join('&')}`)
         if (!data.ok) {
           const failure = data.error || {}
           const error = new Error(failure.message || t('schema.error'))
@@ -6990,7 +7017,7 @@ function groupTables(tables) {
           throw error
         }
         return data
-      }, [source.id, t])
+      }, [source.id, t, limit])
 
       React.useEffect(() => {
         let alive = true
@@ -7079,6 +7106,25 @@ function groupTables(tables) {
           label: t('schema.search'),
           onChange: setFilter,
         }),
+        h(
+          'div',
+          { className: 'dbmcp-schema-scope' },
+          // Only worth offering once the listing was actually cut. A source whose
+          // whole catalogue fits has nothing to widen, and a button that changes
+          // nothing reads as a promise the page cannot keep.
+          cut.truncated
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain dbmcp-schema-all',
+                  disabled: limit !== null,
+                  onClick: () => setLimit(5000),
+                },
+                limit === null ? t('schema.showAll') : t('schema.showingAll'),
+              )
+            : null,
+        ),
         cut.truncated
           ? h('div', { className: 'dbmcp-hint dbmcp-schema-truncated' }, fmt(t('schema.truncated'), { shown: tables ? tables.length : 0, total: cut.total }))
           : null,

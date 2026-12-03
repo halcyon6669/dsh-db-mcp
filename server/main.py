@@ -36,6 +36,12 @@ DEFAULT_MAX_ROWS = int(os.environ.get("DB_MCP_MAX_ROWS") or 200)
 # a handful of rows is enough, and it keeps the bounded query cheap.
 PREVIEW_LIMIT = 10
 HARD_MAX_ROWS = int(os.environ.get("DB_MCP_MAX_ROWS_HARD") or 2000)
+# A table listing is a menu, not a result set: `list_tables` answers with names
+# and types, so the same row cap that bounds a query is far too small for a
+# catalogue that legitimately holds a few thousand tables. The panel asks for
+# `limit` only when it needs the whole list, and this is the ceiling it hits.
+TABLE_LIST_DEFAULT = 500
+TABLE_LIST_MAX = int(os.environ.get("DB_MCP_MAX_TABLES") or 5000)
 
 USAGE = """usage: main.py [--stdio | --http | --sse] [--host HOST] [--port PORT] [--path PATH]
 
@@ -195,6 +201,23 @@ def _clamp_rows(limit: Optional[int], key: str = "maxRows") -> int:
     if value <= 0:
         value = default
     return min(value, HARD_MAX_ROWS)
+
+
+def _table_limit(limit: Optional[int]) -> int:
+    """Bound how many tables one listing carries.
+
+    Unlike `_clamp_rows` this does not read the panel's row settings: a row cap
+    of 200 would cut a 714-table catalogue down to its first schema, and the
+    structure view has no reason to obey a query cap. `TABLE_LIST_MAX` is the
+    only ceiling, and it is high enough that "the whole catalogue" fits.
+    """
+    try:
+        value = int(limit) if limit is not None else TABLE_LIST_DEFAULT
+    except (TypeError, ValueError):
+        value = TABLE_LIST_DEFAULT
+    if value <= 0:
+        value = TABLE_LIST_DEFAULT
+    return min(value, TABLE_LIST_MAX)
 
 
 def _error(error: Exception) -> dict:
@@ -499,17 +522,31 @@ def list_datasources() -> dict:
 
 @mcp.tool()
 @_audited
-def list_tables(datasource: Optional[str] = None, schema: Optional[str] = None) -> dict:
+def list_tables(
+    datasource: Optional[str] = None,
+    schema: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> dict:
     """List the tables and views of one datasource.
 
     `datasource` is an id from list_datasources; when only one source is
     configured it may be omitted. `schema` narrows the listing when the engine
     has several schemas.
+
+    The engine's own schemas (`pg_catalog`, `dbe_perf`, `mysql`, …) are listed
+    along with the user's tables: on a server like openGauss they can outnumber
+    them several times over, so read `schemas` — which always names every schema
+    in the catalogue — and pass `schema` to narrow the listing when you only want
+    one.
+
+    `limit` caps how many table entries come back (default 500). `total` is the
+    real count and `truncated` says the cap was hit; `schemas` always covers the
+    whole catalogue, so a schema whose tables fell past the cap is still named.
     """
     try:
         profile, (connection, close) = _open(datasource)
         try:
-            result = engines.list_tables(profile, connection, schema)
+            result = engines.list_tables(profile, connection, schema, limit=_table_limit(limit))
         finally:
             close()
         _remember_catalog(profile, tables=[t.get("name") for t in (result.get("tables") or []) if isinstance(t, dict)])

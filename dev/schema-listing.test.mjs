@@ -76,6 +76,34 @@ const { schemaListing } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefi
   check('a negative total is not trusted', schemaListing({ tables: [], total: 'many' }).total === 0)
 }
 
+/* ------------------------------------------- nothing is hidden any more */
+
+// An earlier build hid the engine's own schemas and described the hiding with
+// `hiddenSchemas`/`allTotal`. Hiding is gone — the reply is the catalogue — so
+// those fields must not come back as undefined-and-therefore-falsy cruft. A
+// build that still sends them is ignored, not half-believed.
+
+{
+  const reply = {
+    tables: [{ schema: 'pg_catalog', name: 'pg_class' }, { schema: 'public', name: 'orders' }],
+    schemas: ['pg_catalog', 'public'],
+    truncated: false,
+    total: 2,
+    system: false,
+    hiddenSchemas: ['pg_toast'],
+    hiddenTables: 312,
+    allSchemas: ['pg_catalog', 'pg_toast', 'public'],
+    allTotal: 313,
+  }
+  const listed = schemaListing(reply)
+  check('the catalogue is reported as it came', listed.total === 2, String(listed.total))
+  check('pg_catalog is an ordinary schema now', listed.schemas.includes('pg_catalog'))
+  check('no hidden-schema field survives', listed.hiddenSchemas === undefined)
+  check('no second total survives either', listed.allTotal === undefined)
+  check('and no switch state is echoed', listed.system === undefined)
+  check('the listing keeps exactly its four fields', Object.keys(listed).sort().join(',') === 'schemas,tables,total,truncated')
+}
+
 /* --------------------------------------------------- the panel's own decision */
 
 // What the tree draws is checked in `dev/render.test.mjs` against the bundled
