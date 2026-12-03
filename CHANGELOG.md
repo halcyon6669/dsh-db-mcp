@@ -22,6 +22,14 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Added
+- **The plugin ships a PNG copy of its icon.** The card reads `icon` from the
+  manifest, inlines the file and only accepts SVG, PNG, JPEG or WebP under 256 KiB,
+  so `icon.svg` was the only form the artwork existed in — awkward for anything that
+  wants a bitmap (a store listing, a README badge rendered by an image service, a
+  copy of the tile in a slide). `icon.png` is the same artwork at 512×512 with a
+  transparent surround: the svg stays the manifest icon, the png is exported at
+  `./icon.png`, listed in `files`, and `dev/infra.test.mjs` now checks that it is a
+  real PNG, under the cap, and actually inside `npm pack`.
 - **The scene form finally has a stage editor.** A scene's `stages` are the reading
   order a business question implies (order, payment, shipment), and a weak link is
   keyed by a stage name — so without a way to declare stages, the *from stage*

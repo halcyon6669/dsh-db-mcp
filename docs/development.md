@@ -28,6 +28,7 @@ asset/              screenshots and diagram exports used by the READMEs
 ```
 
 The package ships `index.js`, `src/*.js`, `client.js`, `locale/*.json`, `icon.svg`,
+`icon.png` (the same artwork as a raster copy; the svg stays the manifest icon),
 `cordis.patch.yml`, `server/*.py`, `server/requirements.txt`, `docs/*.md`, both
 READMEs and the license. `client.parts/` and `dev/` stay out of the tarball: the browser
 loads the generated `client.js` alone (DSH cannot resolve sibling relative requires),

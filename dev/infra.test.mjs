@@ -245,6 +245,28 @@ check(
   dropped.length ? `${dropped.length} absent from npm pack: ${dropped.slice(0, 8).join(', ')}` : '',
 )
 
+/* The plugin card does not link an icon: the host reads `icon` from the manifest,
+   inlines the bytes as a data URL, and refuses anything that is not SVG, PNG, JPEG
+   or WebP or that is larger than 256 KiB (`package-meta.js`). So the file has to be
+   a real PNG under the cap *and* declared, because a manifest entry is only a path —
+   a file left out of `files` reaches nobody and the card silently falls back to a
+   tile. The svg stays the manifest icon: it is the sharper of the two at the sizes
+   the card uses, and the png is the copy for everything that renders raster images. */
+const iconPng = await readFile(join(root, 'icon.png')).catch(() => null)
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+check(
+  'icon: the png copy is a real png, under the host cap, and shipped',
+  iconPng !== null &&
+    iconPng.subarray(0, 8).equals(PNG_SIGNATURE) &&
+    iconPng.length <= 256 * 1024 &&
+    covered('icon.png') &&
+    packed.has('icon.png') &&
+    pkg.exports?.['./icon.png'] === './icon.png',
+  iconPng === null
+    ? 'icon.png is missing'
+    : `${iconPng.length} bytes, files ${covered('icon.png') ? 'match' : 'MISS it'}, tarball ${packed.has('icon.png') ? 'has it' : 'MISSES it'}`,
+)
+
 /**
  * The reveal route exists to show a folder, so its launcher must not be hidden.
  * Windows applies `windowsHide` to the process it starts: explorer.exe under

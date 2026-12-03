@@ -34,7 +34,8 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./locale/*.json": "./locale/*.json",
-    "./icon": "./icon.svg"
+    "./icon": "./icon.svg",
+    "./icon.png": "./icon.png"
   },
   "files": [
     "index.js",
@@ -48,6 +49,7 @@
     "ui/assets/*",
     "locale/*.json",
     "icon.svg",
+    "icon.png",
     "cordis.patch.yml",
     "server/*.py",
     "server/*.json",
