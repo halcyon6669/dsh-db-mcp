@@ -1637,6 +1637,199 @@ class NoDefaultSourceReachesTheTools(unittest.TestCase):
             self.assertNotIn("isDefault", source)
 
 
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class NoDefaultSchemaReachesTheTools(unittest.TestCase):
+    """A table name in two schemas must come back as a question, not a guess.
+
+    `engines` decides this, but only the tool layer turns that decision into a
+    refusal the model can read. A source pinned to nothing is the ordinary case
+    for a server that holds several schemas, and the old behaviour answered from
+    `public` — which describes the wrong table whenever the name is not there.
+
+    The connection is replaced rather than pointed at a real server: these cases
+    are about the answer, and a stub keeps them runnable on any machine.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "gauss",
+                    "name": "gauss",
+                    "kind": "gauss",
+                    "config": {"host": "127.0.0.1", "port": 15432, "database": "postgres"},
+                    "readOnly": True,
+                }
+            ],
+        }
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
+        self.saved_connect = main.engines.connect
+
+    def tearDown(self):
+        import os
+
+        main.engines.connect = self.saved_connect
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def _connection(self, answers, fail=()):
+        """A stub connection whose cursors answer the catalogue questions."""
+
+        class StubCursor:
+            def __init__(self, answers, fail):
+                self.answers = answers
+                self.fail = fail
+                self.executed = []
+                self.closed = False
+                self._rows = []
+
+            def execute(self, sql, params=None):
+                text = str(sql)
+                self.executed.append(text)
+                for needle in self.fail:
+                    if needle in text:
+                        raise RuntimeError(f"{needle} is not available")
+                for needle in sorted(self.answers, key=len, reverse=True):
+                    if needle in text:
+                        self._rows = list(self.answers[needle])
+                        return
+                self._rows = []
+
+            def fetchall(self):
+                return list(self._rows)
+
+            def fetchone(self):
+                return self._rows[0] if self._rows else None
+
+            def close(self):
+                self.closed = True
+
+        class StubConnection:
+            def __init__(self, answers, fail):
+                self.cursors = []
+
+                def make(_answers=answers, _fail=fail):
+                    cursor = StubCursor(_answers, _fail)
+                    self.cursors.append(cursor)
+                    return cursor
+
+                self.cursor = make
+
+        return StubConnection(answers, fail)
+
+    def _answer(self, connection):
+        main.engines.connect = lambda _profile, _password, **_kw: (connection, lambda: None)
+
+    def test_describe_table_asks_instead_of_reading_public(self):
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.describe_table("customer", "gauss")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("customer is in 2 schemas", payload["error"]["message"])
+        self.assertIn("archive, sales", payload["error"]["message"])
+        hint = payload["error"].get("hint") or ""
+        self.assertIn("pass it as 'schema'", hint)
+        self.assertNotIn("information_schema.columns", " ".join(two.cursors[0].executed))
+
+    def test_naming_the_schema_is_answerable(self):
+        two = self._connection({
+            "information_schema.tables": [("sales",), ("archive",)],
+            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
+        })
+        self._answer(two)
+        payload = main.describe_table("customer", "gauss", schema="sales")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["schema"], "sales")
+        self.assertEqual([column["name"] for column in payload["columns"]], ["id"])
+
+    def test_a_single_schema_answers_the_table_itself(self):
+        one = self._connection({
+            "information_schema.tables": [("sales",)],
+            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
+        })
+        self._answer(one)
+        payload = main.describe_table("customer", "gauss")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["schema"], "sales")
+
+    def test_get_ddl_follows_the_same_rule(self):
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.get_ddl("customer", "gauss")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("pass it as 'schema'", payload["error"].get("hint") or "")
+
+    def test_sample_rows_follows_the_same_rule(self):
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.sample_rows("customer", "gauss", limit=1)
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("archive, sales", payload["error"]["message"])
+
+    def test_discover_relations_asks_before_reading_one_schema_of_many(self):
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.discover_relations(datasource="gauss")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("did not name a schema", payload["error"]["message"])
+        self.assertIn("archive, sales", payload["error"]["message"])
+
+    def test_discover_relations_says_which_schema_it_read(self):
+        one = self._connection({
+            "information_schema.tables": [("sales",)],
+            "information_schema.table_constraints": [
+                ("t_order", "id", "t_customer", "id", "fk_order_customer"),
+            ],
+        })
+        self._answer(one)
+        payload = main.discover_relations(datasource="gauss")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["schema"], "sales")
+        self.assertEqual(payload["total"], 1)
+        self.assertFalse(payload["truncated"])
+
+    def test_a_pinned_profile_is_never_asked(self):
+        registry = {
+            "schemaVersion": 1,
+            "datasources": [
+                {
+                    "id": "gauss",
+                    "name": "gauss",
+                    "kind": "gauss",
+                    "config": {"host": "127.0.0.1", "port": 15432, "database": "postgres", "schema": "sales"},
+                    "readOnly": True,
+                }
+            ],
+        }
+        (Path(self.tmp.name) / "datasources.json").write_text(__import__("json").dumps(registry), encoding="utf-8")
+        pinned = self._connection({
+            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
+        })
+        self._answer(pinned)
+        payload = main.describe_table("customer", "gauss")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["schema"], "sales")
+        self.assertFalse(
+            any("information_schema.tables" in sql for sql in pinned.cursors[0].executed),
+            "a pinned source answers without consulting the catalogue",
+        )
+
+
 class ToolThreads(unittest.TestCase):
     """The tools must not run on the event loop.
 

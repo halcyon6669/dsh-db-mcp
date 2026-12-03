@@ -21,6 +21,38 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Breaking
+- **A table name that lives in several schemas is now a question, not a guess.**
+  `datasource` stopped having a default in 3.0.0; `schema` had the same problem one
+  level down and kept it. A source pointed at a whole server can hold the same table
+  name twice — a warehouse keeps `archive.customer` beside `sales.customer`, and
+  openGauss ships `dbe_perf` and `db4ai` next to the user's own work — while the
+  relation graph stores a bare table name. Every read therefore had to ask the
+  catalogue where the table lives, and the catalogue could answer "two": that
+  answer was thrown away, so the read fell through to `search_path`, which is
+  `public` for a fresh session. `describe_table`, `get_ddl` and `sample_rows`
+  described or sampled whichever table `public` held under that name — or reported
+  *table not found* for a table the graph insisted existed — and `discover_relations`
+  read `public` and imported its keys alone, so a source whose keys live in `sales`
+  came back with a graph that looked exactly like a schema with no foreign keys at
+  all. Measured on the sample openGauss source: 3 of 9 keys imported, the other 6
+  silently absent. The four tools now resolve the schema the way a `datasource` is
+  resolved: a named `schema` wins, then the source's pinned schema, then the
+  catalogue when exactly one schema holds the name. More than one and the call is
+  refused with `customer is in 2 schemas, and this call did not name one: archive,
+  sales` and a hint that tells the agent to ask which one is meant. For
+  `discover_relations` the refusal is `this call did not name a schema, and 2
+  schemas hold tables: …`, because the foreign-key statement reads one schema per
+  round trip by construction. Two behaviours are deliberately unchanged: a source
+  with a single schema answers itself with no extra question and no extra round
+  trip beyond the one lookup it already made, and `list_tables` still lists every
+  schema. Internal probes that cannot ask a human — the trace walk's entry
+  candidates, the catalog lookups behind `column_cost` and `propose_relation`, the
+  bundle refresh, and the alias preview — keep the old fallback, so an ambiguous
+  name degrades one step of a walk into a warning instead of failing the whole
+  call. (`server/engines.py`, `server/main.py`, `server/tracing.py`,
+  `dev/engines.test.py`, `dev/main.test.py`.)
+
 ### Added
 - **The plugin ships a PNG copy of its icon.** The card reads `icon` from the
   manifest, inlines the file and only accepts SVG, PNG, JPEG or WebP under 256 KiB,

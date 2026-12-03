@@ -1058,7 +1058,9 @@ def trace(
         key = _fold(table)
         if key not in described:
             try:
-                described[key] = engines.describe_table(profile, connection, table, None)
+                # The walk reports what it managed to read; an ambiguous table name
+                # must not stop it at the first step. ask=False keeps the fallback.
+                described[key] = engines.describe_table(profile, connection, table, None, ask=False)
             except engines.DbError:
                 described[key] = {}
         return described[key]

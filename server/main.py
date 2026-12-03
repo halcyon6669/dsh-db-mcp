@@ -362,7 +362,11 @@ def _unique_columns(
     if key in cache:
         return cache[key]
     try:
-        info = engines.describe_table(profile, connection, table, schema)
+        # Mining reads a list of candidate joins and orients each one. An
+        # ambiguous table name cannot be resolved here without asking, and asking
+        # would abort the whole batch over one table, so this one keeps the old
+        # fallback: the pair lands under `ambiguous` instead of vanishing.
+        info = engines.describe_table(profile, connection, table, schema, ask=False)
     except Exception:  # noqa: BLE001 - an unreadable table is just unknown
         cache[key] = set()
         return cache[key]
@@ -568,6 +572,12 @@ def describe_table(table: str, datasource: Optional[str] = None, schema: Optiona
 
     What joins this table to another is not here: call list_edges, which reports
     the relation graph for the whole datasource.
+
+    `schema` names the one to read. A source pointed at a whole server can hold
+    the same table name twice — `sales.customer` next to `archive.customer` — so a
+    call that names neither a schema nor a source pinned to one is answered from
+    the catalogue when exactly one schema holds the name, and refused with both
+    candidates otherwise. Ask which one the caller means rather than picking.
     """
     try:
         profile, (connection, close) = _open(datasource)
@@ -677,6 +687,12 @@ def discover_relations(datasource: Optional[str] = None, schema: Optional[str] =
 
     Engines without declared keys (or a schema where they were dropped) come back
     with nothing imported — that is the case propose_relation exists for.
+
+    The read covers exactly one schema, and the answer says which (`schema`), so a
+    source with keys in several schemas is not silently half-imported: name the
+    schema, or let a source with a single schema answer itself. A source with
+    several is refused with the list, because a graph that is missing two thirds
+    of the keys looks exactly like a schema that has none.
     """
     try:
         profile, (connection, close) = _open(datasource)
@@ -690,7 +706,16 @@ def discover_relations(datasource: Optional[str] = None, schema: Optional[str] =
         ] + [
             (r.get("refTable"), r.get("refColumn"), None) for r in (found.get("relations") or []) if isinstance(r, dict)
         ])
-        return {"ok": True, "datasource": _source(profile), **result}
+        # `found` carries the schema that was actually read, and whether the read
+        # hit its cap. Spreading it last means `import_edges` cannot hide them.
+        return {
+            "ok": True,
+            "datasource": _source(profile),
+            **result,
+            "schema": found.get("schema"),
+            "total": found.get("total"),
+            "truncated": found.get("truncated"),
+        }
     except Exception as error:  # noqa: BLE001
         return _error(error)
 
@@ -894,7 +919,7 @@ def feedback_relation(
                         cost = engines.column_cost(profile, connection, table, column)
                         indexed = cost.get("indexed")
                         row_estimate = cost.get("rowEstimate")
-                        described = engines.describe_table(profile, connection, table, None)
+                        described = engines.describe_table(profile, connection, table, None, ask=False)
                         unique = any(
                             bool(index.get("unique"))
                             and [str(part).casefold() for part in index.get("columns") or []]
@@ -1197,7 +1222,7 @@ def preview_aliases(
             allowed = set()
             for table in known:
                 try:
-                    info = engines.describe_table(profile, connection, table, None)
+                    info = engines.describe_table(profile, connection, table, None, ask=False)
                 except engines.DbError:
                     continue
                 for column in info.get("columns") or []:
@@ -1224,7 +1249,10 @@ def preview_aliases(
                         result.append(entry)
                         continue
                     try:
-                        info = engines.describe_table(profile, connection, table, None)
+                        # A preview annotates every declared column; an ambiguous
+                        # table must read the same way it always did rather than
+                        # turning the whole preview into one question.
+                        info = engines.describe_table(profile, connection, table, None, ask=False)
                     except engines.DbError as error:
                         entry["warning"] = f"stale — {error}"
                         result.append(entry)
@@ -1307,6 +1335,10 @@ def sample_rows(
 
     `limit` defaults to the panel's "rows per sample" setting (`limits.sampleRows`,
     20 out of the box). Naming a number overrides it up to `DB_MCP_MAX_ROWS_HARD`.
+
+    `schema` names the one to read; an ambiguous table name is refused with the
+    candidates rather than sampled from whichever schema `search_path` happens to
+    hold (see describe_table for the rule).
     """
     try:
         rows = _clamp_rows(limit, "sampleRows")
@@ -1377,6 +1409,10 @@ def get_ddl(table: str, datasource: Optional[str] = None, schema: Optional[str] 
 
     SQLite returns the statement recorded at creation time; PostgreSQL, MySQL
     and Oracle have theirs rebuilt from the column metadata.
+
+    The statement is qualified with the schema the table was found in, so an
+    ambiguous name is refused with the candidates rather than described from the
+    wrong one (see describe_table for the rule).
     """
     try:
         profile, (connection, close) = _open(datasource)
