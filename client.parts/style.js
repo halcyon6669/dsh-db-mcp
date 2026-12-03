@@ -1144,6 +1144,16 @@
         gap: 8px;
         min-height: 22px;
         padding: 0 2px;
+        /* The heading is the fold control: the arrow says so, and the whole row
+           is the hit area rather than a 14px triangle. */
+        cursor: pointer;
+        border-radius: 6px;
+      }
+      .dbmcp-tool-group-head:hover {
+        background: var(--dsw-alias-bg-layer-2);
+      }
+      .dbmcp-tool-group.is-folded .dbmcp-tool-group-name {
+        color: var(--dsw-alias-label-secondary);
       }
       .dbmcp-tool-group-name {
         margin: 0;

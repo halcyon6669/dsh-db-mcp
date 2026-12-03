@@ -185,6 +185,10 @@ window.__ModuleLoader__.load({
         'tools.group.trace': 'Following a value',
         'tools.group.scenes': 'Scenes and aliases',
         'tools.group.other': 'Other',
+      'tools.foldAll': 'Fold all',
+      'tools.foldAllHint': 'Fold every group on this card',
+      'tools.unfoldAll': 'Unfold all',
+      'tools.unfoldAllHint': 'Open every group on this card',
       'tools.enable': 'Turn on',
       'tools.disable': 'Turn off',
       'tools.rows': 'rows',
@@ -972,6 +976,10 @@ window.__ModuleLoader__.load({
         'tools.group.trace': '按值追踪',
         'tools.group.scenes': '场景与别名',
         'tools.group.other': '其他',
+      'tools.foldAll': '折叠全部',
+      'tools.foldAllHint': '把这页上的分组全部收起',
+      'tools.unfoldAll': '展开全部',
+      'tools.unfoldAllHint': '把这页上的分组全部展开',
       'tools.enable': '打开',
       'tools.disable': '关掉',
       'tools.rows': '行',
@@ -2814,6 +2822,16 @@ window.__ModuleLoader__.load({
         gap: 8px;
         min-height: 22px;
         padding: 0 2px;
+        /* The heading is the fold control: the arrow says so, and the whole row
+           is the hit area rather than a 14px triangle. */
+        cursor: pointer;
+        border-radius: 6px;
+      }
+      .dbmcp-tool-group-head:hover {
+        background: var(--dsw-alias-bg-layer-2);
+      }
+      .dbmcp-tool-group.is-folded .dbmcp-tool-group-name {
+        color: var(--dsw-alias-label-secondary);
       }
       .dbmcp-tool-group-name {
         margin: 0;
@@ -7761,6 +7779,13 @@ function groupTables(tables) {
       const [http, setHttp] = React.useState(null)
       const [clients, setClients] = React.useState(null)
       const [tools, setTools] = React.useState(null)
+      /* Which groups are folded shut, by group id. Remembered the way the
+         datasource groups are, so a reader who only cares about the graph does
+         not scroll past four other headings on every visit; the folding itself
+         is local to this card and never reaches the Host. */
+      const [toolsFolded, setToolsFolded] = React.useState(() =>
+        Array.isArray(savedPanel.toolsFolded) ? savedPanel.toolsFolded.map((id) => String(id)) : [],
+      )
       const [portDraft, setPortDraft] = React.useState('')
       const [clientBusy, setClientBusy] = React.useState('')
       /* Page A — the relation graph. One datasource at a time, every edge it
@@ -9763,6 +9788,32 @@ function groupTables(tables) {
                     ? t('tools.group.scenes')
                     : t('tools.group.other')
 
+      /* A folded group keeps its heading — the switch, the name and the count
+         all stay readable, which is the whole point of folding one: the reader
+         is saying "I know what is in there, leave it alone". */
+      const toggleToolGroupFolded = (id) => {
+        const next = toolsFolded.includes(id)
+          ? toolsFolded.filter((item) => item !== id)
+          : toolsFolded.concat(id)
+        setToolsFolded(next)
+        writePanel({ toolsFolded: next })
+      }
+
+      /* Six sections, one arrow each, was still six clicks to put the card away
+         at the end of the day. These two are the same move over the whole list:
+         fold every heading, or open every heading — an id that is already in the
+         state it asks for is left alone, so the result is the stated one rather
+         than a toggle of the first section that happened to differ. */
+      const toolGroupIds = (Array.isArray(tools && tools.groups) && tools.groups.length ? tools.groups : []).map(
+        (group) => String(group.id),
+      )
+
+      const setEveryToolGroupFolded = (folded) => {
+        const next = folded ? toolGroupIds : []
+        setToolsFolded(next)
+        writePanel({ toolsFolded: next })
+      }
+
       /** Declared groups plus any group that a source already carries. */
       const groupNames = (() => {
         const seen = new Set()
@@ -10935,6 +10986,39 @@ function groupTables(tables) {
               { className: 'dbmcp-pill' },
               `${tools && tools.tools ? tools.tools.filter((tool) => tool.enabled !== false).length : 0} / ${tools && tools.tools ? tools.tools.length : 0}`,
             ),
+            /* Reachable from the title row because it is about the card, not
+               about one section: a reader who wants a short page should not have
+               to find six arrows first. It appears once there are two sections
+               to fold — with one, the arrow on that heading is the whole list. */
+            actions:
+              toolGroupIds.length > 1
+                ? [
+                    h(
+                      'button',
+                      {
+                        key: 'fold',
+                        type: 'button',
+                        className: 'dbmcp-btn is-small is-plain',
+                        title: t('tools.foldAllHint'),
+                        onClick: () => setEveryToolGroupFolded(true),
+                        disabled: toolGroupIds.every((id) => toolsFolded.includes(id)),
+                      },
+                      t('tools.foldAll'),
+                    ),
+                    h(
+                      'button',
+                      {
+                        key: 'unfold',
+                        type: 'button',
+                        className: 'dbmcp-btn is-small is-plain',
+                        title: t('tools.unfoldAllHint'),
+                        onClick: () => setEveryToolGroupFolded(false),
+                        disabled: toolGroupIds.every((id) => !toolsFolded.includes(id)),
+                      },
+                      t('tools.unfoldAll'),
+                    ),
+                  ]
+                : null,
           },
           /* Which tools are switched off is a DSH-agent decision, made by the
              plugin before it publishes. Standalone the list is still worth
@@ -10949,12 +11033,29 @@ function groupTables(tables) {
           ).map((group) => {
             const members = (tools && tools.tools ? tools.tools : []).filter((tool) => group.tools.includes(tool.name))
             const on = members.filter((tool) => tool.enabled !== false).length
+            const folded = toolsFolded.includes(group.id)
             return h(
               'section',
-              { key: group.id, className: 'dbmcp-tool-group' },
+              { key: group.id, className: folded ? 'dbmcp-tool-group is-folded' : 'dbmcp-tool-group' },
               h(
                 'header',
-                { className: 'dbmcp-tool-group-head' },
+                {
+                  className: 'dbmcp-tool-group-head',
+                  onClick: () => toggleToolGroupFolded(group.id),
+                },
+                h('button', {
+                  type: 'button',
+                  className: 'dbmcp-fold' + (folded ? '' : ' is-open'),
+                  'aria-expanded': !folded,
+                  'aria-label': groupLabel(group.id),
+                  title: folded ? t('group.expand') : t('group.collapse'),
+                  /* The header folds; this button is the same action stated
+                     where a keyboard or a screen reader can find it. */
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    toggleToolGroupFolded(group.id)
+                  },
+                }),
                 standalone
                   ? null
                   : h(Switch, {
@@ -10971,10 +11072,12 @@ function groupTables(tables) {
                 h('h4', { className: 'dbmcp-tool-group-name' }, groupLabel(group.id)),
                 h('span', { className: 'dbmcp-tool-group-count' }, `${on} / ${members.length}`),
               ),
-              h(
-                'div',
-                { className: 'dbmcp-tools' },
-                members.map((tool) =>
+              folded
+                ? null
+                : h(
+                    'div',
+                    { className: 'dbmcp-tools' },
+                    members.map((tool) =>
                   h(
                     'div',
                     {

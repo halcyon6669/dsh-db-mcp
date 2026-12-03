@@ -1222,6 +1222,59 @@ check(
     /HTTP endpoint still sees every tool/.test(source) &&
     /接入 HTTP 端点的客户端仍然能看到全部工具/.test(source),
 )
+/* Six headings and twenty-one rows is a page you scroll rather than read. A
+   folded group keeps its switch, its name and its count — those are what a
+   reader checks without opening it — and drops only the rows. Folding is a
+   browser preference, never a Host setting, so it lives in the panel store. */
+check(
+  'tools card: a folded group drops its rows and keeps its heading',
+  /const folded = toolsFolded\.includes\(group\.id\)/.test(toolsCard) &&
+    /folded\s*\n?\s*\? null\s*\n?\s*: h\(/.test(toolsCard),
+  (toolsCard.match(/const folded = [^\n]*/) || [''])[0],
+)
+check(
+  'tools card: the heading itself is the fold control',
+  /className: 'dbmcp-tool-group-head',\s*\n\s*onClick: \(\) => toggleToolGroupFolded\(group\.id\)/.test(toolsCard) &&
+    /className: 'dbmcp-fold' \+ \(folded \? '' : ' is-open'\)/.test(toolsCard) &&
+    /'aria-expanded': !folded/.test(toolsCard),
+)
+check(
+  'tools card: folding does not reach the Host',
+  /const toggleToolGroupFolded = \(id\) => \{[\s\S]{0,320}writePanel\(\{ toolsFolded: next \}\)/.test(source) &&
+    !/toolsFolded[\s\S]{0,120}apiPost/.test(source),
+)
+check(
+  'tools card: the folded groups come back after a reload',
+  /const \[toolsFolded, setToolsFolded\] = React\.useState\(\(\) =>\s*\n\s*Array\.isArray\(savedPanel\.toolsFolded\)/.test(source),
+)
+check(
+  'tools card: a folded group dims its name',
+  /\.dbmcp-tool-group\.is-folded \.dbmcp-tool-group-name \{[^}]*label-secondary/.test(
+    source.slice(source.indexOf('      .dbmcp-tool-group {'), source.indexOf('      .dbmcp-tool {')),
+  ),
+)
+/* One arrow per section still meant six clicks to put the card away, so the
+   title row carries the same move over the whole list. Two buttons rather than
+   one toggle: "fold all" while everything is open and "unfold all" while a
+   single section is open are different promises, and a toggle would have to
+   pick one of them to be wrong about. */
+check(
+  'tools card: the whole card can be folded and unfolded at once',
+  /const setEveryToolGroupFolded = \(folded\) => \{\s*\n\s*const next = folded \? toolGroupIds : \[\]/.test(source) &&
+    /t\('tools\.foldAll'\)/.test(source) &&
+    /t\('tools\.unfoldAll'\)/.test(source) &&
+    /tools\.foldAllHint/.test(source) &&
+    /tools\.unfoldAllHint/.test(source),
+)
+check(
+  'tools card: each bulk button is off while its state already holds',
+  /disabled: toolGroupIds\.every\(\(id\) => toolsFolded\.includes\(id\)\)/.test(source) &&
+    /disabled: toolGroupIds\.every\(\(id\) => !toolsFolded\.includes\(id\)\)/.test(source),
+)
+check(
+  'tools card: the bulk buttons live in the title row',
+  /const renderTools = \(\) =>[\s\S]{0,900}actions:\s*\n\s*toolGroupIds\.length > 1/.test(source),
+)
 
 check(
   'import filter matches name/host/user',

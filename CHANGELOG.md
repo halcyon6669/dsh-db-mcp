@@ -67,9 +67,19 @@ report of each version in more detail.
   *Other* section, because a missing row and a broken switch look identical from the
   page. `dev/tool-groups.test.mjs` pins both directions — every published tool is
   declared, every declared tool is published — so a tool added to the Python server
-  without a home fails the build instead of quietly disappearing from the page.
+  without a home fails the build instead of quietly disappearing from the page. A
+  section also folds: its heading carries the arrow the datasource groups already
+  used, the whole heading is the hit area, and folding drops only the rows — the
+  switch, the name and the `5 / 8` count stay, because those are what a reader checks
+  without opening it. The folded set is a browser preference stored beside the tab
+  and the search text, never a Host setting, so collapsing a section does not touch
+  what the server offers. The card's title row carries **折叠全部 / 展开全部** as well:
+  one arrow per section still meant six clicks to put the card away, and a reader
+  who wants a short page should not have to find six headings first. The two
+  buttons keep their own state — each is disabled while what it asks for already
+  holds — so neither ever reads as a working control that does nothing.
   (`src/tools.js`, `src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
-  `client.parts/style.js`, `dev/tool-groups.test.mjs`.)
+  `client.parts/style.js`, `dev/tool-groups.test.mjs`, `dev/render.test.mjs`.)
 - **The plugin ships a PNG copy of its icon.** The card reads `icon` from the
   manifest, inlines the file and only accepts SVG, PNG, JPEG or WebP under 256 KiB,
   so `icon.svg` was the only form the artwork existed in — awkward for anything that
