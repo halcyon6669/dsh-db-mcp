@@ -2368,6 +2368,20 @@ check(
   'trace page: the entry node is marked as the start and can be changed',
   /trace\.root/.test(source) && /trace\.changeEntry/.test(source) && /traceDetailNode/.test(traceCard),
 )
+// `entry_candidates` explains each place the value turned up — "primary key",
+// "a declared join points here". The engine computed it and the panel discarded
+// it, which left "this value lives in 3 places" with no way to choose between
+// them except by guessing.
+check(
+  'trace page: each entry candidate says why it is a candidate',
+  /candidateReason\(t, item\.reason\)/.test(traceCard) &&
+    /const candidateReason = \(t, reason\) =>/.test(source) &&
+    /value === 'primary key'\) return t\('trace\.whyPrimaryKey'\)/.test(source) &&
+    /value === 'an edge of the relation graph points here'\) return t\('trace\.whyEdge'\)/.test(source) &&
+    /'trace\.whyEdge': 'a declared join points here'/.test(source) &&
+    /'trace\.whyEdge': '有一条已确认的连接指向这里'/.test(source) &&
+    /dbmcp-trace-candidate-why/.test(source),
+)
 check(
   'trace page: a table already read upstream is not drawn a second time',
   /dbmcp-trace-node is-/.test(traceCard) &&
@@ -2484,12 +2498,33 @@ check(
 )
 check(
   'copy: verdicts and fanout never leak internal words',
-  /const verdictText = \(verdict\) =>/.test(source) &&
-    /verdict === 'too_many'\s*\n?\s*\? t\('verdict\.tooMany'\)/.test(source) &&
-    /fmt\(t\('notice\.verdict'\), \{ verdict: verdictText\(verdict\) \}\)/.test(source) &&
+  /const verdictText = \(verdict, reason\) =>/.test(source) &&
+    /verdict === 'too_many'\s*\n?\s*\? tooManyText\(reason\)/.test(source) &&
+    /fmt\(t\('notice\.verdict'\), \{ verdict: verdictText\(verdict, reason\) \}\)/.test(source) &&
     /'graph\.fanout': '\{value\} row\(s\) per value on average'/.test(source) &&
     /cost\.indexed === true \|\| cost\.indexed === false\) parts\.push\(edgeIndexLabel/.test(source) &&
     !/'graph\.fanout': '扇出/.test(source),
+)
+// All three reject reasons are filed under the one `too_many` verdict, so the
+// verdict alone used to read "Flagged: too many rows" whatever the reader had
+// actually decided — a complaint about the database instead of the decision.
+check(
+  'copy: a rejected step names the reason, with the row count as evidence',
+  /const tooManyText = \(reason\) =>/.test(source) &&
+    /reason === 'wrong_column'[\s\S]{0,80}t\('verdict\.tooManyWrongColumn'\)/.test(source) &&
+    /reason === 'needs_condition'[\s\S]{0,80}t\('verdict\.tooManyNeedsCondition'\)/.test(source) &&
+    /reason === 'not_unique'[\s\S]{0,80}t\('verdict\.tooManyNotUnique'\)/.test(source) &&
+    /'verdict\.tooManyWrongColumn': 'Flagged: wrong column \(matched too many rows\)'/.test(source) &&
+    /'verdict\.tooManyWrongColumn': '已标记：连错列（命中过多）'/.test(source) &&
+    /'verdict\.tooMany': 'Flagged: too many rows'/.test(source),
+)
+// A saved edge remembers why it stopped being trusted; the same reason the
+// toast now names has to appear on the row too, or the two disagree.
+check(
+  'graph: an edge stopped by a rejection leads with the reason, not the symptom',
+  /fmt\(t\('graph\.verdictTooManyReason'\), \{ reason \}\)/.test(source) &&
+    /'graph\.verdictTooManyReason': '\{reason\} \(matched too many rows\)'/.test(source) &&
+    /'graph\.verdictTooManyReason': '\{reason\}（命中过多）'/.test(source),
 )
 check(
   'trace page: a table outside the scene says so and can be folded in',

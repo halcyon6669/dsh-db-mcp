@@ -51,6 +51,22 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Fixed
+- **A rejected step now says what you decided, not just how many rows came back.**
+  All three reject reasons (`wrong_column`, `needs_condition`, `not_unique`) are
+  filed under the one `too_many` verdict, so the toast read *Flagged: too many
+  rows* whatever had just been picked — a complaint about the database where the
+  reader expected confirmation of their own decision. The verdict line now leads
+  with the reason and keeps the row count as evidence: *Flagged: wrong column
+  (matched too many rows)*. The saved-edge line on the relation page follows the
+  same order, so a row and the toast that produced it no longer disagree.
+- **Each entry candidate says why it is a candidate.** `entry_candidates` already
+  returns a `reason` per column — *primary key*, *an edge of the relation graph
+  points here*, *indexed, and the name looks like a key* — and the trace page
+  threw it away, leaving *this value lives in 3 places* with nothing to choose
+  between them but a guess. The reason now sits beside the column name, and the
+  five reasons the engine produces are translated rather than shown in English
+  inside an otherwise Chinese page. A reason added later still comes through
+  untranslated instead of disappearing.
 - **A DBeaver connection whose JDBC URL holds a bare `%` no longer blanks the whole
   import list.** `parseJdbcUrl` decoded the user, the password, the query values and
   the database name with a bare `decodeURIComponent`, which throws `URIError: URI

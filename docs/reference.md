@@ -365,6 +365,14 @@ call, so changing it applies to the next statement without a restart.
 `disabledTools` lists tool names without the `mcp__db__` prefix (for example `["get_ddl"]`):
 those are left out of the agent's registry, while the Python server keeps serving them over
 stdio and HTTP.
+Saving a new list publishes it by restarting the tool bridge, and the save returns before
+that restart finishes — the registry is stale for the few seconds it takes (roughly 4s on
+this machine, of which ~700ms is the Python server coming back up). A tool disabled in that
+window is still callable, and one just re-enabled stays hidden. This is deliberate: the
+write is fire-and-forget (`void bridge.restart().catch(() => {})` next to the settings save)
+because the alternative is every settings save blocking on a multi-second restart, and the
+panel would look hung. The visible consequence is that "Restart MCP" is still the honest way
+to be sure a tool list took effect now.
 `allowWrite` counts only when it is exactly `true`; `httpEnabled` defaults to `true`, and
 `httpPort` must fall between 1024 and 65535 (the server moves to the next free port when
 Windows refuses the requested one, and the panel shows the port actually in use).

@@ -3127,6 +3127,13 @@
         flex-wrap: wrap;
         padding: 6px 0;
       }
+      /* The "why this column" tail inside a candidate chip. It is the second
+         thing the reader wants after the column name, so it stays on the same
+         line and only recedes in weight — dimmer than the name, not tiny. */
+      .dbmcp-trace-candidate-why {
+        opacity: 0.72;
+        font-weight: 400;
+      }
       .dbmcp-trace-tools {
         flex-wrap: wrap;
         row-gap: 4px;

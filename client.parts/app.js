@@ -167,6 +167,29 @@
     }
 
     /**
+     * Why the engine offered this column as a place to start a trace.
+     *
+     * `entry_candidates` returns a fixed set of English reasons ("primary key",
+     * "an edge of the relation graph points here", …). They are a closed set, so
+     * they are translated here rather than carried as codes; anything the engine
+     * adds later still shows through untranslated, which is the honest default.
+     *
+     * The keys are spelled out at their call sites on purpose: the dictionary
+     * guard in dev/i18n.test.mjs finds a translated key by looking for a literal
+     * translation call in the source, so a key that only ever appears as a table
+     * value would be reported as dead copy.
+     */
+    const candidateReason = (t, reason) => {
+      const value = String(reason || '').trim()
+      if (value === 'named by the caller') return t('trace.whyNamed')
+      if (value === 'an edge of the relation graph points here') return t('trace.whyEdge')
+      if (value === 'primary key') return t('trace.whyPrimaryKey')
+      if (value === 'indexed, and the name looks like a key') return t('trace.whyIndexedKey')
+      if (value === 'indexed') return t('trace.whyIndexed')
+      return value
+    }
+
+    /**
      * Localized sentence for one backend machine code, or '' when this build has
      * never heard of it.
      *
@@ -3941,12 +3964,27 @@ function groupTables(tables) {
       }
 
       /* A verdict is an internal token; a reader should see what it meant, not
-         the word "ok" or "too_many". */
-      const verdictText = (verdict) =>
+         the word "ok" or "too_many".
+
+         `too_many` is the verdict all three reject reasons share, so on its own
+         it reads as "the system found too many rows" — a complaint about the
+         database rather than a decision the reader just made. When a reason
+         came with it, say the reason and keep the row count as the parenthetical
+         evidence: "wrong column (matched too many rows)". */
+      const tooManyText = (reason) =>
+        reason === 'wrong_column'
+          ? t('verdict.tooManyWrongColumn')
+          : reason === 'needs_condition'
+            ? t('verdict.tooManyNeedsCondition')
+            : reason === 'not_unique'
+              ? t('verdict.tooManyNotUnique')
+              : t('verdict.tooMany')
+
+      const verdictText = (verdict, reason) =>
         verdict === 'ok'
           ? t('verdict.ok')
           : verdict === 'too_many'
-            ? t('verdict.tooMany')
+            ? tooManyText(reason)
             : verdict === 'missing'
               ? t('verdict.missing')
               : verdict === 'irrelevant'
@@ -3957,7 +3995,7 @@ function groupTables(tables) {
         graphAction(
           '/relations/feedback',
           { edge_id: edge.id, verdict, reason: reason || undefined },
-          fmt(t('notice.verdict'), { verdict: verdictText(verdict) }),
+          fmt(t('notice.verdict'), { verdict: verdictText(verdict, reason) }),
         )
 
       const saveCondition = (edge, condition) =>
@@ -4600,7 +4638,7 @@ function groupTables(tables) {
             setNotice({ message: failureText(t, failure, 'feedback failed'), isError: true })
             return
           }
-          setNotice({ message: fmt(t('notice.verdict'), { verdict: verdictText(verdict) }), isError: false })
+          setNotice({ message: fmt(t('notice.verdict'), { verdict: verdictText(verdict, reason) }), isError: false })
           setTraceOpen('')
           await runTrace()
         } catch (error) {
@@ -6326,7 +6364,6 @@ function groupTables(tables) {
       const edgeReason = (edge) => {
         const failure = edge.stats && edge.stats.lastFailure
         if (!failure) return null
-        const verdict = failure.verdict === 'too_many' ? t('graph.verdictTooMany') : failure.verdict === 'missing' ? t('graph.verdictMissing') : failure.verdict
         const reason = failure.reason
           ? failure.reason === 'wrong_column'
             ? t('graph.reasonWrongColumn')
@@ -6336,13 +6373,25 @@ function groupTables(tables) {
                 ? t('graph.reasonNotUnique')
                 : failure.reason
           : ''
+        /* `too_many` is the verdict all three reject reasons are filed under, so
+           "matched too many rows (wrong column)" leads with the symptom and
+           leaves the decision in brackets. The decision is the thing the reader
+           made; the row count is only its evidence. */
+        const line =
+          failure.verdict === 'too_many'
+            ? reason
+              ? fmt(t('graph.verdictTooManyReason'), { reason })
+              : t('graph.verdictTooMany')
+            : reason
+              ? fmt(t('graph.failedBecause'), {
+                  verdict: failure.verdict === 'missing' ? t('graph.verdictMissing') : failure.verdict,
+                  reason,
+                })
+              : failure.verdict === 'missing'
+                ? t('graph.verdictMissing')
+                : failure.verdict
         const when = failure.at ? ` ${fmt(t('graph.when'), { at: localClock(failure.at) })}` : ''
-        return h(
-          'p',
-          { className: 'dbmcp-hint dbmcp-edge-why' },
-          reason ? fmt(t('graph.failedBecause'), { verdict, reason }) : verdict,
-          when,
-        )
+        return h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, line, when)
       }
 
       /** The confirmation record: who moved this edge and when. */
@@ -8757,6 +8806,11 @@ function groupTables(tables) {
                       onClick: () => void runTrace(undefined, { table: item.table, column: item.column }),
                     },
                     `${item.table}.${item.column}${typeof item.matches === 'number' ? ` · ${fmt(t('trace.rows'), { n: item.matches })}` : ''}`,
+                    /* The engine already says why this column is a candidate
+                       ("primary key", "an edge of the relation graph points
+                       here", …). It was computed and thrown away, leaving the
+                       reader to guess why the value turned up here. */
+                    item.reason ? h('span', { className: 'dbmcp-trace-candidate-why' }, ` — ${candidateReason(t, item.reason)}`) : null,
                   ),
                 ),
               )
