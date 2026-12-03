@@ -470,41 +470,154 @@ def qualified(profile: dict, table: str, exact: bool = False, schema: str | None
     return quote(kind, table)
 
 
-def table_schema(profile: dict, connection, table: str) -> str | None:
-    """Which schema holds `table`, when the profile does not say.
+def ambiguous_schema(table: str, candidates: list[str]) -> DbError:
+    """The refusal for "this table name lives in more than one schema".
+
+    Shaped like the datasource refusal (`store.resolve`): the message states the
+    fact and the count, the hint says what to do about it and lists the choices.
+    A caller that reaches this never got a read it could trust — `sales.customer`
+    and `archive.customer` are different tables, and quietly picking one is how a
+    read lands on the empty copy.
+    """
+    listed = ", ".join(candidates)
+    return DbError(
+        "user_error",
+        f"{table} is in {len(candidates)} schemas, and this call did not name one: {listed}",
+        f"ask which schema holds the table the caller means, then pass it as 'schema'; "
+        f"candidates: {listed}",
+    )
+
+
+def table_schemas(profile: dict, connection, table: str) -> list[str]:
+    """Every schema that holds a table of this name, in catalogue order.
 
     A datasource pointed at a whole server can hold the same table name in
     several schemas: openGauss ships `dbe_perf` and `db4ai` next to the user's
-    own work. The relation graph stores a bare table name, so every read of one
-    table has to ask the catalogue where it lives — otherwise the statement goes
-    to `search_path`, which is `public` for a fresh session, and a table in
-    `sales` comes back as "table not found" while the graph insists it exists.
+    own work, and a warehouse often keeps an `archive` copy beside the live one.
+    The relation graph stores a bare table name, so every read of one table has
+    to ask the catalogue where it lives — otherwise the statement goes to
+    `search_path`, which is `public` for a fresh session, and a table in `sales`
+    comes back as "table not found" while the graph insists it exists.
 
-    An ambiguous name (same table in two schemas) stays unresolved and the
-    caller falls back to the profile's schema, which is the old behaviour.
+    One candidate is an answer; two are a question (see `ambiguous_schema`).
     """
     config = profile.get("config") or {}
     if config.get("schema"):
-        return None  # the profile already pins the schema
+        return []  # the profile already pins the schema
     kind = profile.get("kind")
+    if kind == "mysql":
+        database = config.get("database")
+        return [str(database)] if database else []
+    if kind not in PG_LIKE:
+        return []
+    cursor = connection.cursor()
+    try:
+        cursor.execute(
+            "select distinct table_schema from information_schema.tables "
+            "where table_name = %s and table_schema not in ('pg_catalog','information_schema') "
+            "order by table_schema",
+            (str(table),),
+        )
+        return [str(row[0]) for row in cursor.fetchall() if row and row[0]]
+    except Exception:  # noqa: BLE001 - a catalogue that cannot answer
+        return []
+    finally:
+        cursor.close()
+
+
+def table_schema(profile: dict, connection, table: str) -> str | None:
+    """Which schema holds `table`, or None when the catalogue cannot say.
+
+    The tolerant form of `table_schemas`: it answers only when exactly one schema
+    holds the name. Callers that can ask the user (the tools) use
+    `pick_schema` instead; the tracing probes cannot ask, so an ambiguous name
+    keeps the old behaviour of falling back to the profile's schema.
+    """
+    candidates = table_schemas(profile, connection, table)
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def pick_schema(profile: dict, connection, table: str, schema: str | None = None,
+                ask: bool = True) -> str | None:
+    """The schema a read of one table must use, asking rather than guessing.
+
+    `schema` wins, then the profile's pinned schema, then the catalogue. Two
+    candidates and no answer is a `user_error` naming both: asking is cheaper
+    than reading the wrong table. `ask=False` is for internal probes, which must
+    degrade to the old fallback instead of failing a whole walk.
+    """
+    chosen = schema or (profile.get("config") or {}).get("schema") or None
+    if chosen:
+        return chosen
+    candidates = table_schemas(profile, connection, table)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1 and ask:
+        raise ambiguous_schema(table, candidates)
+    return None
+
+
+def scan_schema(profile: dict, connection, schema: str | None) -> str | None:
+    """Which schema a whole-schema read (foreign keys) must use.
+
+    The same rule as `pick_schema`, one level up: a named or pinned schema wins,
+    a source with exactly one schema holding tables answers itself, and a source
+    with several asks. Before this, the read quietly defaulted to `public` and
+    every foreign key of every other schema was silently absent from the graph.
+    """
+    kind = profile.get("kind")
+    config = profile.get("config") or {}
+    chosen = schema or config.get("schema") or None
+    if chosen:
+        return chosen
+    if kind == "sqlite":
+        return None
+    if kind == "oracle":
+        # Oracle has no schema list to offer: the owner is the user.
+        return None
     if kind == "mysql":
         database = config.get("database")
         return str(database) if database else None
     if kind not in PG_LIKE:
         return None
+    candidates = user_schemas(profile, connection)
+    if len(candidates) == 1:
+        return candidates[0]
+    if len(candidates) > 1:
+        listed = ", ".join(candidates)
+        raise DbError(
+            "user_error",
+            f"this call did not name a schema, and {len(candidates)} schemas hold tables: {listed}",
+            f"ask which schema to read the foreign keys from, then pass it as 'schema'; "
+            f"configured: {listed}",
+        )
+    return None
+
+
+def user_schemas(profile: dict, connection) -> list[str]:
+    """The schemas that hold at least one table.
+
+    `information_schema.schemata` is not the right list: on openGauss it also
+    reports `dbe_perf`, `db4ai` and friends, so "this source has one schema"
+    would never be true and every call would be asked a pointless question.
+    Listing the schemas that actually hold a table describes the choices the
+    caller can pick from.
+    """
+    if profile.get("kind") not in PG_LIKE:
+        return []
     cursor = connection.cursor()
     try:
         cursor.execute(
             "select distinct table_schema from information_schema.tables "
-            "where table_name = %s and table_schema not in ('pg_catalog','information_schema')",
-            (str(table),),
+            "where table_schema not in ('pg_catalog','information_schema') "
+            "and table_schema not like 'pg\\_%' "
+            "order by table_schema"
         )
-        owners = [row[0] for row in cursor.fetchall() if row and row[0]]
+        return [str(row[0]) for row in cursor.fetchall() if row and row[0]]
     except Exception:  # noqa: BLE001 - a catalogue that cannot answer
-        return None
+        return []
     finally:
         cursor.close()
-    return str(owners[0]) if len(owners) == 1 else None
 
 
 def _limit_clause(kind: str, limit: int) -> str:
@@ -2145,7 +2258,7 @@ def _oracle_catalog_name(cursor, owner: str | None, table: str) -> str:
 
 
 def describe_table(profile: dict, connection, table: str, schema: str | None,
-                   timeout_ms: int | None = None) -> dict:
+                   timeout_ms: int | None = None, ask: bool = True) -> dict:
     # A refresh passes the slice of its budget this one table may use. Apply it
     # through the engine's native mechanism before the first statement; callers
     # that do not pass one keep the connection's existing statement limit.
@@ -2153,11 +2266,11 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
         set_statement_timeout(profile, connection, timeout_ms)
     kind = profile.get("kind")
     config = profile.get("config") or {}
-    effective = schema or config.get("schema") or None
-    if effective is None and kind in PG_LIKE:
-        # A server-level source can hold the same table in several schemas; ask
-        # the catalogue rather than relying on search_path (see `table_schema`).
-        effective = table_schema(profile, connection, table)
+    # A server-level source can hold the same table in several schemas; ask the
+    # catalogue rather than relying on search_path (see `pick_schema`). A call
+    # that may talk to the caller gets a question when the name is ambiguous; a
+    # probe that cannot ask keeps the old fallback.
+    effective = pick_schema(profile, connection, table, schema, ask=ask)
     columns: list[dict] = []
     primary: list[str] = []
     owner: str | None = None
@@ -2294,7 +2407,7 @@ def column_cost(profile: dict, connection, table: str, column: str, schema: str 
     rather than "fine".
     """
     try:
-        info = describe_table(profile, connection, table, schema)
+        info = describe_table(profile, connection, table, schema, ask=False)
     except DbError:
         return {"indexed": None, "rowEstimate": None}
     estimate = info.get("rowEstimate")
@@ -2319,7 +2432,7 @@ def indexed_columns(profile: dict, connection, table: str, schema: str | None = 
     which ones are indexed keeps that cheap.
     """
     try:
-        info = describe_table(profile, connection, table, schema)
+        info = describe_table(profile, connection, table, schema, ask=False)
     except DbError:
         return set()
     covered: set[str] = {name for name in (info.get("primaryKey") or [])}
@@ -2379,7 +2492,8 @@ def _relations_sql(kind: str) -> tuple[str, bool]:
     return "", False
 
 
-def list_relations(profile: dict, connection, schema: str | None, limit: int = 500) -> dict:
+def list_relations(profile: dict, connection, schema: str | None, limit: int = 500,
+                   ask: bool = True) -> dict:
     """Every foreign key in one schema, as flat rows ready to become joins.
 
     Internal: the relation graph (`relations.discover`) calls this to import what
@@ -2389,7 +2503,14 @@ def list_relations(profile: dict, connection, schema: str | None, limit: int = 5
     """
     kind = profile.get("kind")
     config = profile.get("config") or {}
-    effective = schema or config.get("schema") or None
+    # The statement below reads exactly one schema, so an unnamed schema used to
+    # fall back to `public` and every key of every other schema went missing.
+    # `scan_schema` asks instead (see the note there); a source with one schema
+    # answers itself.
+    if ask:
+        effective = scan_schema(profile, connection, schema)
+    else:
+        effective = schema or config.get("schema") or None
     owner = effective or (config.get("database") if kind == "mysql" else "public")
     if kind == "oracle":
         owner = (effective or config.get("user") or "").upper() or None
@@ -2532,7 +2653,10 @@ def entry_candidates(
     tracing fail on exactly the schemas somebody bothered to describe.
     """
     try:
-        info = describe_table(profile, connection, table, schema)
+        # An ambiguous name here means "this probe could not locate the table":
+        # the caller is a walk that reports what it managed to read, so ask=False
+        # keeps the old fallback instead of failing the whole trace.
+        info = describe_table(profile, connection, table, schema, ask=False)
     except DbError:
         return []
     columns = info.get("columns") or []
@@ -3140,7 +3264,7 @@ def sample_rows(profile: dict, connection, table: str, limit: int, schema: str |
     elif owner is None and kind in PG_LIKE:
         # A server-level source may hold the table in a schema other than the
         # session's search_path; the bare name would look in `public` only.
-        owner = table_schema(profile, connection, table)
+        owner = pick_schema(profile, connection, table, schema)
     sql = f"SELECT * FROM {qualified(profile, table, exact=True, schema=owner)}{_limit_clause(kind, limit)}"
     result = execute_sql(profile, connection, sql, limit)
     result["table"] = table

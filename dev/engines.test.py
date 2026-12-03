@@ -1328,6 +1328,163 @@ class TableSchemaLookup(unittest.TestCase):
         self.assertEqual(plain.executed, ["set search_path to public"])
 
 
+class SchemaQuestions(unittest.TestCase):
+    """An unnamed schema is answered by the catalogue, or asked about.
+
+    This is the schema half of what `store.resolve` does for datasources: one
+    candidate is an answer, several are a question. Picking one of several is how
+    a read lands on `archive.customer` while the caller meant `sales.customer` —
+    both exist, both answer `describe_table`, and only one has the rows.
+    """
+
+    def unpinned(self, kind: str) -> dict:
+        source = profile(kind)
+        source["config"].pop("schema", None)
+        return source
+
+    def test_one_candidate_answers_itself(self):
+        cursor = RoutingCursor({"information_schema.tables": [("sales",)]})
+        found = engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        self.assertEqual(found, "sales")
+
+    def test_two_candidates_are_a_question(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        with self.assertRaises(engines.DbError) as caught:
+            engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        error = caught.exception
+        self.assertEqual(error.code, "user_error")
+        self.assertIn("customer is in 2 schemas", error.message)
+        self.assertIn("archive, sales", error.message)
+        # The hint is what the model reads to know what to do next.
+        self.assertIn("pass it as 'schema'", error.hint)
+        self.assertIn("archive, sales", error.hint)
+
+    def test_a_named_schema_is_never_asked(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        found = engines.pick_schema(
+            self.unpinned("postgres"), FakeConnection(cursor), "customer", schema="archive"
+        )
+        self.assertEqual(found, "archive")
+        self.assertEqual(cursor.executed, [], "a named schema must not query the catalogue")
+
+    def test_a_pinned_profile_is_never_asked(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        found = engines.pick_schema(profile("postgres"), FakeConnection(cursor), "customer")
+        self.assertEqual(found, "public")
+        self.assertEqual(cursor.executed, [])
+
+    def test_a_probe_that_cannot_ask_keeps_the_old_fallback(self):
+        # The tracing probes report what they managed to read; they must not turn
+        # one ambiguous name into a failed walk.
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        found = engines.pick_schema(
+            self.unpinned("postgres"), FakeConnection(cursor), "customer", ask=False
+        )
+        self.assertIsNone(found)
+
+    def test_an_unreadable_catalogue_is_not_a_question(self):
+        # A catalogue that cannot answer is not evidence of two candidates.
+        cursor = RoutingCursor({}, fail=("information_schema.tables",))
+        self.assertIsNone(
+            engines.pick_schema(self.unpinned("postgres"), FakeConnection(cursor), "customer")
+        )
+
+    def test_describe_table_refuses_an_ambiguous_name(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        with self.assertRaises(engines.DbError) as caught:
+            engines.describe_table(self.unpinned("postgres"), FakeConnection(cursor), "customer", None)
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("2 schemas", caught.exception.message)
+
+    def test_describe_table_still_reads_public_when_it_may_not_ask(self):
+        cursor = RoutingCursor(
+            {
+                "information_schema.tables": [("archive",), ("sales",)],
+                "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
+            }
+        )
+        info = engines.describe_table(
+            self.unpinned("postgres"), FakeConnection(cursor), "customer", None, ask=False
+        )
+        self.assertIsNone(info.get("schema"))
+        self.assertEqual([column["name"] for column in info["columns"]], ["id"])
+
+    def test_sample_rows_refuses_an_ambiguous_name(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("sales",)]})
+        with self.assertRaises(engines.DbError) as caught:
+            engines.sample_rows(self.unpinned("postgres"), FakeConnection(cursor), "customer", 5, None)
+        self.assertEqual(caught.exception.code, "user_error")
+
+    def test_the_engine_schemas_are_not_offered_as_choices(self):
+        # `information_schema.schemata` reports dbe_perf and db4ai on openGauss, so
+        # "this source has one schema" would never be true and every call would be
+        # asked a pointless question.
+        cursor = RoutingCursor({"information_schema.tables": [("sales",)]})
+        found = engines.user_schemas(self.unpinned("gauss"), FakeConnection(cursor))
+        self.assertEqual(found, ["sales"])
+        statement = cursor.executed[0]
+        self.assertIn("not in ('pg_catalog','information_schema')", statement)
+        self.assertIn("not like 'pg\\_%'", statement)
+
+
+class WholeSchemaQuestions(unittest.TestCase):
+    """Reading every foreign key of a source needs one schema, or a question.
+
+    The relation SQL reads exactly one schema. Before this it defaulted to
+    `public` when the caller named none, so every key of every other schema was
+    silently absent from the graph — not an error, just a graph that looked empty.
+    """
+
+    def unpinned(self, kind: str) -> dict:
+        source = profile(kind)
+        source["config"].pop("schema", None)
+        return source
+
+    def test_one_schema_answers_itself(self):
+        cursor = RoutingCursor(
+            {"information_schema.tables": [("sales",)], "FOREIGN KEY": [("orders", "cid", "customers", "id", "fk")]}
+        )
+        result = engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
+        self.assertEqual(result["schema"], "sales")
+        self.assertEqual(result["total"], 1)
+
+    def test_several_schemas_are_a_question(self):
+        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("public",)]})
+        with self.assertRaises(engines.DbError) as caught:
+            engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
+        error = caught.exception
+        self.assertEqual(error.code, "user_error")
+        self.assertIn("did not name a schema", error.message)
+        self.assertIn("archive, public", error.message)
+        self.assertIn("pass it as 'schema'", error.hint)
+
+    def test_a_named_schema_is_used_as_given(self):
+        cursor = RoutingCursor({"FOREIGN KEY": []})
+        result = engines.list_relations(
+            self.unpinned("postgres"), FakeConnection(cursor), "sales"
+        )
+        self.assertEqual(result["schema"], "sales")
+        self.assertEqual(len(cursor.executed), 1, "a named schema must not be looked up first")
+
+    def test_a_pinned_profile_is_used_as_given(self):
+        cursor = RoutingCursor({"FOREIGN KEY": []})
+        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
+        self.assertEqual(result["schema"], "public")
+        self.assertEqual(len(cursor.executed), 1)
+
+    def test_sqlite_and_oracle_are_never_asked(self):
+        # SQLite has one schema and Oracle's owner is its user: neither has a
+        # list of schemas to offer, so neither may start querying for one.
+        sqlite_cursor = RoutingCursor({"sqlite_master": []})
+        engines.list_relations(profile("sqlite"), FakeConnection(sqlite_cursor), None, ask=False)
+        self.assertEqual(sqlite_cursor.executed, ["select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"])
+
+    def test_an_unreadable_catalogue_keeps_the_old_default(self):
+        cursor = RoutingCursor({"FOREIGN KEY": []}, fail=("information_schema.tables",))
+        result = engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
+        self.assertIsNone(result["schema"])
+
+
 class BusinessKeyLookups(unittest.TestCase):
     """The three helpers a business key needs: family, a count, a few samples.
 
