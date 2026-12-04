@@ -21,6 +21,7 @@ from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+import aggregate
 import audit
 import engines
 import mining
@@ -1386,6 +1387,68 @@ def execute_sql(
         finally:
             close()
         return {"ok": True, "datasource": _source(profile), **result}
+    except Exception as error:  # noqa: BLE001
+        return _error(error)
+
+
+@mcp.tool()
+@_audited
+def execute_sql_many(
+    sql: str,
+    datasources: Optional[list[str]] = None,
+    group: Optional[str] = None,
+    max_rows: Optional[int] = None,
+    full_text: Optional[bool] = None,
+    merge: Optional[bool] = None,
+    order_by: Optional[list[str]] = None,
+    confirm_no_transaction: Optional[bool] = None,
+) -> dict:
+    """Run one SQL statement against several sources, in parallel.
+
+    This is `execute_sql` for a fan-out: the same statement on every source you
+    name, one connection each, all at once. Name them with `datasources` (ids
+    from list_datasources, or their names — a group is the `group` you gave a
+    source in the Data sources panel). There is no "all sources" mode: a call
+    that names nothing is refused, and so is one naming more than 16.
+
+    Every source answers for itself. One that fails appears in `sources[]` with
+    `ok: false` and its own error and is listed in `failed[]`, while the call as
+    a whole stays `ok`. Only when nothing at all answered is `ok` false.
+
+    A statement that only reads is fine on any number of sources. A statement
+    that changes data is allowed on one source under that source's own switches
+    (the global write switch, its `readOnly` flag, `allowDdl`), and across
+    several **only** with `confirm_no_transaction: true` — there is no
+    cross-database transaction, so a fan-out write can half-succeed and cannot be
+    rolled back. Ask the user before setting it, and check `partial`: it is true
+    when such a run left some sources changed and others failed.
+
+    `max_rows` caps the rows each source returns, not the total (default 200).
+    `merge` (on unless you pass false) adds one combined table in `merged`,
+    stacking only the sources whose columns line up; `order_by` sorts it, with
+    `"col"` ascending and `"-col"` descending, NULLs last. A column that does not
+    exist in the merged table is a user_error naming the ones that do. When the
+    sources cannot be stacked, or the statement returns counts rather than rows,
+    `mergeSkipped` says why instead. `merged.partial` is the table's own flag and
+    means it is not the whole answer: a source failed, or one was cut at
+    `max_rows` — rows are stacked in source order and never deduplicated.
+
+    One statement per call, exactly as execute_sql: no scripts, no batches.
+    """
+    try:
+        limit = _clamp_rows(max_rows)
+        result = aggregate.run(
+            sql,
+            datasources=datasources,
+            group=group,
+            max_rows=limit,
+            full_text=bool(full_text),
+            merge=True if merge is None else bool(merge),
+            order_by=order_by,
+            confirm_no_transaction=bool(confirm_no_transaction),
+            merge_limit=HARD_MAX_ROWS,
+        )
+        return result
     except Exception as error:  # noqa: BLE001
         return _error(error)
 

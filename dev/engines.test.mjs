@@ -26,6 +26,7 @@ const runtimeDir = runtimeDirectory()
 requireTestPython('engines')
 const testFiles = [
   join(packageDir, 'dev', 'engines.test.py'),
+  join(packageDir, 'dev', 'aggregate.test.py'),
   join(packageDir, 'dev', 'writes.test.py'),
   join(packageDir, 'dev', 'relations.test.py'),
   join(packageDir, 'dev', 'trace.test.py'),
