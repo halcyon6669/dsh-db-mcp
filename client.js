@@ -4358,6 +4358,43 @@ window.__ModuleLoader__.load({
         white-space: pre-wrap;
         overflow: auto;
       }
+      /* The SQL page draws two kinds of table — the merged answer and, when no
+         merge could be built, one per source — and they are the same table seen
+         twice: same columns, same rows, same job. One rule covers both so a
+         reader cannot tell which one they are looking at by how it is styled;
+         the values are the trace table's, because these are the panel's data
+         tables and should not read as a second, differently-set kind. */
+      .dbmcp-sql-table,
+      .dbmcp-sql-own-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 6px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .dbmcp-sql-table th,
+      .dbmcp-sql-table td,
+      .dbmcp-sql-own-table th,
+      .dbmcp-sql-own-table td {
+        text-align: left;
+        padding: 3px 8px;
+        border-bottom: 1px solid var(--dsw-alias-border-l1);
+        white-space: nowrap;
+      }
+      .dbmcp-sql-table th,
+      .dbmcp-sql-own-table th {
+        font-weight: 600;
+        color: var(--dsw-alias-label-secondary);
+        background: var(--dsw-alias-bg-base);
+      }
+      /* A result is as wide as the statement asked for, and the card is not
+         going to grow to fit it: a select-all over a wide table would push the
+         rightmost columns off the panel edge. The wrapper scrolls instead, the
+         same way the schema grid does. */
+      .dbmcp-sql-tablewrap {
+        overflow-x: auto;
+        border-radius: 10px;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
@@ -5727,28 +5764,36 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * A plain table of strings, for the one table the SQL page draws.
+     * A plain table of strings, for the tables the SQL page draws.
      *
      * Every cell goes through `String` because a cell is whatever JSON arrived:
      * a number, a boolean, a null for a column the row did not fill. Rendering
      * the value itself would let a `null` cell vanish and shift the row left,
      * which is the one way a result table can lie about its own columns.
+     *
+     * The table sits in its own scrolling wrapper: a result is as wide as the
+     * statement asked for, and a wide one would otherwise push its rightmost
+     * columns off the panel edge instead of scrolling.
      */
     function DataTable(props) {
       const columns = Array.isArray(props.columns) ? props.columns : []
       const rows = Array.isArray(props.rows) ? props.rows : []
       return h(
-        'table',
-        { className: props.className },
-        h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, String(column))))),
+        'div',
+        { className: 'dbmcp-sql-tablewrap' },
         h(
-          'tbody',
-          null,
-          rows.map((row, index) =>
-            h(
-              'tr',
-              { key: `r-${index}` },
-              columns.map((column, at) => h('td', { key: `c-${at}` }, String(row && row[at]))),
+          'table',
+          { className: props.className },
+          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, String(column))))),
+          h(
+            'tbody',
+            null,
+            rows.map((row, index) =>
+              h(
+                'tr',
+                { key: `r-${index}` },
+                columns.map((column, at) => h('td', { key: `c-${at}` }, String(row && row[at]))),
+              ),
             ),
           ),
         ),
@@ -5834,8 +5879,14 @@ window.__ModuleLoader__.load({
               h(
                 'ul',
                 { className: 'dbmcp-list dbmcp-pick-list' },
-                sources.map((source) =>
-                  h(
+                sources.map((source) => {
+                  /* The group is the name the reader gave it, so it is drawn as
+                     typed and never translated. An ungrouped source has `''`
+                     and gets no span at all: an empty span, or a lone dash,
+                     would claim there is a group whose name is blank, and the
+                     row already reads correctly without one. */
+                  const group = String(source.group || '').trim()
+                  return h(
                     'li',
                     { key: source.id, className: 'dbmcp-item' + (ticked.includes(source.id) ? ' is-selected' : '') },
                     h(
@@ -5851,9 +5902,10 @@ window.__ModuleLoader__.load({
                       h('code', null, source.id),
                       h('span', null, source.name || ''),
                       source.kind ? h('span', { className: 'dbmcp-pill' }, source.kind) : null,
+                      group ? h('span', { className: 'dbmcp-hint' }, group) : null,
                     ),
-                  ),
-                ),
+                  )
+                }),
               ),
             ),
         h(

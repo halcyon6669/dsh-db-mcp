@@ -3030,6 +3030,28 @@ if (typeof SqlPanel !== 'function') {
        statement on every registered source is the accident the
        datasources-must-be-named rule exists to prevent. */
     check('sql page: nothing is ticked to start', !lines.includes('sql.confirmNoTx'), lines.join('|'))
+    /* The group is the reader's own name for a set of sources, and it is how
+       two shards of one database are told apart in a list of twenty. It is a
+       user-typed name, so it is drawn as typed — there is no key for it. */
+    check('sql page: a source shows the group it belongs to', lines.includes('gauss'), lines.join('|'))
+    /* An ungrouped source has `group: ''`. An empty span — or a lone dash —
+       would claim there is a group whose name is blank, so nothing is drawn.
+       Counted inside the pick list only: the page has other hints elsewhere. */
+    const mixed = SqlPanel({
+      t,
+      sources: [{ id: 'shard-a', name: 'A', group: 'gauss' }, { id: 'shard-b', name: 'B' }],
+    })
+    const pickList = collect(mixed, (node) => String(node.props.className || '') === 'dbmcp-list dbmcp-pick-list')[0]
+    const groupLines = pickList
+      ? collect(pickList, (node) => String(node.props.className || '') === 'dbmcp-hint').map((node) =>
+          (node.children || []).filter((child) => typeof child === 'string').join(''),
+        )
+      : []
+    check(
+      'sql page: an ungrouped source gets no group line at all',
+      groupLines.length === 1 && groupLines[0] === 'gauss',
+      groupLines.join('|'),
+    )
     check(
       'sql page: an empty registry explains what to do first',
       texts(SqlPanel({ t, sources: [] })).includes('sql.empty'),
@@ -3254,6 +3276,25 @@ if (typeof SqlPanel !== 'function') {
   check('sql page: it can be made taller', /resize: vertical/.test(sqlRule), sqlRule)
   check('sql page: it is set in a monospaced face', /font-family: ui-monospace/.test(sqlRule), sqlRule)
   check('sql page: its lines have room for wrapped SQL', /line-height: /.test(sqlRule), sqlRule)
+  /* Both result tables are the same table seen twice, so one rule covers both —
+     and without it they render as bare HTML next to tables that all have
+     their own rule. */
+  const sqlTableRule =
+    (source.match(/\.dbmcp-sql-table,\s*\n\s*\.dbmcp-sql-own-table \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: the result tables have a rule', sqlTableRule !== '', 'no shared sql table rule')
+  check('sql page: a result table fills its card', /width: 100%/.test(sqlTableRule), sqlTableRule)
+  check('sql page: a result table has no gaps between cells', /border-collapse: collapse/.test(sqlTableRule), sqlTableRule)
+  check('sql page: a result table is set like the other tables', /font-size: 12px/.test(sqlTableRule), sqlTableRule)
+  /* A `select *` over a wide table is wider than the card. The wrapper
+     scrolls, the way the schema grid's does, instead of pushing columns off
+     the panel edge. */
+  const sqlWrapRule = (source.match(/\.dbmcp-sql-tablewrap \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: a wide result scrolls instead of overflowing', /overflow-x: auto/.test(sqlWrapRule), sqlWrapRule)
+  check(
+    'sql page: the table is drawn inside that wrapper',
+    collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length === 1,
+    String(collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length),
+  )
 }
 
 // the component's own header still took a min-height plus a bottom margin when
