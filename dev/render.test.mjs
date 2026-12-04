@@ -1388,6 +1388,82 @@ check('renderer: select keeps the table shape', readText.startsWith('n\n') && re
 const ddlText = renderResult({ ok: true, sql: 'insert into t values (1)', columns: [], rows: [], rowCount: 0, elapsedMs: 2 })
 check('renderer: a write without a rowcount still renders as a result set', ddlText.includes('(0 row(s), 2ms)'), ddlText)
 
+// One statement across several sources is one answer with several halves. The
+// value also carries `columns`/`rows` — but only nested inside each source — so
+// without its own branch it renders as a single table of nothing in particular.
+const fanOutText = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: true, columns: ['id'], rows: [[3]], rowCount: 1, truncated: false, elapsedMs: 6 },
+  ],
+  failed: [],
+  merged: { columns: ['id'], rows: [[1], [2], [3]], rowCount: 3, truncated: false, partial: false, order: ['id'] },
+  mergeSkipped: null, elapsedMs: 8,
+})
+check('renderResult: a fan-out shows every source and the merge',
+  fanOutText.includes('shard-a') && fanOutText.includes('shard-b') && fanOutText.includes('merged rows: 3'),
+  fanOutText.slice(0, 200))
+check('renderer: a fan-out prints the statement it ran', fanOutText.includes('select id from ledger'), fanOutText.slice(0, 80))
+check('renderer: a fan-out reads as text, not as JSON', !fanOutText.trimStart().startsWith('{') && fanOutText.includes('\n'), fanOutText.slice(0, 80))
+check(
+  'renderer: each source block counts its own rows',
+  fanOutText.includes('shard-a — 2 row(s), 4ms') && fanOutText.includes('shard-b — 1 row(s), 6ms'),
+  fanOutText,
+)
+check('renderer: the merged table carries its sort', fanOutText.includes('sorted by: id'), fanOutText)
+check('renderer: a complete merge does not call itself partial', !fanOutText.includes('merged order is partial'), fanOutText)
+
+const halfFailed = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+  ],
+  failed: ['shard-b'],
+  merged: { columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, partial: true, order: [] },
+  mergeSkipped: null, elapsedMs: 9,
+})
+check('renderer: a refused source is named with its error', halfFailed.includes('shard-b — failed: connection_error: connection refused'), halfFailed)
+check('renderer: a merge built from an incomplete fan-out says so', halfFailed.includes('merged order is partial'), halfFailed)
+
+const writeFanOut = renderResult({
+  ok: true, sql: 'delete from ledger where id = 1', changed: true, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 1, truncated: false, elapsedMs: 5 },
+  ],
+  failed: [], merged: null, mergeSkipped: 'a statement that changes data returns no rows to merge', elapsedMs: 11,
+})
+check(
+  'renderer: a fan-out write reports each source affected rows',
+  writeFanOut.includes('shard-a — 2 row(s) affected, 4ms') && writeFanOut.includes('shard-b — 1 row(s) affected, 5ms'),
+  writeFanOut,
+)
+check('renderer: a fan-out write says why there is no merged table', writeFanOut.includes('returns no rows to merge'), writeFanOut)
+check('renderer: a skipped merge never prints a merged table', !writeFanOut.includes('merged rows:'), writeFanOut)
+
+// A write that reached some shards and not others is the one fan-out outcome a
+// reader must not have to infer from the per-source lines.
+const halfApplied = renderResult({
+  ok: true, sql: 'delete from ledger where id = 1', changed: true, partial: true,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: false, error: { code: 'read_only', message: 'datasource shard-b is read-only' } },
+  ],
+  failed: ['shard-b'], merged: null, mergeSkipped: 'a statement that changes data returns no rows to merge', elapsedMs: 7,
+})
+check('renderer: a half-applied write says it is half-applied', halfApplied.includes('half-applied'), halfApplied)
+
+const noMerge = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, elapsedMs: 2 },
+  ],
+  failed: [], merged: null, mergeSkipped: null, elapsedMs: 3,
+})
+check('renderer: merge:false never prints a merged table', !noMerge.includes('merged rows:') && noMerge.includes('shard-a'), noMerge)
+
 // describe_table also reports the join facts. They belong under the column list,
 // not in a JSON blob the model has to parse.
 const described = renderResult({
