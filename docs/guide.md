@@ -457,6 +457,26 @@ connection details or result rows, so it is safe to paste into a ticket.
 - If the bundle was not what you wanted, **Undo this import** removes exactly the
   joins and scenes that import added and leaves everything else alone.
 
+## Sharing data sources
+
+The second card on the **Share** page moves the data-source list itself — the
+hosts, ports, database names and read-only flags, but **never passwords**. It is
+configuration distribution: an HTTP endpoint already shares the same live
+registry with MCP clients at runtime; a file copies the settings to another
+machine.
+
+- **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
+  fingerprint. The fingerprint covers the endpoints and accounts, not the graph
+  edges, so a graph bundle cannot be mistaken for a datasource bundle.
+- To import, press **Choose a datasource file…**, then **Preview changes**. The
+  preview is read-only: it matches sources by endpoint and account (names do not
+  matter), reports how many would be added, updated or left unchanged, and shows
+  which ones expect a password.
+- **Import for real** applies the preview under a lock. If the file changed since
+  the preview, the import is refused and you must preview again. A source that
+  needs a password arrives without one: type it in locally on the data-source
+  page. Nothing in the file can carry a stored password.
+
 ## Scenes
 
 A scene is a name for a set of tables — "order to cash" — so a walk can be scoped to

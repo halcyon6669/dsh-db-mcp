@@ -54,6 +54,24 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
+- **The data-source list can travel as its own bundle.** The Share tab had one card
+  for a graph + scenes and nothing for the registry that points at the database —
+  the part a second machine actually needs first. A second card now exports the
+  whole list (or reads a received file) as a `dsh-db-mcp/datasources` JSON with its
+  own fingerprint: a hash of endpoints and accounts, because the graph bundle's
+  fingerprint covers edges only and must not be made to vouch for connection
+  settings. `publicProfile` projects credentials away before anything is written,
+  so the file carries hosts, ports, databases and read-only flags but no password
+  anywhere; `hasSecret` survives so the receiver knows what to type in locally.
+  Import is the same two-step dance as a graph — preview (read-only: new / update /
+  unchanged, matched by endpoint and account rather than name) then confirm under
+  the registry lock — and refuses a file changed since its preview. Updates keep
+  the local id, creation time and last probe; a source whose endpoint changed does
+  not inherit the old password. This distributes configuration; an HTTP endpoint
+  already shares the same live registry with MCP clients at runtime, so the two
+  are complementary, not competing. (`src/host.js`, `client.parts/app.js`,
+  `client.parts/dict.js`, `dev/p5.test.mjs`, `dev/render.test.mjs`,
+  `docs/guide.md`, `docs/guide.zh.md`.)
 - **A confirmation given by mistake can be taken back.** Every state on the relation
   graph had a door out of it except the one that matters most: a `confirmed` or
   `trusted` edge carried its status chip, its cost line and its confirmation record,

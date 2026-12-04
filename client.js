@@ -424,6 +424,18 @@ window.__ModuleLoader__.load({
       'tab.tools': 'Tools',
         'tab.audit': 'Audit log',
         'tab.share': 'Share',
+        'dsshare.title': 'Share data sources',
+        'dsshare.hint': 'Export the data-source list as one JSON file. It carries connection settings but never passwords: the receiving side sees which sources need a password typed in locally. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
+        'dsshare.count': '{n} source(s) in this list.',
+        'dsshare.export': 'Export the list',
+        'dsshare.exportDone': 'Datasource file downloaded — {n} source(s).',
+        'dsshare.importLabel': 'A datasource file to import',
+        'dsshare.chooseFile': 'Choose a datasource file…',
+        'dsshare.notJson': 'That file is not a JSON object.',
+        'dsshare.previewCounts': 'Would add {fresh}, update {changed}, leave {same} unchanged.',
+        'dsshare.hasSecret': 'needs a password typed in locally',
+        'dsshare.importDone': 'Imported — {imported} added, {updated} updated.',
+        'dsshare.needsPassword': 'Type a password locally for: {names}.',
         'share.title': 'Share a graph',
         'share.hint': 'Export the relation graph and every scene as one JSON file. A bundle carries no passwords or connection details — only the joins and the business reading of them. Import previews the changes before writing anything.',
         'share.source': 'Data source',
@@ -1227,6 +1239,18 @@ window.__ModuleLoader__.load({
       'tab.tools': '工具',
         'tab.audit': '审计日志',
         'tab.share': '分享',
+        'dsshare.title': '分享数据源列表',
+        'dsshare.hint': '把数据源列表导出成一个 JSON 文件。文件里有连接配置，但绝不含口令：接收方会看到哪些数据源需要在本地补上口令。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
+        'dsshare.count': '当前列表有 {n} 个数据源。',
+        'dsshare.export': '导出列表',
+        'dsshare.exportDone': '数据源文件已下载——{n} 个数据源。',
+        'dsshare.importLabel': '要导入的数据源文件',
+        'dsshare.chooseFile': '选择数据源文件……',
+        'dsshare.notJson': '这个文件不是 JSON 对象。',
+        'dsshare.previewCounts': '将新增 {fresh}、更新 {changed}、保持 {same} 不变。',
+        'dsshare.hasSecret': '需要在本地补口令',
+        'dsshare.importDone': '已导入——新增 {imported}、更新 {updated}。',
+        'dsshare.needsPassword': '请为这些数据源在本地补口令：{names}。',
         'share.title': '分享关系图',
         'share.hint': '把关系图和所有场景导出成一个 JSON 文件。包里没有口令和连接信息，只有连接关系和它们的业务读法。导入会先预览改动，确认后才落盘。',
         'share.source': '数据源',
@@ -7950,6 +7974,17 @@ function groupTables(tables) {
          reads that schema instead, and the cache is kept per schema. Not stored:
          which schema matters depends on the database being shared into. */
       const [shareSchema, setShareSchema] = React.useState('')
+      /* Sharing a datasource list is the same two-step dance as a graph bundle
+         (choose a file → preview → confirm), with its own file and its own
+         preview. Keeping the two previews apart stops a graph preview from
+         lighting up the datasource "Confirm" button. Never persisted: a bundle
+         names somebody's hosts and accounts. */
+      const [dsBundle, setDsBundle] = React.useState(null)
+      const [dsFile, setDsFile] = React.useState('')
+      const [dsPreview, setDsPreview] = React.useState(null)
+      const [dsBusy, setDsBusy] = React.useState(false)
+      const [dsError, setDsError] = React.useState(null)
+      const [dsNotice, setDsNotice] = React.useState(null)
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -9078,6 +9113,109 @@ function groupTables(tables) {
           setShareBusy(false)
         }
       }
+      /* Data-source sharing: a separate file with its own fingerprint, because
+         the graph bundle's fingerprint covers edges only. Export is a GET the
+         browser saves; import is preview (pure) then confirm, reusing the
+         registry helpers on the host. */
+      const dsFailure = (data) => failureText(t, (data && data.error) || {}, t('share.error'))
+      const exportDatasourceBundle = async () => {
+        setDsBusy(true)
+        setDsError(null)
+        setDsNotice(null)
+        try {
+          const data = await apiGet('/datasources/export')
+          if (!data || data.ok === false) {
+            setDsError(dsFailure(data))
+            return
+          }
+          const bundle = data.bundle && typeof data.bundle === 'object' ? data.bundle : data
+          const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' })
+          const url = URL.createObjectURL(blob)
+          const link = document.createElement('a')
+          link.href = url
+          link.download = `db-mcp-datasources-${Date.now()}.json`
+          document.body.appendChild(link)
+          link.click()
+          link.remove()
+          URL.revokeObjectURL(url)
+          setDsNotice(fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length }))
+        } catch (error) {
+          setDsError(String((error && error.message) || error))
+        } finally {
+          setDsBusy(false)
+        }
+      }
+      const dsFileRef = React.useRef(null)
+      const pickDsFile = async (file) => {
+        if (!file) return
+        setDsError(null)
+        setDsNotice(null)
+        setDsPreview(null)
+        try {
+          const text = await file.text()
+          const payload = JSON.parse(text)
+          setDsBundle(payload && typeof payload === 'object' ? payload : null)
+          setDsFile(file.name || '')
+          if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+            setDsError(t('dsshare.notJson'))
+        } catch (error) {
+          setDsFile('')
+          setDsBundle(null)
+          setDsError(fmt(t('share.fileUnreadable'), { name: file.name || '—' }))
+        }
+      }
+      const previewDsBundle = async () => {
+        if (!dsBundle) return
+        setDsBusy(true)
+        setDsError(null)
+        setDsNotice(null)
+        setDsPreview(null)
+        try {
+          const data = await apiPost('/datasources/bundle/preview', dsBundle)
+          if (!data || data.ok === false) {
+            setDsError(dsFailure(data))
+            return
+          }
+          setDsPreview(data)
+        } catch (error) {
+          setDsError(String((error && error.message) || error))
+        } finally {
+          setDsBusy(false)
+        }
+      }
+      const importDsBundle = async () => {
+        if (!dsBundle) return
+        setDsBusy(true)
+        setDsError(null)
+        try {
+          const data = await apiPost('/datasources/bundle/import', {
+            ...dsBundle,
+            fingerprint: dsPreview && dsPreview.fingerprint,
+          })
+          if (!data || data.ok === false) {
+            setDsError(dsFailure(data))
+            if (data && data.error && /preview/.test(String(data.error)))
+              setDsPreview(null)
+            return
+          }
+          let notice = fmt(t('dsshare.importDone'), {
+            imported: (data.imported || []).length,
+            updated: (data.updated || []).length,
+          })
+          if ((data.needsPassword || []).length)
+            notice += ` ${fmt(t('dsshare.needsPassword'), { names: data.needsPassword.join(', ') })}`
+          setDsNotice(notice)
+          setDsPreview(null)
+          setDsBundle(null)
+          setDsFile('')
+          await load()
+        } catch (error) {
+          setDsError(String((error && error.message) || error))
+        } finally {
+          setDsBusy(false)
+        }
+      }
+
       const undoBundleImport = async () => {
         if (!shareLastImport) return
         setShareBusy(true)
@@ -11090,6 +11228,111 @@ function groupTables(tables) {
             : null,
         )
       }
+
+      /* The datasource list is a sibling of the graph bundle, not another tab:
+         the Share tab is where local configuration is packaged for another
+         machine. Reading how many sources are here is free — /health already
+         carried them in `sources`. */
+      const renderDatasourceShare = () =>
+        h(
+          Card,
+          { title: t('dsshare.title'), className: 'is-share' },
+          h('p', { className: 'dbmcp-hint' }, t('dsshare.hint')),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn is-primary', disabled: dsBusy, onClick: () => void exportDatasourceBundle() },
+              t('dsshare.export'),
+            ),
+            h('span', { className: 'dbmcp-hint' }, fmt(t('dsshare.count'), { n: sources.length })),
+          ),
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('dsshare.importLabel')),
+            h(
+              'div',
+              { className: 'dbmcp-inline' },
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small',
+                  disabled: dsBusy,
+                  onClick: () => dsFileRef.current && dsFileRef.current.click(),
+                },
+                t('share.chooseFile'),
+              ),
+              h('input', {
+                type: 'file',
+                accept: 'application/json,.json',
+                ref: dsFileRef,
+                style: { display: 'none' },
+                'aria-label': t('dsshare.chooseFile'),
+                onChange: (event) => {
+                  const file = event.target.files && event.target.files[0]
+                  void pickDsFile(file)
+                  event.target.value = ''
+                },
+              }),
+              h(
+                'span',
+                { className: 'dbmcp-hint' },
+                dsFile ? fmt(t('share.fileChosen'), { name: dsFile }) : t('share.noFile'),
+              ),
+            ),
+          ),
+          h(
+            'div',
+            { className: 'dbmcp-inline' },
+            h(
+              'button',
+              { type: 'button', className: 'dbmcp-btn', disabled: dsBusy || !dsBundle, onClick: () => void previewDsBundle() },
+              t('share.preview'),
+            ),
+            dsPreview
+              ? h(
+                  'button',
+                  { type: 'button', className: 'dbmcp-btn is-primary', disabled: dsBusy, onClick: () => void importDsBundle() },
+                  t('share.confirm'),
+                )
+              : null,
+          ),
+          dsError ? h('p', { className: 'dbmcp-hint is-error' }, dsError) : null,
+          dsNotice ? h('p', { className: 'dbmcp-hint' }, dsNotice) : null,
+          dsPreview
+            ? h(
+                'div',
+                { className: 'dbmcp-share-preview' },
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  h('span', { className: 'dbmcp-label' }, `${t('share.fingerprint')}: `),
+                  h('code', null, dsPreview.fingerprint || '—'),
+                  ' — ',
+                  dsPreview.fingerprintMatches ? t('share.fingerprintMatch') : t('share.fingerprintMismatch'),
+                ),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  fmt(t('dsshare.previewCounts'), {
+                    fresh: (dsPreview.plan && dsPreview.plan.new || []).length,
+                    changed: (dsPreview.plan && dsPreview.plan.update || []).length,
+                    same: (dsPreview.plan && dsPreview.plan.unchanged || []).length,
+                  }),
+                ),
+                (dsPreview.sources || []).map((source, index) =>
+                  h(
+                    'p',
+                    { key: `${source.id}-${index}`, className: 'dbmcp-hint' },
+                    `${source.name || source.id} — ${source.kind} · ${source.target || '—'}${source.hasSecret ? ` · ${t('dsshare.hasSecret')}` : ''}`,
+                  ),
+                ),
+              )
+            : null,
+        )
 
       /** Which tools the agent can see at all; the Python server still serves all of them. */
       const renderTools = () =>
@@ -14635,6 +14878,7 @@ function groupTables(tables) {
           tab !== 'tools' ? null : renderTools(),
           tab !== 'tools' ? null : renderResults(),
           tab !== 'share' ? null : renderShare(),
+          tab !== 'share' ? null : renderDatasourceShare(),
           tab !== 'share' ? null : renderCatalogLimits(),
           tab !== 'audit'
             ? null

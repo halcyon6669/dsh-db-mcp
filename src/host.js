@@ -3,13 +3,16 @@
  *
  * Owns the data-source registry and the JSON API behind the management panel:
  *   GET  /health              runtime facts for the diagnostics card
- *   GET  /datasources         registry, credentials projected away
- *   GET  /dbeaver/scan        connections already configured in DBeaver
- *   POST /datasources/save    create or update a source
- *   POST /datasources/delete  remove a source and its stored secret
- *   POST /datasources/test    real login probe (SQLite via node:sqlite, the rest via the Python drivers)
- *   POST /dbeaver/import      copy DBeaver connections into the registry
- *   POST /reveal              open the plugin's docs or runtime folder in the file manager
+ *   GET  /datasources              registry, credentials projected away
+ *   GET  /datasources/export       a shareable datasource bundle (no passwords)
+ *   GET  /dbeaver/scan             connections already configured in DBeaver
+ *   POST /datasources/save         create or update a source
+ *   POST /datasources/delete       remove a source and its stored secret
+ *   POST /datasources/test         real login probe (SQLite via node:sqlite, the rest via the Python drivers)
+ *   POST /dbeaver/import           copy DBeaver connections into the registry
+ *   POST /datasources/bundle/preview  plan a received datasource bundle
+ *   POST /datasources/bundle/import   apply a received datasource bundle
+ *   POST /reveal                   open the plugin's docs or runtime folder in the file manager
  *
  * Storage lives under <DSH_HOME>/db-mcp:
  *   datasources.json  registry without credentials (atomic write, mode 0600)
@@ -20,7 +23,7 @@
  * The Python MCP server and the MCP row wiring arrive in P3.
  */
 import { execFile, execSync, spawn } from "node:child_process";
-import { createDecipheriv } from "node:crypto";
+import { createDecipheriv, createHash } from "node:crypto";
 import {
   chmod,
   mkdir,
@@ -730,11 +733,199 @@ function publicProfile(profile, secrets) {
   };
 }
 
-/** Validate raw user input, returning { profile, password, error }. */
+/* ------------------------------------------------- datasource bundles
+
+   The relation bundle (`/bundle/*`, handled by the Python side) fingerprints
+   only its edges. Dropping connection settings into that envelope would make a
+   fingerprint claim cover data it never looked at, so data sources travel in
+   their own kind of file with their own fingerprint and their own two routes.
+
+   Nothing here carries a password: `publicProfile` has already projected the
+   secrets away. `hasSecret` survives so the receiving side knows an entry is
+   expected to need a password typed in locally. */
+
+const DATASOURCE_BUNDLE_KIND = "dsh-db-mcp/datasources";
+const DATASOURCE_BUNDLE_VERSION = 1;
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value && typeof value === "object")
+    return `{${Object.keys(value)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableJson(value[key])}`)
+      .join(",")}}`;
+  return JSON.stringify(value ?? null);
+}
+
+/** A hash of the endpoints and accounts a list actually points at. */
+function datasourceBundleFingerprint(sources) {
+  const seeds = (sources || [])
+    .map((source) => {
+      const kind = trimmed(source && source.kind);
+      const config = cleanRecord(source && source.config);
+      return kind ? sourceIdentity(kind, config, config.user) : "";
+    })
+    .filter(Boolean)
+    .sort();
+  return createHash("sha1")
+    .update(seeds.join("->"))
+    .digest("hex")
+    .slice(0, 12);
+}
+
+function datasourceBundleEntry(profile, secrets) {
+  const publicView = publicProfile(profile, secrets);
+  if (!publicView) return null;
+  return {
+    id: publicView.id,
+    name: publicView.name,
+    kind: publicView.kind,
+    readOnly: publicView.readOnly,
+    tags: publicView.tags,
+    group: publicView.group,
+    config: publicView.config,
+    allowDdl: publicView.allowDdl,
+    hasSecret: publicView.hasSecret,
+    secretBroken: publicView.secretBroken,
+  };
+}
+
+function buildDatasourceBundle(profiles, secrets) {
+  const sources = (profiles || [])
+    .map((profile) => datasourceBundleEntry(profile, secrets))
+    .filter(Boolean);
+  return {
+    schemaVersion: DATASOURCE_BUNDLE_VERSION,
+    kind: DATASOURCE_BUNDLE_KIND,
+    exportedAt: isoNow(),
+    fingerprint: datasourceBundleFingerprint(sources),
+    sources,
+  };
+}
+
+/** Accept the raw JSON of a received file, including the older `{ok,bundle}` wrapper. */
+function parseDatasourceBundle(payload) {
+  const raw = cleanRecord(payload);
+  const inner =
+    raw.bundle && typeof raw.bundle === "object" && !Array.isArray(raw.bundle)
+      ? cleanRecord(raw.bundle)
+      : raw;
+  const kind = trimmed(inner.kind);
+  if (kind && kind !== DATASOURCE_BUNDLE_KIND)
+    return {
+      error: `this is a ${kind} file, not a ${DATASOURCE_BUNDLE_KIND} bundle`,
+    };
+  if (!Array.isArray(inner.sources))
+    return { error: "the file has no sources list" };
+  if (inner.sources.length === 0)
+    return { error: "the bundle holds no data sources" };
+  if (inner.sources.length > MAX_SOURCES)
+    return { error: `a bundle holds at most ${MAX_SOURCES} data sources` };
+  const sources = [];
+  for (const entry of inner.sources) {
+    const normalized = normalizeInput(entry, null);
+    if (normalized.error)
+      return { error: `invalid source in the bundle: ${normalized.error}` };
+    sources.push({
+      ...normalized.profile,
+      hasSecret: entry && entry.hasSecret === true,
+    });
+  }
+  const fingerprint = datasourceBundleFingerprint(sources);
+  return {
+    bundle: {
+      schemaVersion: DATASOURCE_BUNDLE_VERSION,
+      kind: DATASOURCE_BUNDLE_KIND,
+      fingerprint,
+      sources,
+    },
+    fingerprintMatches:
+      !inner.fingerprint || String(inner.fingerprint) === fingerprint,
+  };
+}
+
+/** Decide what a received bundle would do to the registry as it stands. */
+function planDatasourceBundle(sources, registry) {
+  const identities = new Map();
+  const usedIds = new Set();
+  for (const profile of registry.datasources) {
+    usedIds.add(profile.id);
+    identities.set(
+      sourceIdentity(profile.kind, profile.config, profile.config?.user),
+      profile,
+    );
+  }
+  const fresh = [];
+  const updates = [];
+  const unchanged = [];
+  for (const source of sources) {
+    const identity = sourceIdentity(
+      source.kind,
+      source.config,
+      source.config.user,
+    );
+    const existing = identities.get(identity);
+    if (existing) {
+      // The received id belongs to the sender's registry. Identity — not the
+      // id — decided this is the same source, so keep the local id.
+      const normalized = normalizeInput({ ...source, id: existing.id }, existing);
+      const next = normalized.profile;
+      const changes = [];
+      if (existing.name !== next.name) changes.push("name");
+      // A registry written before a field existed has no such key at all, and
+      // `undefined` already means what the defaults mean: read-only, no DDL.
+      // Comparing the raw values would report a change nobody made.
+      if ((existing.readOnly !== false) !== next.readOnly)
+        changes.push("readOnly");
+      if ((existing.allowDdl === true) !== next.allowDdl)
+        changes.push("allowDdl");
+      if (trimmed(existing.group) !== trimmed(next.group)) changes.push("group");
+      if (stableJson(existing.tags || []) !== stableJson(next.tags || []))
+        changes.push("tags");
+      if (
+        stableJson(configToPublic(existing.kind, existing.config)) !==
+        stableJson(configToPublic(next.kind, next.config))
+      )
+        changes.push("config");
+      const step = {
+        id: existing.id,
+        name: next.name,
+        changes,
+        needsPassword: next.hasSecret && changes.includes("config"),
+        profile: next,
+      };
+      (changes.length ? updates : unchanged).push(step);
+      continue;
+    }
+    let candidate = ID_PATTERN.test(source.id || "")
+      ? source.id
+      : (trimmed(source.name) || "imported")
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 32) || "imported";
+    let counter = 2;
+    while (usedIds.has(candidate)) {
+      candidate = `${candidate.slice(0, 27)}-${counter++}`;
+    }
+    usedIds.add(candidate);
+    const normalized = normalizeInput({ ...source, id: candidate }, null);
+    fresh.push({
+      id: candidate,
+      requestedId: source.id,
+      name: normalized.profile.name,
+      hasSecret: source.hasSecret === true,
+      profile: normalized.profile,
+    });
+  }
+  return { new: fresh, update: updates, unchanged };
+}
+
 function groupName(value) {
   return typeof value === "string" ? value.trim().slice(0, 48) : "";
 }
 
+/** Validate raw user input, returning { profile, password, error }. */
 function normalizeInput(input, existing) {
   const raw = cleanRecord(input);
   const kind = trimmed(raw.kind) || (existing && existing.kind) || "";
@@ -4943,6 +5134,136 @@ export function createHost(options = {}) {
     return withRegistry(() => importDatasourcesUnlocked(payload));
   }
 
+  /** Export the registry (or a chosen subset) into a credential-free bundle. */
+  async function exportDatasourceBundle(ids) {
+    const registry = await readRegistry();
+    if (registry.error)
+      return { status: 500, body: { ok: false, error: registry.error } };
+    const chosen = Array.isArray(ids)
+      ? ids.map((id) => trimmed(id)).filter(Boolean)
+      : [];
+    const profiles = chosen.length
+      ? registry.datasources.filter((item) => chosen.includes(item.id))
+      : registry.datasources;
+    if (chosen.length && profiles.length !== chosen.length) {
+      const found = new Set(profiles.map((item) => item.id));
+      return {
+        status: 400,
+        body: {
+          ok: false,
+          error: `unknown datasource: ${chosen.find((id) => !found.has(id))}`,
+        },
+      };
+    }
+    const secrets = (await readSecrets()).secrets || {};
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        bundle: buildDatasourceBundle(profiles, secrets),
+      },
+    };
+  }
+
+  /** Plan a received bundle without changing the registry. */
+  async function previewDatasourceBundle(payload) {
+    const parsed = parseDatasourceBundle(payload);
+    if (parsed.error)
+      return { status: 400, body: { ok: false, error: parsed.error } };
+    const registry = await readRegistry();
+    if (registry.error)
+      return { status: 500, body: { ok: false, error: registry.error } };
+    const plan = planDatasourceBundle(parsed.bundle.sources, registry);
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        fingerprint: parsed.bundle.fingerprint,
+        fingerprintMatches: parsed.fingerprintMatches,
+        plan,
+        counts: {
+          new: plan.new.length,
+          update: plan.update.length,
+          unchanged: plan.unchanged.length,
+        },
+        sources: parsed.bundle.sources.map((source) => ({
+          id: source.id,
+          name: source.name,
+          kind: source.kind,
+          hasSecret: source.hasSecret === true,
+          target: describeTarget(source.kind, source.config),
+        })),
+      },
+    };
+  }
+
+  /** Apply the previewed bundle. Passwords are never part of this payload. */
+  async function importDatasourceBundleUnlocked(payload) {
+    const parsed = parseDatasourceBundle(payload);
+    if (parsed.error)
+      return { status: 400, body: { ok: false, error: parsed.error } };
+    if (payload.fingerprint && String(payload.fingerprint) !== parsed.bundle.fingerprint)
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          error: "the bundle changed since the preview; preview it again",
+        },
+      };
+    const registry = await readRegistry();
+    if (registry.error)
+      return { status: 500, body: { ok: false, error: registry.error } };
+    const plan = planDatasourceBundle(parsed.bundle.sources, registry);
+    const list = [...registry.datasources];
+    const secrets = (await readSecrets()).secrets || {};
+    const imported = [];
+    const updated = [];
+    for (const step of plan.new) {
+      if (list.length >= MAX_SOURCES)
+        return {
+          status: 400,
+          body: {
+            ok: false,
+            error: `at most ${MAX_SOURCES} datasources are supported`,
+          },
+        };
+      list.push(step.profile);
+      imported.push(step.id);
+    }
+    for (const step of plan.update) {
+      // Preserve local history/probe state: an export does not carry either.
+      const next = { ...step.profile };
+      const index = list.findIndex((item) => item.id === step.id);
+      if (index >= 0) {
+        next.createdAt = list[index].createdAt;
+        next.lastProbe = list[index].lastProbe ?? null;
+        list[index] = next;
+      }
+      updated.push(step.id);
+    }
+    if (imported.length || updated.length) {
+      await writeRegistry(list);
+    }
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        imported,
+        updated,
+        unchanged: plan.unchanged.map((step) => step.id),
+        needsPassword: [
+          ...plan.new.filter((step) => step.hasSecret).map((step) => step.id),
+          ...plan.update.filter((step) => step.changes.includes("config")).map((step) => step.id),
+        ],
+        datasources: list.map((item) => publicProfile(item, secrets)),
+      },
+    };
+  }
+
+  async function importDatasourceBundle(payload) {
+    return withRegistry(() => importDatasourceBundleUnlocked(payload));
+  }
+
   async function importDatasourcesUnlocked(payload) {
     const ids = Array.isArray(payload.ids)
       ? payload.ids.map((id) => trimmed(id)).filter(Boolean)
@@ -5104,6 +5425,12 @@ export function createHost(options = {}) {
             ok: listing.error === null,
             ...listing,
           });
+        }
+        if (route === "/datasources/export") {
+          const { searchParams: search } = new URL(request.url, "http://localhost");
+          const ids = search.getAll("id").map((id) => trimmed(id)).filter(Boolean);
+          const result = await exportDatasourceBundle(ids);
+          return sendJson(response, result.status, result.body);
         }
         if (route === "/groups") {
           const result = await listGroups();
@@ -5301,6 +5628,14 @@ export function createHost(options = {}) {
       }
       if (route === "/dbeaver/import") {
         const result = await importDatasources(payload);
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/datasources/bundle/preview") {
+        const result = await previewDatasourceBundle(payload);
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/datasources/bundle/import") {
+        const result = await importDatasourceBundle(payload);
         return sendJson(response, result.status, result.body);
       }
       if (route === "/settings") {
@@ -5798,6 +6133,9 @@ export function createHost(options = {}) {
       testProfile,
       problemsOf,
       collectProblems,
+      datasourceBundleFingerprint,
+      parseDatasourceBundle,
+      planDatasourceBundle,
       tcpProbeNodes,
       /* Exposed so the streaming/no-output-until-it-ends contract of `setup`
          can be tested without a network and without waiting minutes. */

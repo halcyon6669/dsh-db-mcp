@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const source = fs.readFileSync(path.join(here, '..', 'client.js'), 'utf8')
+const hostSource = fs.readFileSync(path.join(here, '..', 'src', 'host.js'), 'utf8')
 
 const ReactStub = {
   Fragment: 'fragment',
@@ -1083,6 +1084,16 @@ check('share: a stale preview is reported and cleared', /stale_preview/.test(sou
 check('share: refreshing the directory is a person-triggered CLI call', /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget/.test(source) && /share\.refreshCatalog/.test(source))
 check('share: the preview says how old the cached directory is', /plan\.catalogSavedAt/.test(source) && /t\('share\.catalogAge'\)/.test(source) && /share\.staleCatalog/.test(source))
 check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(source) && /t\('share\.reason\.stale_cache'\)/.test(source))
+
+// The datasource list is a sibling of the graph bundle: its own file, its own
+// fingerprint and its own preview/confirm state. It must not ride on the graph
+// preview — a graph bundle has no idea what a connection setting is.
+check('datasource share: a second card lives on the Share tab', /const renderDatasourceShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderDatasourceShare\(\)/.test(source))
+check('datasource share: export uses its own password-free route', /apiGet\('\/datasources\/export'\)/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
+check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', dsBundle\)/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
+check('datasource share: the preview reports new, updated and unchanged', /dsshare\.previewCounts/.test(source) && /dsPreview\.plan && dsPreview\.plan\.new/.test(source))
+check('datasource share: a password hint is shown when the file expects one', /dsshare\.needsPassword/.test(source) && /data\.needsPassword \|\| \[\]/.test(source))
+check('p5 datasource bundles: the export route is a real HTTP handler', /route === "\/datasources\/export"/.test(hostSource) && /route === "\/datasources\/bundle\/preview"/.test(hostSource) && /route === "\/datasources\/bundle\/import"/.test(hostSource))
 // A refresh reads the tables the bundle mentions, not "the first 500", and three
 // outcomes are reported apart: read, absent, and not read (timed out or failed).
 // "Not read" must never read as "absent" or a join looks wrong when it is unknown.

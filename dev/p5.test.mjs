@@ -386,6 +386,31 @@ try {
   check('a burst of saves leaves no temporary file behind', leftovers.length === 0, leftovers.join(','))
   for (const item of burstIds) await post('/datasources/delete', { id: item })
 
+  /* Data-source bundles travel in their own file: the relation bundle only
+     fingerprints its edges. Everything here goes through the real routes. */
+  const exported = await get('/datasources/export?id=alpha')
+  check('an export answers with a datasource bundle', exported.status === 200 && exported.body?.bundle?.kind === 'dsh-db-mcp/datasources', `${exported.status} ${JSON.stringify(exported.body)}`)
+  check('an export only carries the chosen source', exported.body?.bundle?.sources?.length === 1 && exported.body.bundle.sources[0].id === 'alpha', JSON.stringify(exported.body?.bundle?.sources))
+  check('a bundle never carries a password', !JSON.stringify(exported.body).includes('password'), JSON.stringify(exported.body?.bundle?.sources?.[0]))
+  const allExported = await get('/datasources/export')
+  check('an export without ids carries the whole registry', allExported.body?.bundle?.sources?.length === 2, JSON.stringify(allExported.body?.bundle?.sources?.map((item) => item.id)))
+  check('unknown ids are refused on export', (await get('/datasources/export?id=nope')).status === 400)
+
+  await post('/datasources/delete', { id: 'alpha' })
+  const preview = await post('/datasources/bundle/preview', exported.body.bundle)
+  check('a received bundle is previewed without changing the registry', preview.status === 200 && preview.body?.counts?.new === 1 && preview.body?.counts?.unchanged === 0, JSON.stringify(preview.body?.counts))
+  check('the preview reports what needs a password', Array.isArray(preview.body?.sources) && preview.body.sources.every((item) => typeof item.hasSecret === 'boolean'), JSON.stringify(preview.body?.sources))
+  check('a preview does not import anything', (await get('/datasources')).body?.datasources?.some((item) => item.id === 'alpha') === false)
+
+  const tampered = { ...exported.body.bundle, fingerprint: 'deadbeefdead' }
+  check('an import refuses a bundle that changed since the preview', (await post('/datasources/bundle/import', { ...tampered, fingerprint: '000000000000' })).status === 409)
+  const imported = await post('/datasources/bundle/import', { ...preview.body, ...exported.body.bundle })
+  check('the confirmed bundle restores the missing source', imported.status === 200 && imported.body?.imported?.includes('alpha'), JSON.stringify(imported.body))
+  const afterImport = await get('/datasources')
+  check('the imported source has the exported settings', afterImport.body?.datasources?.find((item) => item.id === 'alpha')?.config?.file === 'C:/tmp/alpha.db', JSON.stringify(afterImport.body?.datasources?.find((item) => item.id === 'alpha')?.config))
+  const sameAgain = await post('/datasources/bundle/preview', exported.body.bundle)
+  check('a second preview of the same bundle changes nothing', sameAgain.body?.counts?.new === 0 && sameAgain.body?.counts?.update === 0 && sameAgain.body?.counts?.unchanged === 1, JSON.stringify(sameAgain.body?.counts))
+
   const saved = await post('/scopes', { session: 's-1', datasources: ['alpha', 'beta', 'alpha'] })
   check(
     'POST /scopes stores unique identifiers',
