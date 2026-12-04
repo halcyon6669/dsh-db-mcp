@@ -250,6 +250,41 @@ report of each version in more detail.
   change. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
 
 ### Fixed
+- **The statement time limit is a panel setting, not only an environment variable.**
+  `DB_MCP_STATEMENT_TIMEOUT_MS` was the only way to change the thirty-second deadline,
+  and it is read from the environment of the Python child — which a panel user cannot
+  reach and which an outside client's process may never have. A `CREATE INDEX` on a
+  12.6M-row table needs minutes, so the limit was effectively fixed at a value that
+  made one honest operation impossible. `settings.json` now carries `statementTimeoutMs`
+  (milliseconds, `30000` by default, `0` for no limit) and the panel edits it in
+  seconds on the Context optimisation card; the Python child re-reads the file on every
+  call, so a change applies to the next statement without a restart. An exported
+  `DB_MCP_STATEMENT_TIMEOUT_MS` still wins over the file, the way `DB_MCP_TEXT_POLICY`
+  wins over `textPolicy`, because that is how an operator pins a whole deployment —
+  and the refresh was placed before that guard, which used to `return` early and would
+  have skipped anything stored behind it. The same number now also sets the budget the
+  Host gives the tool call: the limit plus fifteen seconds, or no budget at all when the
+  limit is `0`, so what a caller sees is the engine's own timeout instead of
+  `tool call timed out after 60000ms`. That mattered more than the number: measured on
+  the sample openGauss 5.0.0 source, the session stores the value
+  (`SHOW statement_timeout` answers it) and then never interrupts anything — a 32 s
+  `pg_sleep` and a 900M-row `generate_series` count both ran to completion with the
+  limit set to 1.5 s — so the Host budget was the only enforced bound there.
+  (`server/engines.py`, `server/store.py`, `src/host.js`, `src/tools.js`, `src/mcp.js`,
+  `client.parts/app.js`, `client.parts/dict.js`, `dev/engines.test.py`,
+  `dev/store.test.py`, `dev/p5.test.mjs`, `docs/reference.md`, `docs/safety.md`,
+  `docs/safety.zh.md`, `docs/guide.md`, `docs/guide.zh.md`.)
+- **A `settings.json` saved with a byte-order mark read as corrupt, which silently
+  disabled every setting in it.** PowerShell 5.1's `Set-Content -Encoding utf8` and
+  several editors write a UTF-8 BOM without asking; `json.loads` refuses the text that
+  follows it, so the file was cached as `corrupt` and read as `{}` — a limit typed in
+  by hand looked saved and did nothing, and the panel showed its defaults and would
+  have rewritten the file over the user's keys on the next save. The BOM is now
+  stripped before parsing in both places that read the file (`server/store.py` for
+  every settings/registry read, `src/host.js` for the panel), and a BOM in front of
+  genuinely broken JSON still reads as corrupt rather than crashing.
+  (`server/store.py`, `src/host.js`, `dev/store.test.py`, `dev/engines.test.py`,
+  `docs/reference.md`.)
 - **A datasource bundle dropped its passwords on the machine that needed them most.**
   Import walked the plan's *new* and *updated* sources and skipped the *unchanged*
   ones, which is right for settings and wrong for passwords: "unchanged" is a claim

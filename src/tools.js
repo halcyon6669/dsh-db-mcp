@@ -90,7 +90,29 @@ export function groupTools(tools, groups = TOOL_GROUPS) {
 
 /** Path the streamable-HTTP transport answers on; kept in one place. */
 const HTTP_PATH = '/dsh-db-mcp';
+
+/**
+ * The MCP call budget, in milliseconds, when no statement limit has been set.
+ *
+ * This is the deadline the caller actually feels: it aborts the JSON-RPC call
+ * whether or not the database ever cancels the statement underneath it. It has
+ * to follow the statement limit from the panel, because a 12.6M-row index build
+ * that the user deliberately allowed to run for ten minutes would otherwise
+ * still die at one — on the transport, not in the database, where the message
+ * ("tool call timed out") says nothing about the real cause.
+ */
 const TOOL_TIMEOUT_MS = 60_000;
+
+/**
+ * Room on top of the statement limit for the call to travel.
+ *
+ * The database kills the statement at `statementTimeoutMs` and the answer then
+ * has to come back through the child process. A budget exactly equal to the
+ * limit would abort the call in the same instant the database gives up, so the
+ * caller would see a transport timeout instead of the server's own explanation
+ * of which limit fired and how to raise it.
+ */
+const TOOL_TIMEOUT_MARGIN_MS = 15_000;
 
 /** Candidate interpreters, most specific first. */
 export function pythonCandidates(config, runtimeDir) {
@@ -655,7 +677,7 @@ export function createBridge({
         throw new McpError('the database MCP server is not running', { code: 'not_running' });
       }
       const result = await active.callTool(name, await withRowLimit(name, args), {
-        timeoutMs: TOOL_TIMEOUT_MS,
+        timeoutMs: await currentToolTimeoutMs(),
       });
       if (audited) auditEntry(name, args, startedAt, result, null, caller);
       return result;
@@ -727,6 +749,8 @@ export function createBridge({
           },
           additionalProperties: false,
         },
+        // Not the statement budget: this tool writes a scope file and never
+        // talks to a database, so it keeps a plain bound of its own.
         timeoutMs: TOOL_TIMEOUT_MS,
         isConcurrencySafe: () => true,
         output: {
@@ -795,6 +819,36 @@ export function createBridge({
     }
     return { ...rowLimits, ...next };
   }
+
+  /**
+   * How long a call may take, in milliseconds; 0 means no deadline at all.
+   *
+   * Read from `settings.json` on every call, exactly like the row limits above,
+   * so raising the limit in the panel takes effect on the next statement rather
+   * than on the next restart. `0` is the panel's "no limit": the database runs
+   * the statement until it finishes and the transport stops counting.
+   */
+  async function currentToolTimeoutMs() {
+    if (!settings) return TOOL_TIMEOUT_MS;
+    const live = await settings().catch(() => null);
+    const limit = live && Number.isInteger(live.statementTimeoutMs) ? live.statementTimeoutMs : null;
+    if (limit === null) return TOOL_TIMEOUT_MS;
+    // No statement deadline means nothing to wait for: the call waits too.
+    if (limit === 0) return 0;
+    return limit + TOOL_TIMEOUT_MARGIN_MS;
+  }
+
+  /**
+   * The budget a published tool gets from the host's registry: none.
+   *
+   * The host reads a tool's budget once, when the tool is registered, and copies
+   * the number — so a budget published here could only change by disposing and
+   * re-registering every tool, which the comment below explains is exactly what
+   * must not happen while a call is in flight. A fixed budget would also cap the
+   * panel's own statement limit at whatever this file said at start-up, which is
+   * the bug being fixed. The deadline lives in `invoke` instead, read from the
+   * same setting on every call.
+   */
 
   async function withRowLimit(name, args) {
     const rule = ROW_LIMIT_TOOLS[name];
@@ -882,7 +936,7 @@ export function createBridge({
         name,
         description,
         parameters: agentParameters(tool, safeParameters(tool.inputSchema)),
-        timeoutMs: TOOL_TIMEOUT_MS,
+        /* No budget: see PUBLISHED_TIMEOUT_MS. The deadline lives in `invoke`. */
         isConcurrencySafe: () => true,
         output: {
           schema: { type: 'object', additionalProperties: true },

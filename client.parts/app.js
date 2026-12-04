@@ -4946,6 +4946,48 @@ function groupTables(tables) {
         }
       }
 
+      /* How long one statement may run, edited in seconds even though the file
+         stores milliseconds: a minute-granularity is what a person thinks in
+         here, and 300000 is a number nobody types confidently. The stored value
+         stays in milliseconds because that is what the Python child and the
+         JSON-RPC deadline both use. */
+      const STATEMENT_TIMEOUT_DEFAULT_SECONDS = 30
+      const STATEMENT_TIMEOUT_MAX_SECONDS = 86400
+
+      /** Drafted value, in seconds, while the field is being edited. */
+      const [statementTimeoutDraft, setStatementTimeoutDraft] = React.useState(undefined)
+
+      const statementTimeoutMs = (tools && Number.isInteger(tools.statementTimeoutMs)) ? tools.statementTimeoutMs : STATEMENT_TIMEOUT_DEFAULT_SECONDS * 1000
+
+      const statementTimeoutSeconds = () => Math.round(statementTimeoutMs / 1000)
+
+      /** Save the statement limit; 0 means the statement is never interrupted. */
+      const commitStatementTimeout = async () => {
+        const draft = statementTimeoutDraft === undefined ? '' : String(statementTimeoutDraft).trim()
+        if (draft === '') {
+          setStatementTimeoutDraft(undefined)
+          return
+        }
+        const seconds = Number(draft)
+        if (!Number.isInteger(seconds) || seconds < 0 || seconds > STATEMENT_TIMEOUT_MAX_SECONDS) {
+          setStatementTimeoutDraft(undefined)
+          return
+        }
+        if (seconds * 1000 === statementTimeoutMs) {
+          setStatementTimeoutDraft(undefined)
+          return
+        }
+        try {
+          await apiPost('/settings', { statementTimeoutMs: seconds * 1000 })
+          setStatementTimeoutDraft(undefined)
+          setNotice({ message: t('render.timeoutSaved'), isError: false })
+          await load()
+        } catch (error) {
+          setStatementTimeoutDraft(undefined)
+          setNotice({ message: String((error && error.message) || error), isError: true })
+        }
+      }
+
       /** Save one default row count; the server clamps it to its own cap. */
       const commitLimit = async (limit) => {
         const raw = Number(limitDraft[limit.key])
@@ -6670,6 +6712,42 @@ function groupTables(tables) {
                 ),
               ),
               h('p', { className: 'dbmcp-render-hint' }, t('render.textHint')),
+            ),
+            /* The statement deadline sits with the other per-result settings
+               because it decides whether a result ever arrives at all. It used to
+               be an environment variable on the server process, which nobody
+               running the panel can reach — and a 12.6M-row index build needs
+               more than the thirty seconds the default allows. */
+            h(
+              'div',
+              { className: 'dbmcp-render-field' },
+              h(
+                'label',
+                { className: 'dbmcp-render-head' },
+                h('span', { className: 'dbmcp-render-label' }, t('render.timeout')),
+                h(
+                  'span',
+                  { className: 'dbmcp-render-input' },
+                  h('input', {
+                    type: 'number',
+                    className: 'dbmcp-input dbmcp-timeout',
+                    min: 0,
+                    max: STATEMENT_TIMEOUT_MAX_SECONDS,
+                    step: 1,
+                    value: statementTimeoutDraft !== undefined ? statementTimeoutDraft : statementTimeoutSeconds(),
+                    'aria-label': t('render.timeout'),
+                    disabled: busy,
+                    onClick: (event) => event.stopPropagation(),
+                    onChange: (event) => setStatementTimeoutDraft(event.target.value),
+                    onBlur: () => commitStatementTimeout(),
+                    onKeyDown: (event) => {
+                      if (event.key === 'Enter') event.target.blur()
+                    },
+                  }),
+                  h('span', { className: 'dbmcp-limit-unit' }, t('render.seconds')),
+                ),
+              ),
+              h('p', { className: 'dbmcp-render-hint' }, t('render.timeoutHint')),
             ),
           ),
         )

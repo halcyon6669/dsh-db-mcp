@@ -258,6 +258,130 @@ class LiveSettings(unittest.TestCase):
         self.assertEqual(engines.TEXT_POLICY, "auto")
 
 
+class StatementTimeoutSetting(unittest.TestCase):
+    """The statement deadline is a panel setting, not only an environment variable.
+
+    The bug this guards against: `DB_MCP_STATEMENT_TIMEOUT_MS` was the only way to
+    change the thirty-second limit, and it is the environment of the Python child
+    — which a user of the panel cannot reach. A 12.6M-row `CREATE INDEX` needs
+    minutes, so the limit has to be a value in `settings.json` that the panel can
+    write and the very next statement obeys.
+
+    The precedence matches the text policy: an exported variable is how an
+    operator pins the limit for a whole deployment, so it still wins; the file is
+    what the panel writes.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved_runtime = os.environ.get("DB_MCP_RUNTIME")
+        self.saved_env = os.environ.get("DB_MCP_STATEMENT_TIMEOUT_MS")
+        self.saved_value = engines.STATEMENT_TIMEOUT_MS
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        os.environ.pop("DB_MCP_STATEMENT_TIMEOUT_MS", None)
+
+    def tearDown(self):
+        engines.STATEMENT_TIMEOUT_MS = self.saved_value
+        for key, value in (
+            ("DB_MCP_RUNTIME", self.saved_runtime),
+            ("DB_MCP_STATEMENT_TIMEOUT_MS", self.saved_env),
+        ):
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        self.tmp.cleanup()
+
+    def write(self, **payload) -> None:
+        path = Path(self.tmp.name) / "settings.json"
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_the_file_raises_the_limit(self):
+        self.write(statementTimeoutMs=600_000)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 600_000)
+
+    def test_a_lower_limit_in_the_file_is_obeyed_too(self):
+        self.write(statementTimeoutMs=2_000)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 2_000)
+
+    def test_zero_in_the_file_turns_the_limit_off(self):
+        self.write(statementTimeoutMs=0)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 0)
+
+    def test_a_rewrite_is_seen_on_the_next_call(self):
+        self.write(statementTimeoutMs=600_000)
+        engines.apply_settings()
+        self.write(statementTimeoutMs=90_000)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 90_000, "the panel rewrites one field at a time")
+
+    def test_a_missing_field_keeps_the_default(self):
+        self.write(textPolicy="auto")
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, engines.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+    def test_an_unusable_value_keeps_the_default(self):
+        for value in ("soon", None, True, -5.5, {}, []):
+            with self.subTest(value=value):
+                engines.STATEMENT_TIMEOUT_MS = 1
+                self.write(statementTimeoutMs=value)
+                engines.apply_settings()
+                self.assertEqual(engines.STATEMENT_TIMEOUT_MS, engines.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+    def test_a_negative_value_is_clamped_to_no_limit(self):
+        self.write(statementTimeoutMs=-1)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 0)
+
+    def test_an_exported_variable_wins_over_the_file(self):
+        os.environ["DB_MCP_STATEMENT_TIMEOUT_MS"] = "5000"
+        self.write(statementTimeoutMs=600_000)
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 5_000)
+
+    def test_the_file_is_honoured_even_when_the_text_policy_is_pinned(self):
+        # The text policy used to return early when its variable was exported,
+        # which would have skipped the timeout refresh behind it.
+        os.environ["DB_MCP_TEXT_POLICY"] = "full"
+        self.write(statementTimeoutMs=600_000)
+        try:
+            engines.apply_settings()
+        finally:
+            os.environ.pop("DB_MCP_TEXT_POLICY", None)
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 600_000)
+
+    def test_a_document_can_be_passed_in(self):
+        engines.apply_settings({"statementTimeoutMs": 45_000})
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, 45_000)
+
+    def test_a_corrupt_file_leaves_the_default(self):
+        (Path(self.tmp.name) / "settings.json").write_text("{not json", encoding="utf-8")
+        engines.apply_settings()
+        self.assertEqual(engines.STATEMENT_TIMEOUT_MS, engines.DEFAULT_STATEMENT_TIMEOUT_MS)
+
+    def test_the_postgres_connection_carries_the_new_limit(self):
+        # The setting has to reach the driver, not just the module variable.
+        self.write(statementTimeoutMs=240_000)
+        engines.apply_settings()
+        options = engines._pg_options({
+            "id": "shop", "name": "shop", "kind": "postgres", "config": {"ssl": False}, "readOnly": True,
+        })
+        self.assertIn("statement_timeout=240000", options or "")
+
+    def test_a_bom_written_by_an_editor_does_not_hide_the_setting(self):
+        path = Path(self.tmp.name) / "settings.json"
+        path.write_text('\ufeff{"statementTimeoutMs": 600000}', encoding="utf-8")
+        engines.apply_settings()
+        self.assertEqual(
+            engines.STATEMENT_TIMEOUT_MS,
+            600_000,
+            "PowerShell 5.1 writes a BOM; it must not disable every setting in the file",
+        )
+
+
 class SettingsCache(unittest.TestCase):
     """`store.load_settings` is called on every tool call, so it caches the parse.
 

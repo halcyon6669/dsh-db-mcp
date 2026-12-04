@@ -255,7 +255,7 @@ try {
   const recovered = await post('/settings', { allowWrite: false })
   check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
   const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
-  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,catalog,cost,disabledTools,httpEnabled,httpPort,limits,textPolicy,updatedAt', Object.keys(rewritten).join(','))
+  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,catalog,cost,disabledTools,httpEnabled,httpPort,limits,statementTimeoutMs,textPolicy,updatedAt', Object.keys(rewritten).join(','))
   check(
     'a corrupt file is not resurrected with a partial section',
     rewritten.limits && rewritten.cost && rewritten.catalog && typeof rewritten.httpPort === 'number',

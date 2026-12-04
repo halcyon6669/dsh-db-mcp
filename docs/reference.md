@@ -176,12 +176,15 @@ one step of a walk a warning instead of failing the whole call.
 Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, capped at
 `DB_MCP_MAX_ROWS_HARD` (default 2000).
 
-Every statement also has a deadline: `DB_MCP_STATEMENT_TIMEOUT_MS` (default 30000,
-`0` disables it). It is set per engine — `statement_timeout` on PostgreSQL and
+Every statement also has a deadline: `statementTimeoutMs` in `settings.json` (default 30000,
+`0` disables it), which `DB_MCP_STATEMENT_TIMEOUT_MS` can pin for a whole deployment. The panel
+edits it in seconds. It is set per engine — `statement_timeout` on PostgreSQL and
 openGauss, `max_execution_time` on MySQL, `call_timeout` on Oracle, and a SQLite
 progress handler. A statement that hits it comes back as
 `{ ok: false, error: { code: "timeout", … } }`, and the hint says how to raise or
-disable the limit.
+disable the limit. The same number also sets the budget the Host gives the tool call —
+the limit plus fifteen seconds, or no budget at all when the limit is `0` — so the
+engine's own timeout is what a caller sees rather than a cut-off call.
 
 The four mechanisms are **not** equally strong, and the difference is worth knowing
 before you rely on the number:
@@ -196,6 +199,15 @@ before you rely on the number:
 So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and it
 does not cover waiting or non-`SELECT` statements. The refresh watchdog described
 in `docs/development.md` is the layer that bounds the whole run regardless.
+
+openGauss deserves its own warning. `SHOW statement_timeout` answers the value that
+was pushed — the session really carries it — but on a 5.0.0 build measured while
+this was written, no statement was ever interrupted by it: `select pg_sleep(32)`
+with the limit at 1.5 s ran the full 32 s, and a 900M-row `generate_series` count
+ran to completion. The session variable alone is therefore not evidence that a long
+statement will stop. The Host-side budget above is what bounds the call there, which
+is why a limit of `0` — no budget — is worth understanding before using it on a
+engine that does not enforce its own deadline: with no budget the call simply waits.
 
 Connecting has a deadline of its own (`connectTimeoutMs`, 10 s by default, whole
 seconds at the driver). It cannot be delegated to the driver on every engine, so the
@@ -361,11 +373,13 @@ actually taken away, so a caller can distinguish "nothing to withdraw" from
 "withdrawn". A brand-new source is not a move, and a rename or a password-only save
 is not one either.
 
-`settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "cost": { … }, "updatedAt": "…" }`.
+`settings.json` holds `{ "allowWrite": false, "auditLog": true, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "statementTimeoutMs": 30000, "cost": { … }, "updatedAt": "…" }`.
 Those are the fields this release writes, not the only ones the file may hold: saving one of
 them preserves any other key it finds — a knob a newer version added, or something typed in by
 hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
-nothing to preserve, so it is rewritten from these defaults.
+nothing to preserve, so it is rewritten from these defaults. A file saved with a UTF-8
+byte-order mark — what PowerShell 5.1 and several editors write without asking — is read as
+its text, because a BOM that made every setting silently unreadable would be worse than none.
 `limits` holds `{ "sampleRows": 20, "maxRows": 200 }`: the row counts handed to `sample_rows`
 and `execute_sql` when the model does not name one — each tool reads its own number, so the
 sample box controls samples and the query box controls queries. A value out of range is refused with
@@ -388,6 +402,19 @@ is applied when the result is rendered, so the rows themselves are never truncat
 `POST /settings` refuses a value that is neither; a hand-edited file with an unknown value is
 read as `auto`. The Python server re-reads it out of this file on every
 call, so changing it applies to the next statement without a restart.
+`statementTimeoutMs` is the deadline for one statement, in milliseconds: `30000` by default and
+`0` for no limit. It is the same number `DB_MCP_STATEMENT_TIMEOUT_MS` sets, exposed where a user
+of the panel can actually reach it — the variable belongs to the environment of the Python child,
+which a panel user cannot change and which an outside client's process may never have. The file is
+read on every call, so a change applies to the next statement. An exported
+`DB_MCP_STATEMENT_TIMEOUT_MS` still wins, because that is how an operator pins the limit for a
+whole deployment, exactly as `DB_MCP_TEXT_POLICY` wins over `textPolicy`. `POST /settings` refuses
+a value outside 0–86400000 with `400 bad_setting`, and a number sent as a float is refused rather
+than truncated, so `5.9` cannot quietly become five. The number also sets the budget the
+**Host** gives the tool call itself: that budget is the limit plus fifteen seconds, so the engine
+can report its own timeout before DSH cuts the call off — and a limit of `0` means no budget at
+all, which is the only way a statement can run as long as the database allows. See
+[the tools chapter](#tools) for what each engine actually bounds.
 `disabledTools` lists tool names without the `mcp__db__` prefix (for example `["get_ddl"]`):
 those are left out of the agent's registry, while the Python server keeps serving them over
 stdio and HTTP.
@@ -1252,7 +1279,10 @@ the file. The Host sets `DB_MCP_RUNTIME` for both children, `DB_MCP_AUDIT=1` for
 the HTTP child and for the stdio entry the panel prints (the only owners of a log for
 calls that never come back through the Host), and leaves it unset for its own stdio
 child. `DB_MCP_STATEMENT_TIMEOUT_MS` is read by the Python child itself, so setting it
-in the environment before DSH starts is enough — it does not have to be a bundle option.
+in the environment before DSH starts is enough — it does not have to be a bundle option. It is
+also the one place where a variable **overrides** the panel: `statementTimeoutMs` in
+`settings.json` is the normal way to set the limit, and the variable wins over it so an
+operator can pin a deployment. Leaving it unset lets the file decide.
 
 ## Runtime requirements
 

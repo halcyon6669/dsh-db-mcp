@@ -195,14 +195,20 @@ it:
 A runaway query is the failure mode that looks like a hang rather than an error, so
 two bounds sit on every call:
 
-- **A statement deadline.** `DB_MCP_STATEMENT_TIMEOUT_MS` (default 30 s, `0` turns it
-  off) is pushed to the engine itself — `statement_timeout` on PostgreSQL and
+- **A statement deadline.** `statementTimeoutMs` in `settings.json` (default 30000 ms, `0`
+  turns it off), which the panel edits in seconds and `DB_MCP_STATEMENT_TIMEOUT_MS` can pin for
+  a whole deployment, is pushed to the engine itself — `statement_timeout` on PostgreSQL and
   openGauss, `max_execution_time` on MySQL, `call_timeout` on Oracle, a progress
   handler on SQLite. The engine, not the plugin, stops the work, so the connection
   stays usable afterwards. MySQL applies it to `SELECT` only; a long `UPDATE` there
   still runs to completion. A timeout comes back as `code: "timeout"` with a hint
   naming the variable, which is the signal for the agent to narrow the query rather
-  than retry it.
+  than retry it. The same number bounds the Host's own budget for the call — the limit
+  plus fifteen seconds, or none when it is `0` — so the engine reports the timeout instead
+  of DSH cutting the call off first. What that costs is worth knowing: openGauss 5.0.0
+  stores the value and then never interrupts a running statement (measured: a 32 s sleep
+  and a 900M-row count both ran to completion with the limit at 1.5 s), so on that engine
+  the Host budget is the only real bound.
 - **A server-side cursor for reads.** Without one, the driver pulls the whole result
   set into memory before `max_rows` trims the output, so a `SELECT` over a large
   table could exhaust the child process while returning 200 rows. Reads now use a

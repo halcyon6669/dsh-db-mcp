@@ -239,7 +239,7 @@ export class McpClient {
       const pending = this.#pending.get(message.id);
       if (!pending) return;
       this.#pending.delete(message.id);
-      clearTimeout(pending.timer);
+      if (pending.timer) clearTimeout(pending.timer);
       if (message.error) {
         pending.reject(
           new McpError(message.error.message || 'MCP request failed', {
@@ -294,16 +294,22 @@ export class McpClient {
   #request(method, params, timeoutMs) {
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        this.#pending.delete(id);
-        reject(new McpError(`${method} timed out after ${timeoutMs}ms`, { code: 'timeout' }));
-      }, timeoutMs);
+      /* A caller that passes 0 (the panel's "no statement limit") means it will
+         wait for the answer however long it takes; arming a timer at 0 would
+         abort the call on the next tick instead. */
+      const timer =
+        typeof timeoutMs === 'number' && timeoutMs > 0
+          ? setTimeout(() => {
+              this.#pending.delete(id);
+              reject(new McpError(`${method} timed out after ${timeoutMs}ms`, { code: 'timeout' }));
+            }, timeoutMs)
+          : null;
       this.#pending.set(id, { resolve, reject, timer });
       try {
         this.#send({ jsonrpc: '2.0', id, method, params });
       } catch (error) {
         this.#pending.delete(id);
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
         reject(error);
       }
     });
@@ -311,7 +317,7 @@ export class McpClient {
 
   #failAll(error) {
     for (const [, pending] of this.#pending) {
-      clearTimeout(pending.timer);
+      if (pending.timer) clearTimeout(pending.timer);
       pending.reject(error);
     }
     this.#pending.clear();

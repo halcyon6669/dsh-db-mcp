@@ -428,7 +428,12 @@ async function readJson(file) {
     };
   }
   try {
-    return { missing: false, value: JSON.parse(raw), error: null };
+    /* A UTF-8 byte-order mark is what Windows editors and PowerShell 5.1 write
+       without asking; `JSON.parse` refuses it. A file that reads fine in every
+       editor would otherwise show up as invalid and every setting in it would be
+       ignored. */
+    const text = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+    return { missing: false, value: JSON.parse(text), error: null };
   } catch (error) {
     return {
       missing: false,
@@ -2603,6 +2608,19 @@ export function createHost(options = {}) {
   const ROW_LIMIT_DEFAULTS = { sampleRows: 20, maxRows: 200 };
   const ROW_LIMIT_CAPS = { sampleRows: 200, maxRows: 2000 };
 
+  /* How long one statement may run, in milliseconds. 0 turns the limit off.
+   *
+   * This is the same knob the Python child reads as
+   * `DB_MCP_STATEMENT_TIMEOUT_MS`, but kept in `settings.json` so it can be
+   * changed in the panel: the environment of the child is not something a user
+   * of the panel can reach, and an index build on a large table legitimately
+   * needs minutes. It also drives the client-side deadline below, because a
+   * statement limit larger than the MCP call budget only moves the failure from
+   * the database to the transport. */
+  const STATEMENT_TIMEOUT_DEFAULT_MS = 30_000;
+  const STATEMENT_TIMEOUT_MIN_MS = 0;
+  const STATEMENT_TIMEOUT_MAX_MS = 86_400_000;
+
   /* One numeric setting out of a patch.
    *
    * An out-of-range value used to be replaced by the fallback without a word, so
@@ -2617,7 +2635,11 @@ export function createHost(options = {}) {
    * at a time and a request that resets three settings it never mentioned would
    * be a trap. */
   function numberField(source, key, low, high, fallback, label, rejected) {
-    if (!(key in source)) return fallback;
+    /* `undefined` is "not named", the same way the boolean and policy settings
+       read it. A caller that spreads a patch object leaves explicit `undefined`
+       values behind, and treating those as a value would refuse a write that
+       never mentioned the field at all. */
+    if (source[key] === undefined) return fallback;
     const given = source[key];
     const raw =
       typeof given === "number"
@@ -2809,6 +2831,13 @@ export function createHost(options = {}) {
             .slice(0, 32)
         : [],
       limits: rowLimits(value.limits),
+      statementTimeoutMs: numberField(
+        value,
+        "statementTimeoutMs",
+        STATEMENT_TIMEOUT_MIN_MS,
+        STATEMENT_TIMEOUT_MAX_MS,
+        STATEMENT_TIMEOUT_DEFAULT_MS,
+      ),
       textPolicy: textPolicy(value.textPolicy),
       cost: costSettings(value.cost),
       catalog: catalogLimits(value.catalog),
@@ -2946,6 +2975,15 @@ export function createHost(options = {}) {
         rejected,
       ),
       textPolicy: policySetting(patch, current, rejected),
+      statementTimeoutMs: numberField(
+        patch,
+        "statementTimeoutMs",
+        STATEMENT_TIMEOUT_MIN_MS,
+        STATEMENT_TIMEOUT_MAX_MS,
+        current.statementTimeoutMs,
+        "statementTimeoutMs",
+        rejected,
+      ),
       cost: costSettings(
         costPatch === undefined
           ? current.cost
@@ -5632,6 +5670,7 @@ export function createHost(options = {}) {
             disabled: settingsNow.disabledTools || [],
             limits: settingsNow.limits,
             textPolicy: settingsNow.textPolicy,
+            statementTimeoutMs: settingsNow.statementTimeoutMs,
             cost: settingsNow.cost,
             catalog: settingsNow.catalog,
             catalogRules: catalogRules(),
@@ -5840,6 +5879,7 @@ export function createHost(options = {}) {
           disabledTools: payload.disabledTools,
           limits: payload.limits,
           textPolicy: payload.textPolicy,
+          statementTimeoutMs: payload.statementTimeoutMs,
           cost: payload.cost,
           catalog: payload.catalog,
           httpEnabled: payload.httpEnabled,

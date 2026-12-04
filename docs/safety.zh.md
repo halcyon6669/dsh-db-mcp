@@ -82,7 +82,7 @@ Python 服务每次调用都从 `settings.json` 重读全局开关，所以面�
 
 失控的查询表现出来像卡死而不是报错，所以每次调用都压着两道上限：
 
-- **语句截止时间。** `DB_MCP_STATEMENT_TIMEOUT_MS`（默认 30 秒，设为 `0` 关闭）被下发给引擎本身 —— PostgreSQL 与 openGauss 用 `statement_timeout`，MySQL 用 `max_execution_time`，Oracle 用 `call_timeout`，SQLite 用 progress handler。动手的是引擎而不是插件，所以中断之后连接仍然可用。MySQL 只对 `SELECT` 生效，超长的 `UPDATE` 仍会跑完。超时以 `code: "timeout"` 返回，hint 里写明这个变量名 —— 这是给 agent 的信号：应该缩小查询，而不是重试。
+- **语句截止时间。** `settings.json` 里的 `statementTimeoutMs`（默认 30000 毫秒，设为 `0` 关闭），面板以秒编辑，`DB_MCP_STATEMENT_TIMEOUT_MS` 可以为整个部署固定它。这个值被下发给引擎本身 —— PostgreSQL 与 openGauss 用 `statement_timeout`，MySQL 用 `max_execution_time`，Oracle 用 `call_timeout`，SQLite 用 progress handler。动手的是引擎而不是插件，所以中断之后连接仍然可用。MySQL 只对 `SELECT` 生效，超长的 `UPDATE` 仍会跑完。超时以 `code: "timeout"` 返回，hint 里写明这个变量名 —— 这是给 agent 的信号：应该缩小查询，而不是重试。同一个数字还决定 Host 自己给这次调用的预算 —— 上限加十五秒，设为 `0` 则完全不设预算 —— 这样被看到的是引擎的超时，而不是 DSH 先把调用掐断。代价也要说清楚：openGauss 5.0.0 会把值存进会话，然后并不真的打断正在跑的语句（实测：上限 1.5 秒时，`pg_sleep(32)` 与 900M 行的 count 都跑完了），在那个引擎上真正起作用的只有 Host 的预算。
 - **读查询走服务端游标。** 没有它时，驱动会把整个结果集读进内存，`max_rows` 只截断输出，于是一个大表上的 `SELECT` 可能撑爆子进程却只返回 200 行。现在读查询用 psycopg 的命名游标或 PyMySQL 的 `SSCursor`，取到 `max_rows + 1` 行就停；写语句仍用普通游标，因为命名游标跑不了 DDL。
 
 这两条管的是子进程的开销，不是权限：它们限制一次正常调用最多能花多少资源，不替代全局写开关和 DDL 授权。

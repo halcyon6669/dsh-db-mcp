@@ -45,12 +45,25 @@ def runtime_dir() -> Path:
     return Path(home) / "db-mcp"
 
 
+def _strip_bom(text: str) -> str:
+    """Drop a UTF-8 byte-order mark.
+
+    Windows editors and PowerShell 5.1 write one by default, and `json` refuses
+    to parse the text that follows it — a file that looks correct in every
+    editor would otherwise read as corrupt and silently lose every setting.
+    """
+    return text[1:] if text.startswith("\ufeff") else text
+
+
 def _read_json(path: Path, default):
     try:
-        with path.open("r", encoding="utf-8") as handle:
-            return json.load(handle)
+        raw = path.read_text(encoding="utf-8")
     except FileNotFoundError:
         return default
+    except UnicodeDecodeError as error:
+        raise StoreError("infra_error", f"{path.name} is not UTF-8 text: {error}")
+    try:
+        return json.loads(_strip_bom(raw))
     except json.JSONDecodeError as error:
         raise StoreError("infra_error", f"{path.name} is not valid JSON: {error}")
 
@@ -93,7 +106,7 @@ def load_settings() -> dict:
     if cached and cached[0] == path and cached[1] == raw:
         return cached[2]
     try:
-        data = json.loads(raw)
+        data = json.loads(_strip_bom(raw))
     except ValueError:
         _settings_cache = (path, raw, {}, "corrupt")
         return {}

@@ -153,6 +153,36 @@ def statement_timeout_ms() -> int:
     return max(0, value)
 
 
+def statement_timeout_setting(document: dict | None) -> int:
+    """Resolve the statement limit: environment, then `settings.json`, then default.
+
+    The panel writes `statementTimeoutMs` into `settings.json`, so the limit is
+    a choice the user can make without touching the environment of a process
+    they may not even control. An exported value still wins: it is how an
+    operator pins the limit for a whole deployment.
+    """
+    if os.environ.get("DB_MCP_STATEMENT_TIMEOUT_MS") is not None:
+        return statement_timeout_ms()
+    document = document or {}
+    if "statementTimeoutMs" not in document:
+        return statement_timeout_ms()
+    raw = document.get("statementTimeoutMs")
+    if isinstance(raw, bool) or raw is None:
+        return DEFAULT_STATEMENT_TIMEOUT_MS
+    if isinstance(raw, str):
+        raw = raw.strip()
+        try:
+            raw = int(raw)
+        except ValueError:
+            return DEFAULT_STATEMENT_TIMEOUT_MS
+    # A float is refused rather than truncated: `int(5.9)` would quietly turn a
+    # typo into a different number of milliseconds.
+    if not isinstance(raw, int):
+        return DEFAULT_STATEMENT_TIMEOUT_MS
+    return max(0, raw)
+
+
+
 STATEMENT_TIMEOUT_MS = statement_timeout_ms()
 
 
@@ -179,11 +209,14 @@ def apply_settings(settings: dict | None = None) -> None:
     process an outside client started, which no restart of ours could reach.
     The environment still wins when it says something: an operator (or a test)
     who exports `DB_MCP_TEXT_POLICY` means it, and the file is only the fallback.
+    The statement limit follows the same rule and is refreshed first, so its
+    early return cannot skip it.
     """
-    global TEXT_POLICY
+    global TEXT_POLICY, STATEMENT_TIMEOUT_MS
+    document = settings if settings is not None else store.load_settings()
+    STATEMENT_TIMEOUT_MS = statement_timeout_setting(document)
     if os.environ.get("DB_MCP_TEXT_POLICY") is not None:
         return
-    document = settings if settings is not None else store.load_settings()
     TEXT_POLICY = text_policy(document.get("textPolicy"))
 
 

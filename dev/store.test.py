@@ -718,5 +718,56 @@ for _ in range(int(sys.argv[3])):
         self.assertEqual(ran, [True], "the body still runs without the lock")
 
 
+class ByteOrderMarks(unittest.TestCase):
+    """A settings file written by a Windows editor still has to be read.
+
+    PowerShell 5.1 and several editors write a UTF-8 byte-order mark without
+    asking. `json.loads` refuses the text that follows it, so a file that looks
+    perfect in an editor used to read as corrupt — and "corrupt" means every
+    setting in it is silently ignored, which is how a hand-typed statement limit
+    would appear to be saved and do nothing.
+    """
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        store._settings_cache = None
+
+    def tearDown(self):
+        store._settings_cache = None
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def write(self, body: str, prepend_bom: bool) -> Path:
+        path = Path(self.tmp.name) / "settings.json"
+        text = ("\ufeff" + body) if prepend_bom else body
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_a_bom_does_not_hide_the_settings(self):
+        self.write('{"statementTimeoutMs": 600000}', prepend_bom=True)
+        self.assertEqual(store.load_settings().get("statementTimeoutMs"), 600000)
+        self.assertEqual(store.settings_state(), "ok")
+
+    def test_a_file_without_a_bom_reads_the_same(self):
+        self.write('{"statementTimeoutMs": 600000}', prepend_bom=False)
+        self.assertEqual(store.load_settings().get("statementTimeoutMs"), 600000)
+        self.assertEqual(store.settings_state(), "ok")
+
+    def test_other_documents_tolerate_a_bom_too(self):
+        path = Path(self.tmp.name) / "datasources.json"
+        path.write_text('\ufeff{"schemaVersion": 1, "datasources": []}', encoding="utf-8")
+        self.assertEqual(store.load_registry().get("datasources"), [])
+
+    def test_a_bom_in_front_of_broken_json_is_still_corrupt(self):
+        self.write("{ nope", prepend_bom=True)
+        self.assertEqual(store.load_settings(), {})
+        self.assertEqual(store.settings_state(), "corrupt", "a BOM must not turn a broken file into a crash")
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))
