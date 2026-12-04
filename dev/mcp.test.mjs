@@ -60,8 +60,8 @@ try {
   check('initialize handshake', client.serverInfo !== null, JSON.stringify(client.serverInfo))
   const names = client.tools.map((tool) => tool.name).sort()
   check(
-    'twenty-one tools listed',
-    names.length === 21 && names.includes('test_connection') && names.includes('get_ddl'),
+    'twenty-two tools listed',
+    names.length === 22 && names.includes('test_connection') && names.includes('get_ddl'),
     names.join(', '),
   )
   check(
@@ -85,6 +85,7 @@ try {
       'set_relation_condition',
       'delete_edge',
       'execute_sql',
+      'execute_sql_many',
       'sample_rows',
     ].every((name) => names.includes(name)),
     names.join(', '),

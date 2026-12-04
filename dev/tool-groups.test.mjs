@@ -1,7 +1,7 @@
 /**
  * Every tool the Python server offers lands in exactly one group.
  *
- * The tools card used to be one flat list of twenty-one rows. Grouping it added
+ * The tools card used to be one flat list of twenty-two rows. Grouping it added
  * a way for a tool to go missing: a tool the server grows that nobody added to
  * `TOOL_GROUPS` would simply not be on the page, and "the switch is not there"
  * looks the same as "the switch does nothing". So the last group is the leftover
@@ -21,7 +21,7 @@ function check(name, condition, detail) {
 
 const tool = (name, enabled = true) => ({ name, full: `mcp__db__${name}`, enabled })
 
-/* --------------------------------------------- the real twenty-one, by name */
+/* --------------------------------------------- the real twenty-two, by name */
 
 // The names the bridge publishes today. Copying them here rather than importing
 // them keeps this file runnable without a Python child, and a rename shows up as
@@ -46,6 +46,7 @@ const PUBLISHED = [
   'delete_scene',
   'sample_rows',
   'execute_sql',
+  'execute_sql_many',
   'explain_query',
   'get_ddl',
 ]
