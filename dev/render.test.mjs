@@ -1089,16 +1089,25 @@ check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(s
 // fingerprint and its own preview/confirm state. It must not ride on the graph
 // preview — a graph bundle has no idea what a connection setting is.
 check('datasource share: a second card lives on the Share tab', /const renderDatasourceShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderDatasourceShare\(\)/.test(source))
-check('datasource share: export uses its own route, passwords included', /apiGet\(`\/datasources\/export\$\{/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
-// The export carries only what was ticked. An untick sends no `id` at all,
+// The passphrase goes in a POST body, never in a query string: a URL ends up in
+// logs and history, and the whole point of the passphrase is that the file it
+// seals is safe to send.
+check('datasource share: export posts the passphrase and saves what comes back', /apiPost\('\/datasources\/export', \{[\s\S]{0,120}?passphrase: dsPassphrase/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
+// The export carries only what was ticked. An untick sends an empty list,
 // which the host reads as "the whole registry" — the behaviour from before the
 // picker existed, so a reader who wants everything never has to tick a box.
-check('datasource share: a tick narrows the export to what was picked', /const \[dsPicked, setDsPicked\] = React\.useState\(\[\]\)/.test(source) && /id=\$\{encodeURIComponent\(id\)\}/.test(source) && /dsPicked\.filter\(\(id\) => sources\.some/.test(source) && /dsshare\.pickCount/.test(source))
-check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', dsBundle\)/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
+check('datasource share: a tick narrows the export to what was picked', /const \[dsPicked, setDsPicked\] = React\.useState\(\[\]\)/.test(source) && /const wanted = dsPicked\.filter\(\(id\) => sources\.some/.test(source) && /ids: wanted/.test(source) && /dsshare\.pickCount/.test(source))
+check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', \{[\s\S]{0,160}?passphrase: dsPassphrase/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
 check('datasource share: the preview reports new, updated and unchanged', /dsshare\.previewCounts/.test(source) && /dsPreview\.plan && dsPreview\.plan\.new/.test(source))
 check('datasource share: a password hint is shown when the file expects one', /dsshare\.needsPassword/.test(source) && /data\.needsPassword \|\| \[\]/.test(source))
 check('datasource share: a password that came with the file is reported as saved', /dsshare\.savedPassword/.test(source) && /data\.withPassword \|\| \[\]/.test(source))
 check('datasource share: the preview marks a password the file carries', /dsshare\.hasPassword/.test(source) && /source\.hasPassword \?/.test(source))
+// A sealed file says so: the preview reports whether the passphrase opened a
+// vault, so "no password in here" and "the file is locked" never look alike.
+check('datasource share: the passphrase field and the vault state are on screen', /dsshare\.passphraseLabel/.test(source) && /type: 'password'/.test(source) && /dsPreview\.sealed \?/.test(source) && /t\('dsshare\.opened'\)/.test(source) && /t\('dsshare\.noVault'\)/.test(source))
+// A bundle refusal puts its code beside the message, not inside it, so the
+// sentence can be translated while the backend's English stays as the detail.
+check('datasource share: a bundle refusal is translated by its code', /code: \(data && data\.code\) \|\| ''/.test(source) && /dsFailureOf\(error\)/.test(source) && /'code\.passphraseRequired'/.test(source) && /'code\.passphraseRejected'/.test(source))
 check('p5 datasource bundles: the export route is a real HTTP handler', /route === "\/datasources\/export"/.test(hostSource) && /route === "\/datasources\/bundle\/preview"/.test(hostSource) && /route === "\/datasources\/bundle\/import"/.test(hostSource))
 // A refresh reads the tables the bundle mentions, not "the first 500", and three
 // outcomes are reported apart: read, absent, and not read (timed out or failed).

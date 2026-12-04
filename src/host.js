@@ -4,7 +4,8 @@
  * Owns the data-source registry and the JSON API behind the management panel:
  *   GET  /health              runtime facts for the diagnostics card
  *   GET  /datasources              registry, credentials projected away
- *   GET  /datasources/export       a transferable datasource bundle (saved passwords included)
+ *   GET  /datasources/export       a transferable datasource bundle, settings only
+ *   POST /datasources/export       the same, with the passwords sealed under a passphrase
  *   GET  /dbeaver/scan             connections already configured in DBeaver
  *   POST /datasources/save         create or update a source
  *   POST /datasources/delete       remove a source and its stored secret
@@ -749,9 +750,12 @@ function publicProfile(profile, secrets) {
    fingerprint claim cover data it never looked at, so data sources travel in
    their own kind of file with their own fingerprint and their own two routes.
 
-   Nothing here carries a password: `publicProfile` has already projected the
-   secrets away. `hasSecret` survives so the receiving side knows an entry is
-   expected to need a password typed in locally. */
+   A password travels too, but never in the clear: the file carries one sealed
+   `vault` section, and the key for it is derived from a passphrase the two
+   people agree on out of band. The passphrase is not in the file, and neither
+   is `secret.key` — a file holding both the lock and its key protects nothing
+   once it is in a chat window. Source entries only say `hasSecret`, so a file
+   copied somewhere by mistake names the databases without opening them. */
 
 const DATASOURCE_BUNDLE_KIND = "dsh-db-mcp/datasources";
 const DATASOURCE_BUNDLE_VERSION = 1;
@@ -782,17 +786,23 @@ function datasourceBundleFingerprint(sources) {
     .slice(0, 12);
 }
 
+/* The additional data the vault is authenticated against: the file kind and the
+   fingerprint of the sources it belongs to. Editing the source list of a file
+   then breaks the vault instead of silently moving a password to another
+   endpoint. */
+function datasourceVaultAad(fingerprint) {
+  return `${DATASOURCE_BUNDLE_KIND}:${fingerprint}`;
+}
+
 /* One source in a written bundle.
  *
  * `secrets` is the sealed view — it is what says whether a password exists at
- * all, and whether its envelope still opens. `opened` is the plaintext view and
- * is the only place a password value can come from: the two are passed
- * separately so a key that will not load costs the password, not the report.
- */
-function datasourceBundleEntry(profile, secrets, opened) {
+ * all, and whether its envelope still opens. The password value itself goes to
+ * the vault, never to the entry. */
+function datasourceBundleEntry(profile, secrets) {
   const publicView = publicProfile(profile, secrets);
   if (!publicView) return null;
-  const entry = {
+  return {
     id: publicView.id,
     name: publicView.name,
     kind: publicView.kind,
@@ -804,33 +814,57 @@ function datasourceBundleEntry(profile, secrets, opened) {
     hasSecret: publicView.hasSecret,
     secretBroken: publicView.secretBroken,
   };
-  const plain = cleanRecord(opened && opened[profile.id]);
-  /* Not trimmed: a leading or trailing space is part of a password. An entry
-     written before the field was renamed still carries `#password`. */
-  const password = normalizePassword(
-    plain.password === undefined ? plain["#password"] : plain.password,
-  );
-  /* The file is the unit of transfer, so the password travels inside it. A
-     source whose envelope would not open simply has none to give. */
-  if (password) entry.password = password;
-  return entry;
 }
 
-function buildDatasourceBundle(profiles, secrets, opened) {
+/** The id → password map that goes into the sealed section, or null for none. */
+function datasourceVaultContents(profiles, opened) {
+  const map = {};
+  let any = false;
+  for (const profile of profiles || []) {
+    const plain = cleanRecord(opened && opened[profile.id]);
+    /* Not trimmed: a leading or trailing space is part of a password. An entry
+       written before the field was renamed still carries `#password`. */
+    const password = normalizePassword(
+      plain.password === undefined ? plain["#password"] : plain.password,
+    );
+    if (!password) continue;
+    map[profile.id] = password;
+    any = true;
+  }
+  return any ? map : null;
+}
+
+function buildDatasourceBundle(profiles, secrets, opened, passphrase) {
   const sources = (profiles || [])
-    .map((profile) => datasourceBundleEntry(profile, secrets, opened))
+    .map((profile) => datasourceBundleEntry(profile, secrets))
     .filter(Boolean);
-  return {
+  const bundle = {
     schemaVersion: DATASOURCE_BUNDLE_VERSION,
     kind: DATASOURCE_BUNDLE_KIND,
     exportedAt: isoNow(),
     fingerprint: datasourceBundleFingerprint(sources),
     sources,
   };
+  /* No passphrase means a file that names the databases and no passwords: the
+     export still has a use (a list to hand over, settings without secrets), so
+     it is written rather than refused. Sealing needs no local key — the key is
+     derived from the passphrase alone, which is why the recipient can open the
+     file without this machine's `secret.key`. */
+  const vault = trimmed(passphrase)
+    ? datasourceVaultContents(profiles, opened)
+    : null;
+  if (vault) {
+    bundle.vault = secretbox.sealWithPassphrase(
+      String(passphrase),
+      JSON.stringify(vault),
+      datasourceVaultAad(bundle.fingerprint),
+    );
+  }
+  return bundle;
 }
 
 /** Accept the raw JSON of a received file, including the older `{ok,bundle}` wrapper. */
-function parseDatasourceBundle(payload) {
+function parseDatasourceBundle(payload, passphrase) {
   const raw = cleanRecord(payload);
   const inner =
     raw.bundle && typeof raw.bundle === "object" && !Array.isArray(raw.bundle)
@@ -852,26 +886,53 @@ function parseDatasourceBundle(payload) {
     const normalized = normalizeInput(entry, null);
     if (normalized.error)
       return { error: `invalid source in the bundle: ${normalized.error}` };
-    const source = {
+    sources.push({
       ...normalized.profile,
       hasSecret: entry && entry.hasSecret === true,
-    };
-    /* A password in the file is carried through to the import, which saves it
-       sealed. It stays out of the fingerprint: the fingerprint answers "do these
-       endpoints belong to this library", and a new password does not change
-       which endpoints they are. */
-    const password = normalizePassword(entry && entry.password);
-    if (password) source.password = password;
-    sources.push(source);
+    });
   }
   const fingerprint = datasourceBundleFingerprint(sources);
+  const bundle = {
+    schemaVersion: DATASOURCE_BUNDLE_VERSION,
+    kind: DATASOURCE_BUNDLE_KIND,
+    fingerprint,
+    sources,
+  };
+  /* The sealed section is opened here rather than in the caller so every path
+     that accepts a file — preview and import — treats a wrong passphrase the
+     same way. A file without one simply carries no passwords, which is what an
+     export without a passphrase produces. */
+  if (inner.vault) {
+    if (!trimmed(passphrase))
+      return {
+        error: "this file is locked: type the passphrase it was sealed with",
+        code: "passphrase_required",
+      };
+    let opened = null;
+    try {
+      opened = JSON.parse(
+        secretbox.openWithPassphrase(
+          String(passphrase),
+          inner.vault,
+          datasourceVaultAad(fingerprint),
+        ),
+      );
+    } catch (failure) {
+      return {
+        error:
+          "the passphrase does not open this file, or the file was edited after it was sealed",
+        code: "passphrase_rejected",
+      };
+    }
+    const map = cleanRecord(opened) || {};
+    for (const source of sources) {
+      const password = normalizePassword(map[source.id]);
+      if (password) source.password = password;
+    }
+  }
   return {
-    bundle: {
-      schemaVersion: DATASOURCE_BUNDLE_VERSION,
-      kind: DATASOURCE_BUNDLE_KIND,
-      fingerprint,
-      sources,
-    },
+    bundle,
+    sealed: Boolean(inner.vault),
     fingerprintMatches:
       !inner.fingerprint || String(inner.fingerprint) === fingerprint,
   };
@@ -5173,8 +5234,8 @@ export function createHost(options = {}) {
     return withRegistry(() => importDatasourcesUnlocked(payload));
   }
 
-  /** Export the registry (or a chosen subset) as one bundle. */
-  async function exportDatasourceBundle(ids) {
+  /** Export the registry (or a chosen subset) as one bundle, passwords sealed. */
+  async function exportDatasourceBundle(ids, passphrase) {
     const registry = await readRegistry();
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
@@ -5195,25 +5256,27 @@ export function createHost(options = {}) {
       };
     }
     const secrets = (await readSecrets()).secrets || {};
-    /* The password goes into the file, which is the point of a transfer
-       bundle: the recipient can connect without being handed it separately.
-       A key that will not load leaves the sources without passwords rather
-       than failing the export, and `plainSecrets` flags those. */
-    const plain = (await plainSecrets()).secrets || {};
+    /* Passwords leave sealed under the passphrase the caller sent, so the
+       plaintext view is only read when there is a passphrase to seal with. An
+       export without one is still allowed and simply carries no passwords. */
+    const plain = trimmed(passphrase) ? (await plainSecrets()).secrets || {} : {};
     return {
       status: 200,
       body: {
         ok: true,
-        bundle: buildDatasourceBundle(profiles, secrets, plain),
+        bundle: buildDatasourceBundle(profiles, secrets, plain, passphrase),
       },
     };
   }
 
   /** Plan a received bundle without changing the registry. */
   async function previewDatasourceBundle(payload) {
-    const parsed = parseDatasourceBundle(payload);
+    const parsed = parseDatasourceBundle(payload, payload && payload.passphrase);
     if (parsed.error)
-      return { status: 400, body: { ok: false, error: parsed.error } };
+      return {
+        status: 400,
+        body: { ok: false, error: parsed.error, code: parsed.code },
+      };
     const registry = await readRegistry();
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
@@ -5232,6 +5295,7 @@ export function createHost(options = {}) {
         ok: true,
         fingerprint: parsed.bundle.fingerprint,
         fingerprintMatches: parsed.fingerprintMatches,
+        sealed: parsed.sealed,
         plan: {
           new: view(plan.new),
           update: view(plan.update),
@@ -5256,9 +5320,12 @@ export function createHost(options = {}) {
 
   /** Apply the previewed bundle, saving any password the file carried. */
   async function importDatasourceBundleUnlocked(payload) {
-    const parsed = parseDatasourceBundle(payload);
+    const parsed = parseDatasourceBundle(payload, payload && payload.passphrase);
     if (parsed.error)
-      return { status: 400, body: { ok: false, error: parsed.error } };
+      return {
+        status: 400,
+        body: { ok: false, error: parsed.error, code: parsed.code },
+      };
     if (payload.fingerprint && String(payload.fingerprint) !== parsed.bundle.fingerprint)
       return {
         status: 409,
@@ -5514,7 +5581,11 @@ export function createHost(options = {}) {
         if (route === "/datasources/export") {
           const { searchParams: search } = new URL(request.url, "http://localhost");
           const ids = search.getAll("id").map((id) => trimmed(id)).filter(Boolean);
-          const result = await exportDatasourceBundle(ids);
+          /* A GET cannot carry a passphrase: it would land in a history entry, a
+             proxy log and the referrer of the next request. A plain GET still
+             works — it writes the settings with no passwords — but sealing a
+             file is a POST. */
+          const result = await exportDatasourceBundle(ids, "");
           return sendJson(response, result.status, result.body);
         }
         if (route === "/groups") {
@@ -5721,6 +5792,18 @@ export function createHost(options = {}) {
       }
       if (route === "/datasources/bundle/import") {
         const result = await importDatasourceBundle(payload);
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/datasources/export") {
+        /* The passphrase travels in the body, never in the URL: a query string
+           ends up in shell history, proxy logs and the next request's referrer. */
+        const ids = Array.isArray(payload && payload.ids)
+          ? payload.ids.map((id) => trimmed(id)).filter(Boolean)
+          : [];
+        const result = await exportDatasourceBundle(
+          ids,
+          trimmed(payload && payload.passphrase),
+        );
         return sendJson(response, result.status, result.body);
       }
       if (route === "/settings") {

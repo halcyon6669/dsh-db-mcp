@@ -425,7 +425,10 @@ window.__ModuleLoader__.load({
         'tab.audit': 'Audit log',
         'tab.share': 'Share',
         'dsshare.title': 'Share data sources',
-        'dsshare.hint': 'Export the data-source list as one JSON file, saved passwords included, so the receiving machine can connect without typing them again. Keep the file somewhere you would keep a password list. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
+        'dsshare.hint': 'Export the data-source list as one JSON file. Type a passphrase and the saved passwords travel with it, sealed under that passphrase — the file itself holds no password and no key, so it is safe to send the way you would send any other file. Whoever imports it types the same passphrase. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
+        'dsshare.passphraseLabel': 'Passphrase for the passwords',
+        'dsshare.passphrasePlaceholder': 'Type a passphrase — leave it empty to export the settings alone',
+        'dsshare.passphraseHint': 'The same passphrase seals a file on the way out and opens one on the way in. It is never written to disk and never leaves this request; pass it to the other person some other way than the file.',
         'dsshare.count': '{n} source(s) in this list.',
         'dsshare.pickHint': 'Or tick the ones this file should carry',
         'dsshare.pickAll': 'Tick all',
@@ -433,12 +436,16 @@ window.__ModuleLoader__.load({
         'dsshare.pickCount': '{n} of {total} ticked — only these will be exported.',
         'dsshare.export': 'Export the list',
         'dsshare.exportDone': 'Datasource file downloaded — {n} source(s).',
+        'dsshare.exportSealed': 'The passwords in it are sealed under your passphrase.',
+        'dsshare.exportPlain': 'It carries the settings only — no passwords.',
         'dsshare.importLabel': 'A datasource file to import',
         'dsshare.chooseFile': 'Choose a datasource file…',
         'dsshare.notJson': 'That file is not a JSON object.',
         'dsshare.previewCounts': 'Would add {fresh}, update {changed}, leave {same} unchanged.',
+        'dsshare.opened': 'The file is sealed, and your passphrase opened it.',
+        'dsshare.noVault': 'The file carries no passwords.',
         'dsshare.hasSecret': 'needs a password typed in locally',
-        'dsshare.hasPassword': 'password is in the file',
+        'dsshare.hasPassword': 'its password came with the file, sealed',
         'dsshare.importDone': 'Imported — {imported} added, {updated} updated.',
         'dsshare.savedPassword': 'Saved the password the file carried for: {names}.',
         'dsshare.needsPassword': 'Type a password locally for: {names}.',
@@ -914,6 +921,8 @@ window.__ModuleLoader__.load({
         'code.weakTimeout': 'looking for weak matches ran past its deadline',
     'code.wouldOverwrite': 'that identifier belongs to a source pointing somewhere else',
         'code.needsSchema': 'this source keeps tables in more than one schema, so one has to be named',
+        'code.passphraseRequired': 'this file is sealed — type the passphrase it was sealed with',
+        'code.passphraseRejected': 'that passphrase does not open this file',
         'code.detail': '{text} ({detail})',
       },
       zh: {
@@ -1246,7 +1255,10 @@ window.__ModuleLoader__.load({
         'tab.audit': '审计日志',
         'tab.share': '分享',
         'dsshare.title': '分享数据源列表',
-        'dsshare.hint': '把数据源列表导出成一个 JSON 文件，连同已保存的口令，另一台机器导入后无需重新输入就能连上。这个文件请当作口令清单保管。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
+        'dsshare.hint': '把数据源列表导出成一个 JSON 文件。填一个口令，已保存的口令就跟着一起走，用这个口令加密——文件里既没有明文口令也没有密钥，可以像普通文件一样传过去。导入的人填同一个口令。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
+        'dsshare.passphraseLabel': '给口令加密用的短语',
+        'dsshare.passphrasePlaceholder': '填一个口令短语——留空就只导出配置',
+        'dsshare.passphraseHint': '同一个口令短语：导出时用来加密，导入时用来解开。它不会写到磁盘上，也不会留在请求之外；请用别的方式告诉对方，别和文件一起发。',
         'dsshare.count': '当前列表有 {n} 个数据源。',
         'dsshare.pickHint': '或者勾选这次要带走的',
         'dsshare.pickAll': '全选',
@@ -1254,12 +1266,16 @@ window.__ModuleLoader__.load({
         'dsshare.pickCount': '已勾选 {n} / {total} 个——只导出这些。',
         'dsshare.export': '导出列表',
         'dsshare.exportDone': '数据源文件已下载——{n} 个数据源。',
+        'dsshare.exportSealed': '里面的口令已用你的短语加密。',
+        'dsshare.exportPlain': '文件里只有配置，没有口令。',
         'dsshare.importLabel': '要导入的数据源文件',
         'dsshare.chooseFile': '选择数据源文件……',
         'dsshare.notJson': '这个文件不是 JSON 对象。',
         'dsshare.previewCounts': '将新增 {fresh}、更新 {changed}、保持 {same} 不变。',
+        'dsshare.opened': '文件是加密的，你的短语已经把它打开了。',
+        'dsshare.noVault': '这个文件没有带口令。',
         'dsshare.hasSecret': '需要在本地补口令',
-        'dsshare.hasPassword': '文件里带有口令',
+        'dsshare.hasPassword': '文件里带着口令，已密封',
         'dsshare.importDone': '已导入——新增 {imported}、更新 {updated}。',
         'dsshare.savedPassword': '已保存文件带来的口令：{names}。',
         'dsshare.needsPassword': '请为这些数据源在本地补口令：{names}。',
@@ -1735,6 +1751,8 @@ window.__ModuleLoader__.load({
         'code.weakTimeout': '查找弱关联超过了时限',
     'code.wouldOverwrite': '这个标识符属于一个指向别处的数据源',
         'code.needsSchema': '这个数据源的表分布在多个模式下，必须指定其中一个',
+        'code.passphraseRequired': '这个文件是加密的——请填写加密它时用的那个短语',
+        'code.passphraseRejected': '这个短语打不开这个文件',
         'code.detail': '{text}（{detail}）',
       },
     }
@@ -5324,6 +5342,8 @@ window.__ModuleLoader__.load({
       if (value === 'weak_timeout') return t('code.weakTimeout')
       if (value === 'would_overwrite') return t('code.wouldOverwrite')
       if (value === 'needs_schema') return t('code.needsSchema')
+      if (value === 'passphrase_required') return t('code.passphraseRequired')
+      if (value === 'passphrase_rejected') return t('code.passphraseRejected')
       return ''
     }
 
@@ -8022,6 +8042,10 @@ function groupTables(tables) {
          from the list page's `selected`: that one feeds bulk operations on the
          sources, and a share should not inherit a half-made batch. */
       const [dsPicked, setDsPicked] = React.useState([])
+      /* The passphrase the file's passwords are sealed under. Typed twice — once
+         to write a file, once to open one — and never stored: it exists in this
+         box, in the request body, and nowhere else. */
+      const [dsPassphrase, setDsPassphrase] = React.useState('')
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -9151,24 +9175,40 @@ function groupTables(tables) {
         }
       }
       /* Data-source sharing: a separate file with its own fingerprint, because
-         the graph bundle's fingerprint covers edges only. Export is a GET the
-         browser saves; import is preview (pure) then confirm, reusing the
-         registry helpers on the host. */
-      const dsFailure = (data) => failureText(t, (data && data.error) || {}, t('share.error'))
+         the graph bundle's fingerprint covers edges only. Export posts the
+         passphrase in the body (a query string would keep it in logs) and
+         returns JSON the browser saves; import is preview (pure) then confirm,
+         reusing the registry helpers on the host. */
+      /* A datasource-bundle refusal carries its code beside the message rather
+         than inside it, so the sentence can be translated (the backend's English
+         is still kept as the detail). A 4xx throws, so the envelope is read off
+         the thrown error's payload too. */
+      const dsFailure = (data) => {
+        const raw = data && data.error
+        const failure =
+          raw && typeof raw === 'object'
+            ? raw
+            : { message: String(raw || ''), code: (data && data.code) || '' }
+        return failureText(t, failure, t('share.error'))
+      }
+      const dsFailureOf = (error) => {
+        const payload = error && error.payload
+        if (payload && typeof payload === 'object') return dsFailure(payload)
+        return String((error && error.message) || error)
+      }
       const exportDatasourceBundle = async () => {
         setDsBusy(true)
         setDsError(null)
         setDsNotice(null)
         try {
-          /* The route has always taken `?id=`, one per source; sending none is
-             the whole registry, which is why an empty pick keeps the old
-             behaviour instead of exporting nothing. A tick left on a source
-             that has since been deleted would make the host refuse the whole
-             file (`unknown datasource`), so the pick is filtered against the
-             list on screen. */
+          /* The route takes the ids it should carry and the passphrase to seal
+             their passwords with; sending none of the latter writes a file with
+             the settings alone, which is still a useful thing to hand over. */
           const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
-          const query = wanted.map((id) => `id=${encodeURIComponent(id)}`).join('&')
-          const data = await apiGet(`/datasources/export${query ? `?${query}` : ''}`)
+          const data = await apiPost('/datasources/export', {
+            ids: wanted,
+            passphrase: dsPassphrase,
+          })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
@@ -9183,9 +9223,13 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setDsNotice(fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length }))
+          setDsNotice(
+            `${fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length })} ${
+              bundle.vault ? t('dsshare.exportSealed') : t('dsshare.exportPlain')
+            }`,
+          )
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -9216,14 +9260,20 @@ function groupTables(tables) {
         setDsNotice(null)
         setDsPreview(null)
         try {
-          const data = await apiPost('/datasources/bundle/preview', dsBundle)
+          /* The passphrase is what opens the file's vault; a file that carries
+             one without being opened here answers 400 with a code the panel
+             turns into "type the passphrase". */
+          const data = await apiPost('/datasources/bundle/preview', {
+            ...dsBundle,
+            passphrase: dsPassphrase,
+          })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
           }
           setDsPreview(data)
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -9235,6 +9285,7 @@ function groupTables(tables) {
         try {
           const data = await apiPost('/datasources/bundle/import', {
             ...dsBundle,
+            passphrase: dsPassphrase,
             fingerprint: dsPreview && dsPreview.fingerprint,
           })
           if (!data || data.ok === false) {
@@ -9257,7 +9308,7 @@ function groupTables(tables) {
           setDsFile('')
           await load()
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -11289,6 +11340,24 @@ function groupTables(tables) {
           Card,
           { title: t('dsshare.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('dsshare.hint')),
+          /* One field for both directions: the same passphrase seals a file on
+             the way out and opens one on the way in. It is a password input so a
+             shared screen does not spell it, and `autocomplete="new-password"`
+             keeps a browser from filing it under this page's login. */
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('dsshare.passphraseLabel')),
+            TextInput({
+              type: 'password',
+              value: dsPassphrase,
+              autoComplete: 'new-password',
+              placeholder: t('dsshare.passphrasePlaceholder'),
+              disabled: dsBusy,
+              onChange: (value) => setDsPassphrase(value),
+            }),
+            h('p', { className: 'dbmcp-hint' }, t('dsshare.passphraseHint')),
+          ),
           h(
             'div',
             { className: 'dbmcp-inline' },
@@ -11442,6 +11511,11 @@ function groupTables(tables) {
                     changed: (dsPreview.plan && dsPreview.plan.update || []).length,
                     same: (dsPreview.plan && dsPreview.plan.unchanged || []).length,
                   }),
+                ),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  dsPreview.sealed ? t('dsshare.opened') : t('dsshare.noVault'),
                 ),
                 (dsPreview.sources || []).map((source, index) =>
                   h(

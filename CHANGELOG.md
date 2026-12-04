@@ -54,19 +54,27 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
-- **A datasource bundle now carries the passwords with it.** The registry card used
-  to travel credential-free and leave the receiver to retype every password, which
-  made a share that was supposed to save work cost the person on the other machine
-  the same work. Export reads the plaintext view of `secrets.json`, so each source
-  in the file carries the password saved for it, and the import writes it back
-  through `writeSecrets` — sealed as any other stored password, never plaintext on
-  disk. A preview says `hasPassword` per source and never prints the value. A local
-  password is not replaced by a sync unless the endpoint moved (the old password
-  belonged to the old endpoint); sources still without one are listed so they can
-  be filled in. The fingerprint still covers only endpoints and accounts: a new
-  password does not change what the file is about. The card now says the file opens
-  connections elsewhere and should be kept like a password list.
-  (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+- **A datasource bundle can carry the passwords — sealed under a passphrase.** The
+  registry card used to travel credential-free and leave the receiver to retype every
+  password, which made a share that was supposed to save work cost the person on the
+  other machine the same work; the first cut then wrote the passwords into the file in
+  the clear, which is fine to send only if you would also mail your password list.
+  Export now takes a passphrase (`POST /datasources/export`, in the body — a query
+  string would keep it in logs) and writes the saved passwords as one `vault` section
+  sealed with `scrypt` (N=2^15, r=8, p=1) and AES-256-GCM, the same envelope
+  `secretbox` already uses. The file holds no password in the clear and no key at
+  all, so it is safe to send the way you would send any other file, and the
+  passphrase travels another way. Leave it empty and the file carries the settings
+  alone. A sealed file is refused without its passphrase (`400 passphrase_required`)
+  and with a wrong one (`400 passphrase_rejected`); the preview reports whether it
+  opened a vault and which sources it has a password for, and never prints the value.
+  An import saves the opened passwords through `writeSecrets` — sealed as any other
+  stored password, never plaintext on disk — and does not replace a password this
+  machine already holds unless the endpoint moved (the old password belonged to the
+  old endpoint). Sources still without one are listed so they can be filled in. The
+  fingerprint still covers only endpoints and accounts: a new passphrase does not
+  change what the file is about.
+  (`src/secretbox.js`, `src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
   `dev/p5.test.mjs`, `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`.)
 - **The data-source list can travel as its own bundle.** The Share tab had one card
   for a graph + scenes and nothing for the registry that points at the database —
@@ -77,7 +85,7 @@ report of each version in more detail.
   settings. `publicProfile` projects credentials away before anything is written,
   so the file carries hosts, ports, databases and read-only flags; `hasSecret`
   says which sources expect a password so the receiver knows what to type in
-  locally (the next entry made the password travel too).
+  locally (the next entry let the password travel with it, sealed under a passphrase).
   Import is the same two-step dance as a graph — preview (read-only: new / update /
   unchanged, matched by endpoint and account rather than name) then confirm under
   the registry lock — and refuses a file changed since its preview. Updates keep

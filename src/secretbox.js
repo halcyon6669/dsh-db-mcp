@@ -18,7 +18,7 @@
  * The data-source id is authenticated as additional data, so a ciphertext moved
  * from one source to another fails to decrypt instead of silently working.
  */
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
+import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'node:crypto'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -91,4 +91,77 @@ export function decrypt(key, envelope, aad) {
   decipher.setAAD(Buffer.from(String(aad ?? ''), 'utf8'))
   decipher.setAuthTag(tag)
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8')
+}
+
+/* ---------------------------------------------------------- passphrases
+
+   A transfer bundle leaves this machine, so `secret.key` cannot go with it: a
+   file that carries both the lock and the key is not locked at all. The bundle
+   carries a salt and one envelope instead, and the key is derived from a
+   passphrase the two people agreed on out of band.
+
+   scrypt rather than a plain hash, because a passphrase is human and guessing
+   it has to be expensive. N=2^15 is ~30 MB and a fraction of a second: slow for
+   a guessing loop, unnoticeable for one export. The parameters travel with the
+   section so a file written by a later version still opens, and they are capped
+   on the way in so a hostile file cannot ask for gigabytes of memory. */
+
+const KDF = 'scrypt'
+const SALT_BYTES = 16
+const KDF_N = 2 ** 15
+const KDF_R = 8
+const KDF_P = 1
+const KDF_MAX_N = 2 ** 20
+const KDF_MAX_R = 32
+const KDF_MAX_P = 16
+
+function scryptOptions(n, r, p) {
+  return { N: n, r, p, maxmem: 128 * n * r * 2 }
+}
+
+/** The key one passphrase and one salt share between two machines. */
+export function keyFromPassphrase(passphrase, salt, params) {
+  const n = Number(params && params.N) || KDF_N
+  const r = Number(params && params.r) || KDF_R
+  const p = Number(params && params.p) || KDF_P
+  return scryptSync(String(passphrase), Buffer.from(salt), KEY_BYTES, scryptOptions(n, r, p))
+}
+
+/** Encrypt one string under a passphrase, returning the section that holds it. */
+export function sealWithPassphrase(passphrase, plaintext, aad) {
+  const salt = randomBytes(SALT_BYTES)
+  const key = keyFromPassphrase(passphrase, salt, { N: KDF_N, r: KDF_R, p: KDF_P })
+  return {
+    kdf: KDF,
+    N: KDF_N,
+    r: KDF_R,
+    p: KDF_P,
+    salt: b64url(salt),
+    body: encrypt(key, plaintext, aad),
+  }
+}
+
+/**
+ * Read a section written by `sealWithPassphrase`.
+ *
+ * Throws when the passphrase is wrong or the section was edited: GCM
+ * authenticates, so "wrong passphrase" and "tampered" are the same failure and
+ * the caller reports one message rather than pretending to tell them apart.
+ */
+export function openWithPassphrase(passphrase, section, aad) {
+  if (!section || typeof section !== 'object') throw new Error('the file has no sealed section')
+  if (trimmed(section.kdf) !== KDF) throw new Error(`unsupported key derivation: ${section.kdf}`)
+  const n = Number(section.N) || KDF_N
+  const r = Number(section.r) || KDF_R
+  const p = Number(section.p) || KDF_P
+  if (n > KDF_MAX_N || r > KDF_MAX_R || p > KDF_MAX_P)
+    throw new Error('the sealed section asks for an unreasonable key derivation cost')
+  const salt = fromB64url(section.salt)
+  if (salt.length !== SALT_BYTES) throw new Error('malformed salt in the sealed section')
+  const key = keyFromPassphrase(passphrase, salt, { N: n, r, p })
+  return decrypt(key, section.body, aad)
+}
+
+function trimmed(value) {
+  return typeof value === 'string' ? value.trim() : ''
 }

@@ -250,6 +250,8 @@
       if (value === 'weak_timeout') return t('code.weakTimeout')
       if (value === 'would_overwrite') return t('code.wouldOverwrite')
       if (value === 'needs_schema') return t('code.needsSchema')
+      if (value === 'passphrase_required') return t('code.passphraseRequired')
+      if (value === 'passphrase_rejected') return t('code.passphraseRejected')
       return ''
     }
 
@@ -2948,6 +2950,10 @@ function groupTables(tables) {
          from the list page's `selected`: that one feeds bulk operations on the
          sources, and a share should not inherit a half-made batch. */
       const [dsPicked, setDsPicked] = React.useState([])
+      /* The passphrase the file's passwords are sealed under. Typed twice — once
+         to write a file, once to open one — and never stored: it exists in this
+         box, in the request body, and nowhere else. */
+      const [dsPassphrase, setDsPassphrase] = React.useState('')
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -4077,24 +4083,40 @@ function groupTables(tables) {
         }
       }
       /* Data-source sharing: a separate file with its own fingerprint, because
-         the graph bundle's fingerprint covers edges only. Export is a GET the
-         browser saves; import is preview (pure) then confirm, reusing the
-         registry helpers on the host. */
-      const dsFailure = (data) => failureText(t, (data && data.error) || {}, t('share.error'))
+         the graph bundle's fingerprint covers edges only. Export posts the
+         passphrase in the body (a query string would keep it in logs) and
+         returns JSON the browser saves; import is preview (pure) then confirm,
+         reusing the registry helpers on the host. */
+      /* A datasource-bundle refusal carries its code beside the message rather
+         than inside it, so the sentence can be translated (the backend's English
+         is still kept as the detail). A 4xx throws, so the envelope is read off
+         the thrown error's payload too. */
+      const dsFailure = (data) => {
+        const raw = data && data.error
+        const failure =
+          raw && typeof raw === 'object'
+            ? raw
+            : { message: String(raw || ''), code: (data && data.code) || '' }
+        return failureText(t, failure, t('share.error'))
+      }
+      const dsFailureOf = (error) => {
+        const payload = error && error.payload
+        if (payload && typeof payload === 'object') return dsFailure(payload)
+        return String((error && error.message) || error)
+      }
       const exportDatasourceBundle = async () => {
         setDsBusy(true)
         setDsError(null)
         setDsNotice(null)
         try {
-          /* The route has always taken `?id=`, one per source; sending none is
-             the whole registry, which is why an empty pick keeps the old
-             behaviour instead of exporting nothing. A tick left on a source
-             that has since been deleted would make the host refuse the whole
-             file (`unknown datasource`), so the pick is filtered against the
-             list on screen. */
+          /* The route takes the ids it should carry and the passphrase to seal
+             their passwords with; sending none of the latter writes a file with
+             the settings alone, which is still a useful thing to hand over. */
           const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
-          const query = wanted.map((id) => `id=${encodeURIComponent(id)}`).join('&')
-          const data = await apiGet(`/datasources/export${query ? `?${query}` : ''}`)
+          const data = await apiPost('/datasources/export', {
+            ids: wanted,
+            passphrase: dsPassphrase,
+          })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
@@ -4109,9 +4131,13 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setDsNotice(fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length }))
+          setDsNotice(
+            `${fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length })} ${
+              bundle.vault ? t('dsshare.exportSealed') : t('dsshare.exportPlain')
+            }`,
+          )
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -4142,14 +4168,20 @@ function groupTables(tables) {
         setDsNotice(null)
         setDsPreview(null)
         try {
-          const data = await apiPost('/datasources/bundle/preview', dsBundle)
+          /* The passphrase is what opens the file's vault; a file that carries
+             one without being opened here answers 400 with a code the panel
+             turns into "type the passphrase". */
+          const data = await apiPost('/datasources/bundle/preview', {
+            ...dsBundle,
+            passphrase: dsPassphrase,
+          })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
           }
           setDsPreview(data)
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -4161,6 +4193,7 @@ function groupTables(tables) {
         try {
           const data = await apiPost('/datasources/bundle/import', {
             ...dsBundle,
+            passphrase: dsPassphrase,
             fingerprint: dsPreview && dsPreview.fingerprint,
           })
           if (!data || data.ok === false) {
@@ -4183,7 +4216,7 @@ function groupTables(tables) {
           setDsFile('')
           await load()
         } catch (error) {
-          setDsError(String((error && error.message) || error))
+          setDsError(dsFailureOf(error))
         } finally {
           setDsBusy(false)
         }
@@ -6215,6 +6248,24 @@ function groupTables(tables) {
           Card,
           { title: t('dsshare.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('dsshare.hint')),
+          /* One field for both directions: the same passphrase seals a file on
+             the way out and opens one on the way in. It is a password input so a
+             shared screen does not spell it, and `autocomplete="new-password"`
+             keeps a browser from filing it under this page's login. */
+          h(
+            'label',
+            { className: 'dbmcp-cell' },
+            h('span', { className: 'dbmcp-label' }, t('dsshare.passphraseLabel')),
+            TextInput({
+              type: 'password',
+              value: dsPassphrase,
+              autoComplete: 'new-password',
+              placeholder: t('dsshare.passphrasePlaceholder'),
+              disabled: dsBusy,
+              onChange: (value) => setDsPassphrase(value),
+            }),
+            h('p', { className: 'dbmcp-hint' }, t('dsshare.passphraseHint')),
+          ),
           h(
             'div',
             { className: 'dbmcp-inline' },
@@ -6368,6 +6419,11 @@ function groupTables(tables) {
                     changed: (dsPreview.plan && dsPreview.plan.update || []).length,
                     same: (dsPreview.plan && dsPreview.plan.unchanged || []).length,
                   }),
+                ),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  dsPreview.sealed ? t('dsshare.opened') : t('dsshare.noVault'),
                 ),
                 (dsPreview.sources || []).map((source, index) =>
                   h(

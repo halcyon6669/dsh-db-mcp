@@ -461,22 +461,31 @@ connection details or result rows, so it is safe to paste into a ticket.
 
 The second card on the **Share** page moves the data-source list itself — the
 hosts, ports, database names and read-only flags, together with the passwords
-this machine has saved. It is configuration distribution: an HTTP endpoint
-already shares the same live registry with MCP clients at runtime; a file copies
-the settings to another machine. Because the file now opens those connections
-elsewhere, keep it where you would keep a password list.
+this machine has saved. Type a passphrase and those passwords travel sealed
+under it; the file holds no password in the clear and no key at all, so it can
+go wherever a file can go while the passphrase goes another way. It is
+configuration distribution: an HTTP endpoint already shares the same live
+registry with MCP clients at runtime; a file copies the settings to another
+machine.
 
+- **The passphrase** is what the file is sealed with. It is never written to
+  disk and never stored on either side — pass it to the other person by some
+  other route than the file. Leave it empty and the file carries the settings
+  alone, which is still a useful thing to hand over.
 - **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
   fingerprint. The fingerprint covers the endpoints and accounts, not the graph
-  edges, so a graph bundle cannot be mistaken for a datasource bundle. Each source
-  carries the password saved for it; one whose saved password no longer decrypts
-  simply has none to give, and the file still lists the rest. Tick the
-  sources under **Or tick the ones this file should carry** first and the file
-  holds only those; tick nothing and it holds the whole list, as before.
-- To import, press **Choose a datasource file…**, then **Preview changes**. The
-  preview is read-only: it matches sources by endpoint and account (names do not
-  matter), reports how many would be added, updated or left unchanged, and says
-  which sources carry a password rather than printing it.
+  edges, so a graph bundle cannot be mistaken for a datasource bundle. With a
+  passphrase, the passwords sit in one sealed section at the end of the file;
+  one whose saved password no longer decrypts simply has none to give, and the
+  file still lists the rest. Tick the sources under **Or tick the ones this file
+  should carry** first and the file holds only those; tick nothing and it holds
+  the whole list, as before.
+- To import, type the passphrase the file was sealed with, press **Choose a
+  datasource file…**, then **Preview changes**. The preview is read-only: it
+  matches sources by endpoint and account (names do not matter), reports how
+  many would be added, updated or left unchanged, and says which sources the file
+  opened a password for rather than printing it. A sealed file without its
+  passphrase is refused, and so is a wrong one; neither touches the registry.
 - **Import for real** applies the preview under a lock. If the file changed since
   the preview, the import is refused and you must preview again. A password that
   came with the file is saved on this machine, sealed like any other, so the
