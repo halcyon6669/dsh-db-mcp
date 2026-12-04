@@ -4,7 +4,7 @@
  * Owns the data-source registry and the JSON API behind the management panel:
  *   GET  /health              runtime facts for the diagnostics card
  *   GET  /datasources              registry, credentials projected away
- *   GET  /datasources/export       a shareable datasource bundle (no passwords)
+ *   GET  /datasources/export       a transferable datasource bundle (saved passwords included)
  *   GET  /dbeaver/scan             connections already configured in DBeaver
  *   POST /datasources/save         create or update a source
  *   POST /datasources/delete       remove a source and its stored secret
@@ -343,6 +343,15 @@ function text(value, fallback = "") {
 
 function trimmed(value) {
   return text(value).trim();
+}
+
+/* A password as it arrives in a received file.
+ *
+ * Deliberately not trimmed: a space at either end is part of the password and
+ * taking it off would hand the recipient a login that fails for no visible
+ * reason. Anything that is not a string is simply absent. */
+function normalizePassword(value) {
+  return typeof value === "string" ? value : "";
 }
 
 /* Percent-decoding that cannot fail, for the pieces of a connection URL.
@@ -773,10 +782,17 @@ function datasourceBundleFingerprint(sources) {
     .slice(0, 12);
 }
 
-function datasourceBundleEntry(profile, secrets) {
+/* One source in a written bundle.
+ *
+ * `secrets` is the sealed view — it is what says whether a password exists at
+ * all, and whether its envelope still opens. `opened` is the plaintext view and
+ * is the only place a password value can come from: the two are passed
+ * separately so a key that will not load costs the password, not the report.
+ */
+function datasourceBundleEntry(profile, secrets, opened) {
   const publicView = publicProfile(profile, secrets);
   if (!publicView) return null;
-  return {
+  const entry = {
     id: publicView.id,
     name: publicView.name,
     kind: publicView.kind,
@@ -788,11 +804,21 @@ function datasourceBundleEntry(profile, secrets) {
     hasSecret: publicView.hasSecret,
     secretBroken: publicView.secretBroken,
   };
+  const plain = cleanRecord(opened && opened[profile.id]);
+  /* Not trimmed: a leading or trailing space is part of a password. An entry
+     written before the field was renamed still carries `#password`. */
+  const password = normalizePassword(
+    plain.password === undefined ? plain["#password"] : plain.password,
+  );
+  /* The file is the unit of transfer, so the password travels inside it. A
+     source whose envelope would not open simply has none to give. */
+  if (password) entry.password = password;
+  return entry;
 }
 
-function buildDatasourceBundle(profiles, secrets) {
+function buildDatasourceBundle(profiles, secrets, opened) {
   const sources = (profiles || [])
-    .map((profile) => datasourceBundleEntry(profile, secrets))
+    .map((profile) => datasourceBundleEntry(profile, secrets, opened))
     .filter(Boolean);
   return {
     schemaVersion: DATASOURCE_BUNDLE_VERSION,
@@ -826,10 +852,17 @@ function parseDatasourceBundle(payload) {
     const normalized = normalizeInput(entry, null);
     if (normalized.error)
       return { error: `invalid source in the bundle: ${normalized.error}` };
-    sources.push({
+    const source = {
       ...normalized.profile,
       hasSecret: entry && entry.hasSecret === true,
-    });
+    };
+    /* A password in the file is carried through to the import, which saves it
+       sealed. It stays out of the fingerprint: the fingerprint answers "do these
+       endpoints belong to this library", and a new password does not change
+       which endpoints they are. */
+    const password = normalizePassword(entry && entry.password);
+    if (password) source.password = password;
+    sources.push(source);
   }
   const fingerprint = datasourceBundleFingerprint(sources);
   return {
@@ -891,7 +924,12 @@ function planDatasourceBundle(sources, registry) {
         id: existing.id,
         name: next.name,
         changes,
-        needsPassword: next.hasSecret && changes.includes("config"),
+        /* A password that came with the file is saved by the import, so the
+           source does not also need one typed in. It is only "needed" when the
+           endpoint moved and the file could not supply one. */
+        password: normalizePassword(source.password),
+        needsPassword:
+          next.hasSecret && changes.includes("config") && !source.password,
         profile: next,
       };
       (changes.length ? updates : unchanged).push(step);
@@ -915,6 +953,7 @@ function planDatasourceBundle(sources, registry) {
       requestedId: source.id,
       name: normalized.profile.name,
       hasSecret: source.hasSecret === true,
+      password: normalizePassword(source.password),
       profile: normalized.profile,
     });
   }
@@ -5134,7 +5173,7 @@ export function createHost(options = {}) {
     return withRegistry(() => importDatasourcesUnlocked(payload));
   }
 
-  /** Export the registry (or a chosen subset) into a credential-free bundle. */
+  /** Export the registry (or a chosen subset) as one bundle. */
   async function exportDatasourceBundle(ids) {
     const registry = await readRegistry();
     if (registry.error)
@@ -5156,11 +5195,16 @@ export function createHost(options = {}) {
       };
     }
     const secrets = (await readSecrets()).secrets || {};
+    /* The password goes into the file, which is the point of a transfer
+       bundle: the recipient can connect without being handed it separately.
+       A key that will not load leaves the sources without passwords rather
+       than failing the export, and `plainSecrets` flags those. */
+    const plain = (await plainSecrets()).secrets || {};
     return {
       status: 200,
       body: {
         ok: true,
-        bundle: buildDatasourceBundle(profiles, secrets),
+        bundle: buildDatasourceBundle(profiles, secrets, plain),
       },
     };
   }
@@ -5174,13 +5218,25 @@ export function createHost(options = {}) {
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
     const plan = planDatasourceBundle(parsed.bundle.sources, registry);
+    /* The plan carries the password each source brought, but the answer does not
+       echo a password back over the wire: the page only needs to know whether
+       there is one. */
+    const view = (steps) =>
+      steps.map((step) => {
+        const { password, ...rest } = step;
+        return { ...rest, hasPassword: Boolean(password) };
+      });
     return {
       status: 200,
       body: {
         ok: true,
         fingerprint: parsed.bundle.fingerprint,
         fingerprintMatches: parsed.fingerprintMatches,
-        plan,
+        plan: {
+          new: view(plan.new),
+          update: view(plan.update),
+          unchanged: view(plan.unchanged),
+        },
         counts: {
           new: plan.new.length,
           update: plan.update.length,
@@ -5191,13 +5247,14 @@ export function createHost(options = {}) {
           name: source.name,
           kind: source.kind,
           hasSecret: source.hasSecret === true,
+          hasPassword: Boolean(source.password),
           target: describeTarget(source.kind, source.config),
         })),
       },
     };
   }
 
-  /** Apply the previewed bundle. Passwords are never part of this payload. */
+  /** Apply the previewed bundle, saving any password the file carried. */
   async function importDatasourceBundleUnlocked(payload) {
     const parsed = parseDatasourceBundle(payload);
     if (parsed.error)
@@ -5218,6 +5275,26 @@ export function createHost(options = {}) {
     const secrets = (await readSecrets()).secrets || {};
     const imported = [];
     const updated = [];
+    const withPassword = [];
+    let secretsChanged = false;
+    /* Saving the password the file carried is what makes this a transfer and not
+       a hint. It goes through `writeSecrets`, which seals it, so nothing lands
+       in plaintext.
+     *
+     * A password is saved when this machine has none for that source, or when
+       the endpoint moved — the old password belonged to the old endpoint and
+       cannot open the new one. A working local password is otherwise left alone:
+       the person who typed it knows something the file does not. */
+    const keepPassword = (id, step) => {
+      if (!step.password) return;
+      const held = cleanRecord(secrets[id]) || {};
+      const hasLocal = SECRET_FIELDS.some((field) => trimmed(held[field]));
+      const moved = Array.isArray(step.changes) && step.changes.includes("config");
+      if (hasLocal && !moved) return;
+      secrets[id] = { ...held, password: step.password };
+      secretsChanged = true;
+      withPassword.push(id);
+    };
     for (const step of plan.new) {
       if (list.length >= MAX_SOURCES)
         return {
@@ -5229,6 +5306,7 @@ export function createHost(options = {}) {
         };
       list.push(step.profile);
       imported.push(step.id);
+      keepPassword(step.profile.id, step);
     }
     for (const step of plan.update) {
       // Preserve local history/probe state: an export does not carry either.
@@ -5240,10 +5318,12 @@ export function createHost(options = {}) {
         list[index] = next;
       }
       updated.push(step.id);
+      keepPassword(step.id, step);
     }
     if (imported.length || updated.length) {
       await writeRegistry(list);
     }
+    if (secretsChanged) await writeSecrets(secrets);
     return {
       status: 200,
       body: {
@@ -5251,9 +5331,14 @@ export function createHost(options = {}) {
         imported,
         updated,
         unchanged: plan.unchanged.map((step) => step.id),
+        withPassword,
         needsPassword: [
-          ...plan.new.filter((step) => step.hasSecret).map((step) => step.id),
-          ...plan.update.filter((step) => step.changes.includes("config")).map((step) => step.id),
+          ...plan.new
+            .filter((step) => step.hasSecret && !step.password)
+            .map((step) => step.id),
+          ...plan.update
+            .filter((step) => step.needsPassword)
+            .map((step) => step.id),
         ],
         datasources: list.map((item) => publicProfile(item, secrets)),
       },

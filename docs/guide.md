@@ -460,24 +460,29 @@ connection details or result rows, so it is safe to paste into a ticket.
 ## Sharing data sources
 
 The second card on the **Share** page moves the data-source list itself — the
-hosts, ports, database names and read-only flags, but **never passwords**. It is
-configuration distribution: an HTTP endpoint already shares the same live
-registry with MCP clients at runtime; a file copies the settings to another
-machine.
+hosts, ports, database names and read-only flags, together with the passwords
+this machine has saved. It is configuration distribution: an HTTP endpoint
+already shares the same live registry with MCP clients at runtime; a file copies
+the settings to another machine. Because the file now opens those connections
+elsewhere, keep it where you would keep a password list.
 
 - **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
   fingerprint. The fingerprint covers the endpoints and accounts, not the graph
-  edges, so a graph bundle cannot be mistaken for a datasource bundle. Tick the
+  edges, so a graph bundle cannot be mistaken for a datasource bundle. Each source
+  carries the password saved for it; one whose saved password no longer decrypts
+  simply has none to give, and the file still lists the rest. Tick the
   sources under **Or tick the ones this file should carry** first and the file
   holds only those; tick nothing and it holds the whole list, as before.
 - To import, press **Choose a datasource file…**, then **Preview changes**. The
   preview is read-only: it matches sources by endpoint and account (names do not
-  matter), reports how many would be added, updated or left unchanged, and shows
-  which ones expect a password.
+  matter), reports how many would be added, updated or left unchanged, and says
+  which sources carry a password rather than printing it.
 - **Import for real** applies the preview under a lock. If the file changed since
-  the preview, the import is refused and you must preview again. A source that
-  needs a password arrives without one: type it in locally on the data-source
-  page. Nothing in the file can carry a stored password.
+  the preview, the import is refused and you must preview again. A password that
+  came with the file is saved on this machine, sealed like any other, so the
+  imported source connects without typing it. A password this machine already
+  holds is kept unless the endpoint moved — the old one belonged to the old
+  endpoint — and only the sources still without one are listed for you to fill in.
 
 ## Scenes
 

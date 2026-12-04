@@ -425,7 +425,7 @@ window.__ModuleLoader__.load({
         'tab.audit': 'Audit log',
         'tab.share': 'Share',
         'dsshare.title': 'Share data sources',
-        'dsshare.hint': 'Export the data-source list as one JSON file. It carries connection settings but never passwords: the receiving side sees which sources need a password typed in locally. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
+        'dsshare.hint': 'Export the data-source list as one JSON file, saved passwords included, so the receiving machine can connect without typing them again. Keep the file somewhere you would keep a password list. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
         'dsshare.count': '{n} source(s) in this list.',
         'dsshare.pickHint': 'Or tick the ones this file should carry',
         'dsshare.pickAll': 'Tick all',
@@ -438,7 +438,9 @@ window.__ModuleLoader__.load({
         'dsshare.notJson': 'That file is not a JSON object.',
         'dsshare.previewCounts': 'Would add {fresh}, update {changed}, leave {same} unchanged.',
         'dsshare.hasSecret': 'needs a password typed in locally',
+        'dsshare.hasPassword': 'password is in the file',
         'dsshare.importDone': 'Imported — {imported} added, {updated} updated.',
+        'dsshare.savedPassword': 'Saved the password the file carried for: {names}.',
         'dsshare.needsPassword': 'Type a password locally for: {names}.',
         'share.title': 'Share a graph',
         'share.hint': 'Export the relation graph and every scene as one JSON file. A bundle carries no passwords or connection details — only the joins and the business reading of them. Import previews the changes before writing anything.',
@@ -1244,7 +1246,7 @@ window.__ModuleLoader__.load({
         'tab.audit': '审计日志',
         'tab.share': '分享',
         'dsshare.title': '分享数据源列表',
-        'dsshare.hint': '把数据源列表导出成一个 JSON 文件。文件里有连接配置，但绝不含口令：接收方会看到哪些数据源需要在本地补上口令。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
+        'dsshare.hint': '把数据源列表导出成一个 JSON 文件，连同已保存的口令，另一台机器导入后无需重新输入就能连上。这个文件请当作口令清单保管。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
         'dsshare.count': '当前列表有 {n} 个数据源。',
         'dsshare.pickHint': '或者勾选这次要带走的',
         'dsshare.pickAll': '全选',
@@ -1257,7 +1259,9 @@ window.__ModuleLoader__.load({
         'dsshare.notJson': '这个文件不是 JSON 对象。',
         'dsshare.previewCounts': '将新增 {fresh}、更新 {changed}、保持 {same} 不变。',
         'dsshare.hasSecret': '需要在本地补口令',
+        'dsshare.hasPassword': '文件里带有口令',
         'dsshare.importDone': '已导入——新增 {imported}、更新 {updated}。',
+        'dsshare.savedPassword': '已保存文件带来的口令：{names}。',
         'dsshare.needsPassword': '请为这些数据源在本地补口令：{names}。',
         'share.title': '分享关系图',
         'share.hint': '把关系图和所有场景导出成一个 JSON 文件。包里没有口令和连接信息，只有连接关系和它们的业务读法。导入会先预览改动，确认后才落盘。',
@@ -9243,6 +9247,8 @@ function groupTables(tables) {
             imported: (data.imported || []).length,
             updated: (data.updated || []).length,
           })
+          if ((data.withPassword || []).length)
+            notice += ` ${fmt(t('dsshare.savedPassword'), { names: data.withPassword.join(', ') })}`
           if ((data.needsPassword || []).length)
             notice += ` ${fmt(t('dsshare.needsPassword'), { names: data.needsPassword.join(', ') })}`
           setDsNotice(notice)
@@ -11441,7 +11447,7 @@ function groupTables(tables) {
                   h(
                     'p',
                     { key: `${source.id}-${index}`, className: 'dbmcp-hint' },
-                    `${source.name || source.id} — ${source.kind} · ${source.target || '—'}${source.hasSecret ? ` · ${t('dsshare.hasSecret')}` : ''}`,
+                    `${source.name || source.id} — ${source.kind} · ${source.target || '—'}${source.hasPassword ? ` · ${t('dsshare.hasPassword')}` : source.hasSecret ? ` · ${t('dsshare.hasSecret')}` : ''}`,
                   ),
                 ),
               )

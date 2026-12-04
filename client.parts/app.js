@@ -4173,6 +4173,8 @@ function groupTables(tables) {
             imported: (data.imported || []).length,
             updated: (data.updated || []).length,
           })
+          if ((data.withPassword || []).length)
+            notice += ` ${fmt(t('dsshare.savedPassword'), { names: data.withPassword.join(', ') })}`
           if ((data.needsPassword || []).length)
             notice += ` ${fmt(t('dsshare.needsPassword'), { names: data.needsPassword.join(', ') })}`
           setDsNotice(notice)
@@ -6371,7 +6373,7 @@ function groupTables(tables) {
                   h(
                     'p',
                     { key: `${source.id}-${index}`, className: 'dbmcp-hint' },
-                    `${source.name || source.id} — ${source.kind} · ${source.target || '—'}${source.hasSecret ? ` · ${t('dsshare.hasSecret')}` : ''}`,
+                    `${source.name || source.id} — ${source.kind} · ${source.target || '—'}${source.hasPassword ? ` · ${t('dsshare.hasPassword')}` : source.hasSecret ? ` · ${t('dsshare.hasSecret')}` : ''}`,
                   ),
                 ),
               )

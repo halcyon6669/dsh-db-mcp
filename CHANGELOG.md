@@ -54,6 +54,20 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
+- **A datasource bundle now carries the passwords with it.** The registry card used
+  to travel credential-free and leave the receiver to retype every password, which
+  made a share that was supposed to save work cost the person on the other machine
+  the same work. Export reads the plaintext view of `secrets.json`, so each source
+  in the file carries the password saved for it, and the import writes it back
+  through `writeSecrets` — sealed as any other stored password, never plaintext on
+  disk. A preview says `hasPassword` per source and never prints the value. A local
+  password is not replaced by a sync unless the endpoint moved (the old password
+  belonged to the old endpoint); sources still without one are listed so they can
+  be filled in. The fingerprint still covers only endpoints and accounts: a new
+  password does not change what the file is about. The card now says the file opens
+  connections elsewhere and should be kept like a password list.
+  (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `dev/p5.test.mjs`, `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`.)
 - **The data-source list can travel as its own bundle.** The Share tab had one card
   for a graph + scenes and nothing for the registry that points at the database —
   the part a second machine actually needs first. A second card now exports the
@@ -61,8 +75,9 @@ report of each version in more detail.
   own fingerprint: a hash of endpoints and accounts, because the graph bundle's
   fingerprint covers edges only and must not be made to vouch for connection
   settings. `publicProfile` projects credentials away before anything is written,
-  so the file carries hosts, ports, databases and read-only flags but no password
-  anywhere; `hasSecret` survives so the receiver knows what to type in locally.
+  so the file carries hosts, ports, databases and read-only flags; `hasSecret`
+  says which sources expect a password so the receiver knows what to type in
+  locally (the next entry made the password travel too).
   Import is the same two-step dance as a graph — preview (read-only: new / update /
   unchanged, matched by endpoint and account rather than name) then confirm under
   the registry lock — and refuses a file changed since its preview. Updates keep

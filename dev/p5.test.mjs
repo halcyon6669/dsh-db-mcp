@@ -391,7 +391,13 @@ try {
   const exported = await get('/datasources/export?id=alpha')
   check('an export answers with a datasource bundle', exported.status === 200 && exported.body?.bundle?.kind === 'dsh-db-mcp/datasources', `${exported.status} ${JSON.stringify(exported.body)}`)
   check('an export only carries the chosen source', exported.body?.bundle?.sources?.length === 1 && exported.body.bundle.sources[0].id === 'alpha', JSON.stringify(exported.body?.bundle?.sources))
-  check('a bundle never carries a password', !JSON.stringify(exported.body).includes('password'), JSON.stringify(exported.body?.bundle?.sources?.[0]))
+  /* A password saved on this machine travels inside the file, so the receiving
+     side connects without typing it again. It is written back sealed, and a
+     preview never echoes it. */
+  await post('/datasources/save', { id: 'alpha', name: 'Alpha', kind: 'sqlite', config: { file: 'C:/tmp/alpha.db' }, password: 's3cret pass' })
+  const withPassword = await get('/datasources/export?id=alpha')
+  check('a saved password travels inside the bundle', withPassword.body?.bundle?.sources?.[0]?.password === 's3cret pass', JSON.stringify(withPassword.body?.bundle?.sources?.[0]))
+  check('an export still hides the password from the registry listing', !JSON.stringify((await get('/datasources')).body).includes('s3cret pass'))
   const allExported = await get('/datasources/export')
   check('an export without ids carries the whole registry', allExported.body?.bundle?.sources?.length === 2, JSON.stringify(allExported.body?.bundle?.sources?.map((item) => item.id)))
   check('unknown ids are refused on export', (await get('/datasources/export?id=nope')).status === 400)
@@ -410,6 +416,27 @@ try {
   check('the imported source has the exported settings', afterImport.body?.datasources?.find((item) => item.id === 'alpha')?.config?.file === 'C:/tmp/alpha.db', JSON.stringify(afterImport.body?.datasources?.find((item) => item.id === 'alpha')?.config))
   const sameAgain = await post('/datasources/bundle/preview', exported.body.bundle)
   check('a second preview of the same bundle changes nothing', sameAgain.body?.counts?.new === 0 && sameAgain.body?.counts?.update === 0 && sameAgain.body?.counts?.unchanged === 1, JSON.stringify(sameAgain.body?.counts))
+
+  /* The password a file carries is saved by the import, sealed, so the receiving
+     machine connects without typing it again. A preview says the value is there
+     and never prints it. */
+  await post('/datasources/delete', { id: 'alpha' })
+  const pwPreview = await post('/datasources/bundle/preview', withPassword.body.bundle)
+  check('a preview says the file carries a password', pwPreview.body?.sources?.[0]?.hasPassword === true, JSON.stringify(pwPreview.body?.sources?.[0]))
+  check('a preview never prints the password', !JSON.stringify(pwPreview.body).includes('s3cret pass'), JSON.stringify(pwPreview.body?.sources?.[0]))
+  const pwImport = await post('/datasources/bundle/import', { ...pwPreview.body, ...withPassword.body.bundle })
+  check('an import saves the password that came with the file', pwImport.status === 200 && (pwImport.body?.withPassword || []).includes('alpha'), JSON.stringify(pwImport.body))
+  const pwRestored = await get('/datasources')
+  check('the imported source reports a stored password', pwRestored.body?.datasources?.find((item) => item.id === 'alpha')?.hasSecret === true, JSON.stringify(pwRestored.body?.datasources?.find((item) => item.id === 'alpha')))
+  const sealedOnDisk = await readFile(join(dir, 'secrets.json'), 'utf8')
+  check('the saved password is sealed at rest', !sealedOnDisk.includes('s3cret pass') && sealedOnDisk.includes('v1.'), sealedOnDisk.includes('s3cret pass') ? 'plaintext on disk' : 'sealed')
+
+  /* A password this machine already holds is not replaced by a sync: the person
+     who typed it knows something the file does not. */
+  await post('/datasources/save', { id: 'alpha', name: 'Alpha', kind: 'sqlite', config: { file: 'C:/tmp/alpha.db' }, password: 'typed-here' })
+  await post('/datasources/bundle/import', { ...pwPreview.body, ...withPassword.body.bundle })
+  const keptPassword = await get('/datasources/export?id=alpha')
+  check('an import keeps the password this machine already had', keptPassword.body?.bundle?.sources?.[0]?.password === 'typed-here', JSON.stringify(keptPassword.body?.bundle?.sources?.[0]?.password))
 
   const saved = await post('/scopes', { session: 's-1', datasources: ['alpha', 'beta', 'alpha'] })
   check(
