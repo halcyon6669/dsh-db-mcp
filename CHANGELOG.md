@@ -202,6 +202,18 @@ report of each version in more detail.
   schema selection now sit inside that `finally`'s scope. Two regressions cover both:
   a stale entry at a live connection's key, and a schema lookup that raises.
   (`server/engines.py`, `dev/engines.test.py`.)
+- **The Share tab's fields sat flush against each other.**
+  A `card` is a bare surface with padding, not a stack — every other page builds its
+  own spacing with a form grid. The Share card passed its six short blocks straight
+  in, so each one touched the next: the datasource picker ran into the export buttons,
+  "schema" into the file picker, and the status select into **Preview changes**. Only
+  the hint paragraphs were separated, and by their own default margin, which also put
+  a cell's explanation closer to the *next* field than to the one it explains. The card
+  now stacks its children with a 12 px gap and zeroes the margins those children carry,
+  the cells inside get 6 px, and a cell's hint no longer pulls away from its own input.
+  The spacing belongs to this page, not to `card`, so it arrives as
+  `.dbmcp-card.is-share` and `card` gained an optional `className` to carry it —
+  no other tab changes. (`client.parts/app.js`, `client.parts/style.js`.)
 - **A strip of failing sources grew past the card once several of them failed.**
   The health strip printed every failing source name, so five down sources already
   pushed the line out of the card and off the page — exactly the case where the strip

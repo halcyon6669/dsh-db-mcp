@@ -4096,6 +4096,27 @@ window.__ModuleLoader__.load({
         gap: 4px;
         min-width: 0;
       }
+      /* The Share card is a stack of short blocks: a picker, a schema field, a
+         mode field and a button row. Without a body gap their edges met — the
+         label of the next field sat on the control above it, so two fields read
+         as one broken control. The children drop their own paragraph margins
+         inside the column, because those would double the gap and, in a cell,
+         put the hint that explains one input nearer the next input than to the
+         input it is about. */
+      .dbmcp-card.is-share {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .dbmcp-card.is-share > * {
+        margin: 0;
+      }
+      .dbmcp-card.is-share > .dbmcp-cell {
+        gap: 6px;
+      }
+      .dbmcp-card.is-share > .dbmcp-cell > .dbmcp-hint {
+        margin: 0;
+      }
       .dbmcp-cell.dbmcp-wide {
         grid-column: 1 / -1;
       }
@@ -5444,7 +5465,11 @@ window.__ModuleLoader__.load({
               props.aside == null ? null : h('span', { className: 'dbmcp-pill' }, props.aside),
               props.actions == null ? null : h('div', { className: 'dbmcp-card-actions' }, props.actions),
             )
-      return h('section', { className: 'dbmcp-card' }, head, props.children)
+      /* A card whose children are all short blocks needs a body of its own: see
+         `.dbmcp-card.is-share`. Passing the class here keeps that decision in the
+         page that has the problem instead of in the shared component. */
+      const surface = props.className ? `dbmcp-card ${props.className}` : 'dbmcp-card'
+      return h('section', { className: surface }, head, props.children)
     }
 
     /** One card per line, matching the audit entries below it. */
@@ -10683,7 +10708,7 @@ function groupTables(tables) {
         })()
         return h(
           Card,
-          { title: t('share.title') },
+          { title: t('share.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('share.hint')),
           h(
             'div',

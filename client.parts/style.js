@@ -2412,6 +2412,27 @@
         gap: 4px;
         min-width: 0;
       }
+      /* The Share card is a stack of short blocks: a picker, a schema field, a
+         mode field and a button row. Without a body gap their edges met — the
+         label of the next field sat on the control above it, so two fields read
+         as one broken control. The children drop their own paragraph margins
+         inside the column, because those would double the gap and, in a cell,
+         put the hint that explains one input nearer the next input than to the
+         input it is about. */
+      .dbmcp-card.is-share {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+      .dbmcp-card.is-share > * {
+        margin: 0;
+      }
+      .dbmcp-card.is-share > .dbmcp-cell {
+        gap: 6px;
+      }
+      .dbmcp-card.is-share > .dbmcp-cell > .dbmcp-hint {
+        margin: 0;
+      }
       .dbmcp-cell.dbmcp-wide {
         grid-column: 1 / -1;
       }

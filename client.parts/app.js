@@ -488,7 +488,11 @@
               props.aside == null ? null : h('span', { className: 'dbmcp-pill' }, props.aside),
               props.actions == null ? null : h('div', { className: 'dbmcp-card-actions' }, props.actions),
             )
-      return h('section', { className: 'dbmcp-card' }, head, props.children)
+      /* A card whose children are all short blocks needs a body of its own: see
+         `.dbmcp-card.is-share`. Passing the class here keeps that decision in the
+         page that has the problem instead of in the shared component. */
+      const surface = props.className ? `dbmcp-card ${props.className}` : 'dbmcp-card'
+      return h('section', { className: surface }, head, props.children)
     }
 
     /** One card per line, matching the audit entries below it. */
@@ -5727,7 +5731,7 @@ function groupTables(tables) {
         })()
         return h(
           Card,
-          { title: t('share.title') },
+          { title: t('share.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('share.hint')),
           h(
             'div',
