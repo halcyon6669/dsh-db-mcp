@@ -2850,6 +2850,10 @@ function groupTables(tables) {
       /* All / failed / ok — the entries are already in memory (200 at most),
          so the filter stays in the panel and needs no extra round trip. */
       const [auditFilter, setAuditFilter] = React.useState('all')
+      /* Client names come from the data (dsh-agent, panel, or whatever an MCP
+         client called itself), so the client filter is a dropdown built from
+         the loaded entries, not a fixed set of buttons. '' means every client. */
+      const [auditClient, setAuditClient] = React.useState('')
       const [env, setEnv] = React.useState(null)
       const [installing, setInstalling] = React.useState(false)
       /* The lines `setup` has printed so far. Kept in state rather than in a
@@ -3169,13 +3173,14 @@ function groupTables(tables) {
          say what is wrong before a single Test button is pressed. */
       const problems = (data && data.problems) || null
       /* Filters run on the entries already loaded — adding one never costs a
-         request. "Failed" means the recorded call did not succeed. */
-      const visibleAuditEntries =
-        auditFilter === 'failed'
-          ? audit.entries.filter((entry) => !entry.ok)
-          : auditFilter === 'ok'
-            ? audit.entries.filter((entry) => entry.ok)
-            : audit.entries
+         request. "Failed" means the call did not succeed; the client filter
+         matches the exact name recorded on the row. */
+      const visibleAuditEntries = audit.entries.filter((entry) => {
+        if (auditFilter === 'failed' && entry.ok) return false
+        if (auditFilter === 'ok' && !entry.ok) return false
+        if (auditClient && (entry.client || '') !== auditClient) return false
+        return true
+      })
       /* Literal labels keep the dictionary keys visible to the i18n checks —
          a `t(`audit.filter.${id}`)` would hide them as a computed key. */
       const auditFilters = [
@@ -3183,6 +3188,11 @@ function groupTables(tables) {
         { id: 'failed', label: t('audit.filter.failed') },
         { id: 'ok', label: t('audit.filter.ok') },
       ]
+      /* One option per client actually present in the loaded page, sorted so
+         the list stays stable as entries arrive. A stale selection (a refresh
+         dropped that client) falls back to "all" instead of an empty list. */
+      const auditClients = Array.from(new Set(audit.entries.map((entry) => entry.client || '?'))).sort()
+      const clientFilterValue = auditClient && auditClients.includes(auditClient) ? auditClient : ''
 
       /** Open the source a problem refers to, so the fix is one click away. */
       const openSource = (id) => {
@@ -9640,6 +9650,20 @@ function groupTables(tables) {
                         onClick: () => setAuditFilter(filter.id),
                       },
                       filter.label,
+                    ),
+                  ),
+                  h(
+                    'select',
+                    {
+                      className: 'dbmcp-select dbmcp-audit-client-filter',
+                      value: clientFilterValue,
+                      'aria-label': t('audit.clientFilter'),
+                      title: t('audit.clientFilterHint'),
+                      onChange: (event) => setAuditClient(event.target.value),
+                    },
+                    h('option', { value: '' }, t('audit.clientFilter.all')),
+                    auditClients.map((client) =>
+                      h('option', { key: client, value: client }, client),
                     ),
                   ),
                 ),

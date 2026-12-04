@@ -1017,8 +1017,17 @@ check('audit lazy load: entering the tab reads the first page', /tab === 'audit'
 
 // A failed call is the one you came looking for: filter for it and tint the
 // whole row. Slow calls colour their duration without hiding the other facts.
-check('audit filter: all/failed/ok are pure in-memory filters', /const auditFilters = \[/.test(source) && /audit\.entries\.filter\(\(entry\) => !entry\.ok\)/.test(source) && /audit\.entries\.filter\(\(entry\) => entry\.ok\)/.test(source))
+check('audit filter: all/failed/ok are pure in-memory filters', /const auditFilters = \[/.test(source) && /auditFilter === 'failed' && entry\.ok/.test(source) && /auditFilter === 'ok' && !entry\.ok/.test(source))
 check('audit filter: an empty result has its own message', /audit\.filterEmpty/.test(source))
+
+// A shared endpoint is called by the agent, the panel and outside MCP clients.
+// The client filter is a dropdown built from the names actually present in the
+// loaded page (they are data, not fixed labels), combined with the outcome
+// filter, and a stale selection falls back to "all" rather than an empty list.
+check('audit client filter: options are derived from the loaded entries', /new Set\(audit\.entries\.map\(\(entry\) => entry\.client \|\| '\?'\)\)/.test(source) && /auditClients\.map\(\(client\)/.test(source))
+check('audit client filter: it combines with the outcome filter', /auditClient && \(entry\.client \|\| ''\) !== auditClient/.test(source))
+check('audit client filter: a stale selection falls back to all', /clientFilterValue = auditClient && auditClients\.includes\(auditClient\) \? auditClient : ''/.test(source))
+check('audit client filter: the select is wired to a handler', /dbmcp-audit-client-filter/.test(source) && /setAuditClient\(event\.target\.value\)/.test(source))
 check('audit errors: a failed row is tinted as a whole', /entry\.ok \? null : 'is-error'/.test(source) && /\.dbmcp-audit\.is-error \{/.test(source))
 check('audit slow: over 500ms is yellow, over 1s is red', /Number\(entry\.ms \|\| 0\) > 1000 \? 'is-very-slow' : Number\(entry\.ms \|\| 0\) > 500 \? 'is-slow'/.test(source) && /\.dbmcp-audit\.is-slow \.dbmcp-audit-ms/.test(source) && /\.dbmcp-audit\.is-very-slow \.dbmcp-audit-ms/.test(source))
 

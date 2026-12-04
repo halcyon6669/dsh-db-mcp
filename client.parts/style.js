@@ -441,6 +441,11 @@
       }
       .dbmcp-audit-filters {
         margin-bottom: 2px;
+        align-items: center;
+      }
+      .dbmcp-audit-client-filter {
+        margin-left: auto;
+        max-width: 200px;
       }
       .dbmcp-audit-list {
         display: flex;

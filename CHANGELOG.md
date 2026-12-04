@@ -187,6 +187,16 @@ report of each version in more detail.
   changed; every tab keeps its id, so a panel remembering `graph` reopened on the
   same tab.
 
+### Added
+- **The Audit log can be filtered by client type.** A shared endpoint is called
+  by the agent, the panel and whatever name an outside MCP client connected with,
+  so the card now carries a **Filter by client** dropdown next to the outcome
+  chips. Its options are the client names actually present in the loaded entries
+  (they are data, not fixed labels), it combines with the All/Failed/OK filter,
+  and a selection that a refresh made stale falls back to "all" rather than an
+  empty list. Still a pure in-memory filter: no extra round trip, no data-layer
+  change. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
+
 ### Fixed
 - **The Audit log no longer hides what happened to the log itself.**
   A file that could not be read — permissions, a torn directory, a JSON envelope
