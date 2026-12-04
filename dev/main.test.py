@@ -1797,6 +1797,57 @@ class NoDefaultSourceReachesTheTools(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class DatasourceGroups(unittest.TestCase):
+    """`execute_sql_many` takes a `group`, so some tool has to name the groups.
+
+    The argument is unusable if nothing a model can read says which group names
+    exist — it would have to guess a string and read the refusal. The field is
+    already in the registry; the listing simply dropped it. It is added to the
+    listing alone: every other tool answers with the same source card as before,
+    so a `datasource` object elsewhere must stay byte-identical.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        payload = {"schemaVersion": 1, "datasources": [
+            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")},
+             "readOnly": True, "group": "gauss"},
+            {"id": "reporting", "name": "Reporting", "kind": "sqlite",
+             "config": {"file": str(Path(self.tmp.name) / "rep.db")}, "readOnly": True},
+        ]}
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_the_listing_names_each_sources_group(self):
+        payload = main.list_datasources()
+        self.assertTrue(payload["ok"], payload)
+        by_id = {source["id"]: source for source in payload["datasources"]}
+        self.assertEqual(by_id["shop"]["group"], "gauss")
+        # Ungrouped reads as "" — not a missing key a model would have to guard
+        # against, and not null, which is what `None` would publish.
+        self.assertEqual(by_id["reporting"]["group"], "")
+
+    def test_another_tools_source_card_is_unchanged(self):
+        payload = main.list_edges(datasource="shop")
+        self.assertTrue(payload["ok"], payload)
+        self.assertNotIn("group", payload["datasource"])
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class NoDefaultSchemaReachesTheTools(unittest.TestCase):
     """A table name in two schemas must come back as a question, not a guess.
 

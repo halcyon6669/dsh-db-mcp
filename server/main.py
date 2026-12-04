@@ -513,12 +513,20 @@ def list_datasources() -> dict:
     Call this first. Use the returned `id` as the `datasource` argument of the
     other tools. There is no default source: with one configured you may omit
     `datasource`, with several you must name it.
+
+    Each source also carries its `group` — the name it was filed under in the
+    Data sources panel, or `""` when it has none. That is the value
+    `execute_sql_many` accepts to run one statement across the whole group.
     """
     try:
         sources = store.all_sources()
         return {
             "ok": True,
-            "datasources": [_source(source) for source in sources],
+            # The group is added here, not in `_source()`: every other tool
+            # answers with the same source card it always has.
+            "datasources": [
+                {**_source(source), "group": source.get("group") or ""} for source in sources
+            ],
             "count": len(sources),
         }
     except Exception as error:  # noqa: BLE001 - reported as structured data
@@ -1407,9 +1415,9 @@ def execute_sql_many(
 
     This is `execute_sql` for a fan-out: the same statement on every source you
     name, one connection each, all at once. Name them with `datasources` (ids
-    from list_datasources, or their names — a group is the `group` you gave a
-    source in the Data sources panel). There is no "all sources" mode: a call
-    that names nothing is refused, and so is one naming more than 16.
+    from list_datasources) or with `group`, and `list_datasources` shows each
+    source's `group`. There is no "all sources" mode: a call that names nothing
+    is refused, and so is one naming more than 16.
 
     Every source answers for itself. One that fails appears in `sources[]` with
     `ok: false` and its own error and is listed in `failed[]`, while the call as
@@ -1423,7 +1431,9 @@ def execute_sql_many(
     rolled back. Ask the user before setting it, and check `partial`: it is true
     when such a run left some sources changed and others failed.
 
-    `max_rows` caps the rows each source returns, not the total (default 200).
+    `max_rows` caps the rows each source returns, not the total, and falls back
+    to the panel's `maxRows` setting, itself capped at the hard limit.
+
     `merge` (on unless you pass false) adds one combined table in `merged`,
     stacking only the sources whose columns line up; `order_by` sorts it, with
     `"col"` ascending and `"-col"` descending, NULLs last. A column that does not
