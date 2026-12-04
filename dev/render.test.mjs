@@ -337,10 +337,10 @@ if (panel) {
   const header = collect(panel, (node) => node.type === 'h1')
   check('main panel: title rendered', header.length === 1)
   const tabs = collect(panel, (node) => node.type === 'button' && node.props.role === 'tab')
-  check('main panel: eleven tabs', tabs.length === 11, String(tabs.length))
+  check('main panel: twelve tabs', tabs.length === 12, String(tabs.length))
   check(
     'main panel: first tab is active',
-    tabs.length === 11 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
+    tabs.length === 12 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
   )
   check(
     'main panel: the share tab is its own step',
@@ -358,7 +358,7 @@ if (panel) {
   )
   check(
     'main panel: the working tabs close the row, with share last',
-    order.join(',').endsWith('graph,scenes,trace,share'),
+    order.join(',').endsWith('graph,scenes,trace,sql,share'),
     order.join(','),
   )
   check(
@@ -368,7 +368,7 @@ if (panel) {
   )
   check(
     'main panel: the tabs line up left to right',
-    tabs.length === 11 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
+    tabs.length === 12 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
     tabs.map((node) => texts(node).join('')).join(','),
   )
   const back = collect(panel, (node) => node.type === 'button' && node.props.className === 'dbmcp-back')
@@ -2989,6 +2989,272 @@ check(
     /getElementById\('dbmcp-trace-detail'\)/.test(traceCard) &&
     /node\.index === current/.test(traceCard),
 )
+
+/* Page D — the one page that runs a statement the reader wrote. It is a single
+   page on a single route, which is what keeps the panel from becoming a SQL
+   console a page at a time. `SqlPanel` is presentational: everything it draws is
+   a prop and it holds no state, so the checks below can render it with two props
+   and put it into exactly the state they want to judge. */
+const { SqlPanel } = mod.__test
+if (typeof SqlPanel !== 'function') {
+  check('sql page: exported for testing', false, 'SqlPanel missing')
+} else {
+  const shards = [
+    { id: 'shard-a', name: 'A', group: 'gauss' },
+    { id: 'shard-b', name: 'B', group: 'gauss' },
+  ]
+  /* The dictionary stub turns `{reason}` into nothing, so a template is asserted
+     through a stub that spells its slots out — the same trick the failure-text
+     checks above use. */
+  const slotT = (key) => ({ 'code.detail': '{text} — {detail}' })[key] || key
+  const plain = render('sql page', () => SqlPanel({ t, sources: shards }))
+  if (plain) {
+    const lines = texts(plain)
+    check('sql page: every source is offered', lines.includes('shard-a') && lines.includes('shard-b'), lines.join('|'))
+    check('sql page: run button', lines.includes('sql.run'))
+    const boxes = collect(plain, (node) => node.type === 'textarea')
+    check('sql page: the statement is a textarea, not a one-line box', boxes.length === 1, `got ${boxes.length}`)
+    check(
+      'sql page: the statement box is the SQL box',
+      /dbmcp-sql-text/.test(String((boxes[0] || { props: {} }).props.className)),
+      String((boxes[0] || { props: {} }).props.className),
+    )
+    /* Two sources, two boxes: the picker is the sources themselves, not a
+       second naming scheme. */
+    check(
+      'sql page: one box per source',
+      collect(plain, (node) => node.type === 'input' && node.props.type === 'checkbox').length === 2,
+      String(collect(plain, (node) => node.type === 'input' && node.props.type === 'checkbox').length),
+    )
+    /* Nothing is ticked on a first paint. A page whose first click runs a
+       statement on every registered source is the accident the
+       datasources-must-be-named rule exists to prevent. */
+    check('sql page: nothing is ticked to start', !lines.includes('sql.confirmNoTx'), lines.join('|'))
+    check(
+      'sql page: an empty registry explains what to do first',
+      texts(SqlPanel({ t, sources: [] })).includes('sql.empty'),
+      texts(SqlPanel({ t, sources: [] })).join('|'),
+    )
+  }
+
+  /* The consent box follows the tick count, never the statement: it is there
+     with two sources ticked and gone with one, whatever is typed. A control that
+     appeared and disappeared while typing would be worse than one that is
+     simply always there. */
+  const twoTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], statement: 'select 1' })
+  const oneTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a'], statement: 'select 1' })
+  check('sql page: two sources ask for consent', texts(twoTicked).includes('sql.confirmNoTx'), texts(twoTicked).join('|'))
+  check('sql page: one source does not', !texts(oneTicked).includes('sql.confirmNoTx'), texts(oneTicked).join('|'))
+  check(
+    'sql page: the consent line explains itself',
+    texts(twoTicked).includes('sql.confirmNoTxHint'),
+    texts(twoTicked).join('|'),
+  )
+  check(
+    'sql page: the consent box is a third checkbox, not a word',
+    collect(twoTicked, (node) => node.type === 'input' && node.props.type === 'checkbox').length === 3,
+    String(collect(twoTicked, (node) => node.type === 'input' && node.props.type === 'checkbox').length),
+  )
+  check(
+    'sql page: the typed statement comes back',
+    String((collect(twoTicked, (node) => node.type === 'textarea')[0] || { props: {} }).props.value) === 'select 1',
+  )
+  check(
+    'sql page: a busy page says what it is doing and refuses a second run',
+    texts(SqlPanel({ t, sources: shards, busy: true })).includes('sql.running') &&
+      collect(SqlPanel({ t, sources: shards, busy: true }), (node) => node.type === 'button' && node.props.disabled === true)
+        .length > 0,
+  )
+  check(
+    'sql page: a run with nothing ticked is refused before it is sent',
+    texts(SqlPanel({ t, sources: shards, error: t('sql.noSource') })).includes('sql.noSource'),
+  )
+
+  /* The two outcomes a reader actually meets: one source answered and one did
+     not, and a statement that changes data — which has no rows to stack. */
+  const fanOut = {
+    ok: true,
+    sql: 'select id from customer',
+    changed: false,
+    partial: false,
+    sources: [
+      {
+        datasource: { id: 'shard-a', name: 'A', kind: 'gauss', readOnly: true, target: 'h1:5432/shop' },
+        ok: true,
+        columns: ['id'],
+        rows: [[1], [2]],
+        rowCount: 2,
+        truncated: false,
+        elapsedMs: 4,
+      },
+      {
+        datasource: { id: 'shard-b', name: 'B', kind: 'gauss', readOnly: true, target: 'h2:5432/shop' },
+        ok: false,
+        error: { code: 'db_error', message: 'connection refused', hint: 'raise the timeout' },
+      },
+    ],
+    failed: ['shard-b'],
+    merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, partial: true, order: ['id'] },
+    mergeSkipped: null,
+    elapsedMs: 8,
+  }
+  const fanTree = render('sql page result', () =>
+    SqlPanel({ t: slotT, sources: shards, ticked: ['shard-a', 'shard-b'], result: fanOut }),
+  )
+  if (fanTree) {
+    const rows = collect(fanTree, (node) => /dbmcp-sql-source/.test(String(node.props.className)))
+    check('sql page: one line per source answer', rows.length === 2, `got ${rows.length}`)
+    check(
+      'sql page: a failing source is marked as one',
+      rows.filter((row) => /is-error/.test(String(row.props.className))).length === 1,
+      rows.map((row) => row.props.className).join(' | '),
+    )
+    const lines = texts(fanTree)
+    check(
+      'sql page: the failure keeps the sentence the Host sent',
+      lines.some((line) => line.includes('connection refused')),
+      lines.join('|'),
+    )
+    check('sql page: the failed set is counted', lines.includes('sql.failed'), lines.join('|'))
+    check(
+      'sql page: the merged table is drawn with its columns and rows',
+      collect(fanTree, (node) => node.props.className === 'dbmcp-sql-table').length === 1 && lines.includes('id') && lines.includes('1'),
+      lines.join('|'),
+    )
+    check('sql page: a merged table that is not the whole answer says so', lines.includes('sql.partial'), lines.join('|'))
+    check(
+      'sql page: the merged table names itself',
+      lines.includes('sql.merged'),
+      lines.join('|'),
+    )
+  }
+
+  /* A changing statement answers with a count, not a result set, so the merge is
+     skipped on purpose — and saying why is the difference between "nothing to
+     show" and "it worked". */
+  const changedTree = render('sql page changed', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'update customer set note = null',
+        changed: true,
+        partial: true,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 3, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 0, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (changedTree) {
+    const lines = texts(changedTree)
+    check('sql page: a skipped merge says why instead of drawing an empty table', lines.includes('sql.skipped'), lines.join('|'))
+    check(
+      'sql page: the reason the merge was skipped is quoted verbatim',
+      lines.some((line) => line.includes('returns no rows to merge')),
+      lines.join('|'),
+    )
+    check(
+      'sql page: a changing statement reports what it changed',
+      lines.includes('3') && lines.includes('0'),
+      lines.join('|'),
+    )
+    check('sql page: no merged table is drawn when none was built', collect(changedTree, (node) => node.props.className === 'dbmcp-sql-table').length === 0)
+  }
+
+  /* The other reason a merge is skipped: the two sources answered with
+     different columns. No merged table can be built from them, so each
+     source's own answer is the only place its rows are visible at all —
+     without that, a reader whose shards disagree sees counts and no data. */
+  const splitTree = render('sql page split columns', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'select * from customer',
+        changed: false,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'name'], rows: [[1, 'ann']], rowCount: 1, truncated: false, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id', 'email'], rows: [[2, 'bo@x']], rowCount: 1, truncated: false, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'shard-a returned id,name while shard-b returned id,email',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (splitTree) {
+    const lines = texts(splitTree)
+    check('sql page: a split merge still explains itself', lines.includes('sql.skipped'), lines.join('|'))
+    check(
+      'sql page: an unmergeable answer keeps each source row visible',
+      collect(splitTree, (node) => node.props.className === 'dbmcp-sql-own-table').length === 2,
+      String(collect(splitTree, (node) => node.props.className === 'dbmcp-sql-own-table').length),
+    )
+    check(
+      'sql page: only the merged table carries the merged class',
+      collect(splitTree, (node) => node.props.className === 'dbmcp-sql-table').length === 0,
+    )
+  }
+
+  /* The route is the narrow end: the page posts named fields and nothing else,
+     and a zero-tick run never reaches the wire. */
+  const sqlLogic = source.slice(
+    source.indexOf('const runSql = async'),
+    source.indexOf('const renderSql = '),
+  )
+  check(
+    'sql page: it posts to its own route',
+    /apiPost\('\/sql', \{/.test(sqlLogic),
+    sqlLogic.slice(0, 120),
+  )
+  check(
+    'sql page: it names the sources it was told to run on',
+    /datasources: sqlTargets/.test(sqlLogic),
+    sqlLogic.slice(0, 160),
+  )
+  check(
+    'sql page: the merge and its order travel with the request',
+    /merge: true/.test(sqlLogic) && /order_by: sqlOrderBy/.test(sqlLogic),
+    sqlLogic.slice(0, 200),
+  )
+  check(
+    'sql page: the consent checkbox is forwarded as it stands',
+    /confirm_no_transaction: sqlConsent/.test(sqlLogic),
+    sqlLogic.slice(0, 240),
+  )
+  check(
+    'sql page: nothing ticked is a local sentence, not a request',
+    /if \(!sqlTargets\.length\)/.test(sqlLogic) && /t\('sql\.noSource'\)/.test(sqlLogic),
+    sqlLogic.slice(0, 120),
+  )
+  check(
+    'sql page: it is its own tab, between trace and share',
+    mod.__test.TABS.map((tab) => tab.id).indexOf('sql') === 10 &&
+      mod.__test.tabLabel((key) => key, 'sql') === 'tab.sql',
+    mod.__test.TABS.map((tab) => tab.id).join(','),
+  )
+  check('sql page: the page renders on its own tab', /tab !== 'sql' \? null : renderSql\(\)/.test(source))
+  /* A textarea with only `.dbmcp-input` inherits the base box rule and nothing
+     else: no height, and a proportional font. */
+  const sqlRule = (source.match(/\.dbmcp-sql-text \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: the statement box has a rule of its own', sqlRule !== '', 'no .dbmcp-sql-text rule')
+  check('sql page: it is tall enough to type in', /min-height: \d+px/.test(sqlRule), sqlRule)
+  check('sql page: it can be made taller', /resize: vertical/.test(sqlRule), sqlRule)
+  check('sql page: it is set in a monospaced face', /font-family: ui-monospace/.test(sqlRule), sqlRule)
+  check('sql page: its lines have room for wrapped SQL', /line-height: /.test(sqlRule), sqlRule)
+}
 
 // the component's own header still took a min-height plus a bottom margin when
 // it rendered empty — about thirty pixels of nothing above the list.

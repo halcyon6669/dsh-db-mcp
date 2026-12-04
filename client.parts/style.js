@@ -2535,6 +2535,20 @@
         border-color: var(--dsw-alias-state-error-primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
       }
+      /* A SQL box is the one input here that is read as code, not as a word:
+         it needs room for several lines and a column-aligned font, so wraps
+         land where the writer put them. Everything else about it is the base
+         input rule above. */
+      .dbmcp-sql-text {
+        min-height: 132px;
+        resize: vertical;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12.5px;
+        line-height: 1.6;
+        tab-size: 2;
+        white-space: pre-wrap;
+        overflow: auto;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
