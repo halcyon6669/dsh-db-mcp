@@ -1202,7 +1202,16 @@ def _timeout_error(kind: str, error: BaseException, limit_ms: int | None = None)
 # `sqlite3.Connection` accepts neither attributes nor weak references, so the
 # per-call limit travels in this table, keyed by the connection's identity and
 # removed by whoever armed it.
-_SQLITE_DEADLINES: dict[int, tuple[float, int]] = {}
+#
+# The key alone is not enough: `id()` is only unique among the objects alive at
+# that moment, and CPython hands a freed address straight back to the next
+# connection. A slice left behind by a connection nobody closed would then be
+# read as the *new* connection's budget — measured on CI as
+# `the statement ran longer than 0.4s` from a test that never asked for one. The
+# entry therefore carries the connection object and is only honoured while that
+# object is still the one being asked about; a recycled address cannot inherit
+# it, because the check is identity, not equality.
+_SQLITE_DEADLINES: dict[int, tuple[object, float, int]] = {}
 _SQLITE_DEADLINE_LOCK = threading.Lock()
 
 
@@ -1214,14 +1223,22 @@ def _sqlite_guard(deadline: float):
 
 
 def _recorded_sqlite_deadline(connection) -> tuple[float, int] | None:
+    """The slice recorded for THIS connection, if one is still pending."""
     with _SQLITE_DEADLINE_LOCK:
-        return _SQLITE_DEADLINES.get(id(connection))
+        entry = _SQLITE_DEADLINES.get(id(connection))
+    if entry is None or entry[0] is not connection:
+        return None
+    return entry[1], entry[2]
 
 
 def _take_sqlite_deadline(connection) -> tuple[float, int] | None:
     """Read and forget: a recorded slice bounds the one statement that follows."""
     with _SQLITE_DEADLINE_LOCK:
-        return _SQLITE_DEADLINES.pop(id(connection), None)
+        entry = _SQLITE_DEADLINES.pop(id(connection), None)
+    if entry is None or entry[0] is not connection:
+        # A stale entry for a recycled address; it was never this connection's.
+        return None
+    return entry[1], entry[2]
 
 
 def _arm_sqlite_timeout(connection) -> int | None:
@@ -1287,7 +1304,7 @@ def set_statement_timeout(profile: dict, connection, timeout_ms: int | None) -> 
             if hasattr(connection, "set_progress_handler"):
                 deadline = time.monotonic() + limit / 1000.0
                 with _SQLITE_DEADLINE_LOCK:
-                    _SQLITE_DEADLINES[id(connection)] = (deadline, limit)
+                    _SQLITE_DEADLINES[id(connection)] = (connection, deadline, limit)
                 connection.set_progress_handler(_sqlite_guard(deadline), 10_000)
         elif kind in ("postgres", "gauss"):
             with connection.cursor() as cursor:
@@ -2484,23 +2501,31 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
     # A refresh passes the slice of its budget this one table may use. Apply it
     # through the engine's native mechanism before the first statement; callers
     # that do not pass one keep the connection's existing statement limit.
-    if timeout_ms is not None:
-        set_statement_timeout(profile, connection, timeout_ms)
+    #
+    # Everything that can fail before the describe body — arming the slice and
+    # `pick_schema` below — must sit inside the try. A refresh reuses one
+    # connection for every table, so a slice left armed by a call that raised
+    # before the body would interrupt the NEXT table. `cursor` does not exist
+    # yet at that point, hence the None guard in the finally.
     kind = profile.get("kind")
     config = profile.get("config") or {}
-    # A server-level source can hold the same table in several schemas; ask the
-    # catalogue rather than relying on search_path (see `pick_schema`). A call
-    # that may talk to the caller gets a question when the name is ambiguous; a
-    # probe that cannot ask keeps the old fallback.
-    effective = pick_schema(profile, connection, table, schema, ask=ask)
     columns: list[dict] = []
     primary: list[str] = []
     owner: str | None = None
     comment: str | None = None
     column_comments: dict[str, str] = {}
     extras: dict = {"indexes": [], "comment": None, "rowEstimate": None}
-    cursor = connection.cursor()
+    effective = None
+    cursor = None
     try:
+        if timeout_ms is not None:
+            set_statement_timeout(profile, connection, timeout_ms)
+        # A server-level source can hold the same table in several schemas; ask
+        # the catalogue rather than relying on search_path (see `pick_schema`).
+        # A call that may talk to the caller gets a question when the name is
+        # ambiguous; a probe that cannot ask keeps the old fallback.
+        effective = pick_schema(profile, connection, table, schema, ask=ask)
+        cursor = connection.cursor()
         if kind == "sqlite":
             cursor.execute(f"PRAGMA table_info({_quote('sqlite', table)})")
             for _cid, name, type_name, notnull, default, pk in cursor.fetchall():
@@ -2595,7 +2620,8 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
         comment, column_comments = _describe_comments(kind, cursor, table, owner)
         extras = _describe_extras(kind, cursor, table, owner)
     finally:
-        cursor.close()
+        if cursor is not None:
+            cursor.close()
         if timeout_ms is not None and kind == "sqlite":
             # The slice ends with this call. Leaving the handler armed kept an
             # absolute instant on the connection, and a refresh reuses one

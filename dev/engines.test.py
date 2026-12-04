@@ -2695,6 +2695,50 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         self.assertNotIn(id(connection), engines._SQLITE_DEADLINES)
         self.assertIsNone(connection.handlers[-1][0], "the handler is taken off again")
 
+    def test_a_recycled_address_does_not_inherit_an_old_slice(self):
+        # Measured on CI: `test_a_timeout_names_the_slice_that_fired` reported
+        # `the statement ran longer than 0.4s` even though it asked for 30s. A
+        # previous test armed a 400ms slice and never consumed it; CPython then
+        # handed the same `id()` to a brand-new connection, which read the old
+        # entry as its own. The registry must check the object, not just the key.
+        #
+        # Stand a stale entry for a *different* object at the connection's key —
+        # the exact state `id()`-reuse produces — without depending on the
+        # allocator's luck. The identity guard must refuse to inherit it.
+        cursor = FakeCursor()
+        cursor.fail_with = RuntimeError("interrupted")
+        connection = FakeSqliteConnection(cursor)
+        stranger = FakeSqliteConnection(FakeCursor())
+        engines.STATEMENT_TIMEOUT_MS = 30_000
+        with engines._SQLITE_DEADLINE_LOCK:
+            engines._SQLITE_DEADLINES[id(connection)] = (stranger, time.monotonic(), 400)
+        self.addCleanup(engines._SQLITE_DEADLINES.pop, id(connection), None)
+        self.assertIsNone(engines._recorded_sqlite_deadline(connection))
+        with self.assertRaises(engines.DbError) as caught:
+            engines.execute_sql(profile("sqlite"), connection, "select 1", 200)
+        self.assertIn("30s", caught.exception.message, "no inherited 400ms budget")
+        self.assertNotIn("0.4s", caught.exception.message)
+
+    def test_a_failed_schema_lookup_disarms_the_sqlite_slice(self):
+        # A refresh spends a slice of its whole-run budget on each table. The
+        # slice is armed before `pick_schema`; when that lookup raises, the
+        # caller's `finally` used to be entered only after `pick_schema` returned
+        # — leaving the slice armed on a connection the very next table reuses.
+        connection = FakeSqliteConnection(FakeCursor())
+        boom = RuntimeError("catalogue unavailable")
+
+        def fail(*args, **kwargs):
+            raise boom
+
+        original = engines.pick_schema
+        engines.pick_schema = fail
+        self.addCleanup(setattr, engines, "pick_schema", original)
+        with self.assertRaises(RuntimeError) as caught:
+            engines.describe_table(profile("sqlite"), connection, "t", None, timeout_ms=40)
+        self.assertIs(caught.exception, boom)
+        self.assertNotIn(id(connection), engines._SQLITE_DEADLINES, "slice was released")
+        self.assertIsNone(connection.handlers[-1][0], "progress handler was cleared")
+
     def test_oracle_gets_a_client_side_call_timeout(self):
         class OracleStub:
             call_timeout = 0

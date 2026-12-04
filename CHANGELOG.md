@@ -188,6 +188,20 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **A per-call SQLite timeout could be charged to the wrong connection.**
+  SQLite has no server-side statement timeout, so a per-call slice is recorded in a
+  table and installed as a progress handler. The table was keyed by `id(connection)`
+  alone; CPython reuses a freed address, so a test that armed a 400 ms slice and never
+  consumed it left an entry the *next* connection was handed — CI measured a statement
+  that should have reported `30s` reporting `0.4s` instead. Each entry now carries the
+  connection object and is honoured only when that same object asks for it; a recycled
+  address can no longer inherit someone else's budget. The same leak had a production
+  path too: `describe_table` armed the slice before `pick_schema`, but only disarmed it
+  in a `finally` entered after the lookup returned, so a failed catalogue lookup left
+  a live deadline on a connection the refresh reuses for the next table. Arming and
+  schema selection now sit inside that `finally`'s scope. Two regressions cover both:
+  a stale entry at a live connection's key, and a schema lookup that raises.
+  (`server/engines.py`, `dev/engines.test.py`.)
 - **A strip of failing sources grew past the card once several of them failed.**
   The health strip printed every failing source name, so five down sources already
   pushed the line out of the card and off the page — exactly the case where the strip
