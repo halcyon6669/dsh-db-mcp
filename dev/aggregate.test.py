@@ -12,6 +12,14 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parent.parent
+
+# Refuse a runtime directory someone actually uses, before any test runs.
+# See dev/runtimedir.py for why this is a hard failure rather than a note.
+import sys as _sys
+_sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtimedir as _runtimedir  # noqa: E402  (path first, then the helper)
+
+_runtimedir.require_test_runtime(__file__)
 sys.path.insert(0, str(PACKAGE / "server"))
 
 import aggregate  # noqa: E402
@@ -53,6 +61,11 @@ class SourceResolution(unittest.TestCase):
     def test_a_group_expands_in_registry_order(self):
         got = aggregate.resolve_sources(group="gauss")
         self.assertEqual([item["id"] for item in got], ["shard-a", "shard-b"])
+
+    def test_the_list_wins_over_a_group(self):
+        # `gauss` holds two sources, so this only passes if the list won.
+        got = aggregate.resolve_sources(datasources=["shard-a"], group="gauss")
+        self.assertEqual([item["id"] for item in got], ["shard-a"])
 
     def test_an_empty_group_is_an_error(self):
         with self.assertRaises(engines.DbError) as caught:
