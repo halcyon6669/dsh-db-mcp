@@ -29,8 +29,12 @@ else — and a mistake is reported with the wording a single-source call uses.
 
 from __future__ import annotations
 
+import concurrent.futures
+import time
+
 import engines
 import store
+import writes
 
 # How many sources one fan-out may name. A multi-source call opens a connection
 # per source; past this many it is a batch job wearing a query's clothes, and the
@@ -137,3 +141,225 @@ def resolve_sources(datasources: list[str] | None = None, group: str | None = No
             f"at most {MAX_FANOUT} sources per call, {len(profiles)} were named",
         )
     return profiles
+
+
+# How many connections a fan-out holds open at once. A pool wider than this turns
+# one question into a load spike on every shard at the same moment, which is the
+# opposite of what a cross-shard read is for; eight is enough to hide the
+# round-trip latency of a handful of sources without becoming a benchmark.
+MAX_PARALLEL = 8
+
+
+def _source_card(profile: dict) -> dict:
+    """The five facts a caller needs to label this source's answer.
+
+    Deliberately the same shape `server/main.py:_source` builds, so a fan-out
+    result and a single-source result label a datasource identically in the panel.
+    Copied rather than imported: `main` imports this module, and the panel-facing
+    helper must not be the reason a shared library cannot be loaded on its own.
+    """
+    config = profile.get("config") or {}
+    kind = profile.get("kind")
+    if kind == "sqlite":
+        target = config.get("file") or ""
+    elif kind == "oracle":
+        target = f"{config.get('host')}:{config.get('port') or 1521}/{config.get('serviceName') or config.get('sid') or ''}"
+    elif kind in ("gauss", "mysql", "postgres") and isinstance(config.get("hosts"), list) and len(config["hosts"]) > 1:
+        default_port = config.get("port") or (5432 if kind in ("gauss", "postgres") else 3306)
+        nodes = ",".join(str(node.get("host")) for node in config["hosts"] if isinstance(node, dict))
+        target = f"{nodes}:{default_port}/{config.get('database') or ''}"
+    else:
+        target = f"{config.get('host')}:{config.get('port') or ''}/{config.get('database') or ''}"
+    return {
+        "id": profile.get("id"),
+        "name": profile.get("name"),
+        "kind": kind,
+        "readOnly": bool(profile.get("readOnly")),
+        "target": target,
+    }
+
+
+def _error_body(error) -> dict:
+    """The `{code, message, hint?}` body every per-source failure carries."""
+    if isinstance(error, (engines.DbError, store.StoreError, writes.WriteBlocked)):
+        body = {"code": error.code, "message": error.message}
+        hint = getattr(error, "hint", None)
+        if hint:
+            body["hint"] = hint
+        return body
+    # Same fallback `server/main.py:_error` uses, so an unexpected driver fault
+    # reads the same way whether it arrived through one source or through a fan-out.
+    return {"code": "db_error", "message": f"{type(error).__name__}: {error}"}
+
+
+def _open(profile: dict, secrets: dict):
+    """Open one connection for a profile that is already resolved.
+
+    `server/main.py:_open` resolves a name first; here the fan-out already holds
+    the profiles, so only the password lookup and the connect are left.
+    """
+    password = _store_call(store.password_of, profile, secrets)
+    return engines.connect(profile, password)
+
+
+def _gate(sql: str, profiles: list[dict], confirm_no_transaction: bool) -> tuple[str, bool]:
+    """Admit the statement, or refuse it before any connection opens.
+
+    Returns `(statement, changed)`. The one-statement rule and the wording of
+    every refusal are `engines.ensure_readable()`'s, so a caller cannot tell which
+    of the two paths answered it — a fan-out that named one source behaves exactly
+    like that source's own tool.
+    """
+    kind = profiles[0].get("kind")
+    parts = engines.statements_of(sql, kind)
+    if not parts:
+        raise engines.DbError("user_error", "the statement is empty", "pass one SQL statement")
+    if len(parts) > 1:
+        raise engines.DbError(
+            "user_error",
+            f"this call carries {len(parts)} statements; only one runs per call",
+            "send the statements one at a time — a batch would apply halfway and cannot be undone here",
+        )
+    statement = parts[0]
+    # One statement, one kind per source: a statement that reads on every named
+    # source opens no gate at all, whatever the sources are.
+    changed = any(
+        not engines.read_only_statement(statement, profile.get("kind")) for profile in profiles
+    )
+    if not changed:
+        return statement, False
+
+    keyword = writes.keyword(statement) or "this"
+    if len(profiles) > 1 and not confirm_no_transaction:
+        raise engines.DbError(
+            "user_error",
+            f"a multi-source run has no cross-database transaction; `{keyword}` would land on some shards and not others",
+            "each shard commits on its own — pass confirm_no_transaction: true if you accept that, "
+            "or run the statement against one datasource",
+        )
+    if len(profiles) == 1:
+        # The single-source path is `ensure_readable()` itself, in its own order.
+        # Only the connection-level work is skipped: nothing here touches a socket.
+        profile = profiles[0]
+        if not engines.allow_write():
+            raise engines.DbError(
+                "user_error",
+                f"writes are disabled for the whole plugin; `{keyword}` statements are refused",
+                "turn on the global write switch in the Data sources panel first",
+            )
+        if profile.get("readOnly"):
+            raise engines.DbError(
+                "user_error",
+                f"datasource {profile.get('id')} is read-only; `{keyword}` statements are refused",
+                "uncheck read-only for this source in the Data sources panel to allow writes",
+            )
+        try:
+            writes.check(statement, profile)
+        except writes.WriteBlocked as blocked:
+            raise engines.DbError("user_error", blocked.message, blocked.hint) from blocked
+    return statement, True
+
+
+def _one(profile: dict, statement: str, secrets: dict, max_rows: int, full_text: bool) -> dict:
+    """Run the statement on one source, reporting a failure rather than raising.
+
+    A fan-out is several independent answers to one question: a shard that is
+    down, or refuses its half of a write, must not hide the shards that answered.
+    `engines.execute_sql` is kept as the executor because it re-applies this
+    source's own gates — that is exactly the per-source behaviour wanted here.
+    """
+    started = time.perf_counter()
+    card = {"datasource": _source_card(profile)}
+    connection = None
+    close = None
+    try:
+        connection, close = _open(profile, secrets)
+        result = engines.execute_sql(profile, connection, statement, max_rows, full_text)
+    except Exception as error:  # noqa: BLE001 - reported as this source's answer
+        return {**card, "ok": False, "error": _error_body(error)}
+    finally:
+        if close is not None:
+            try:
+                close()
+            except Exception:  # noqa: BLE001 - a connection that will not close is not the answer
+                pass
+    answer = {
+        **card,
+        "ok": True,
+        "columns": result["columns"],
+        "rows": result["rows"],
+        "rowCount": result["rowCount"],
+        "truncated": result["truncated"],
+        "elapsedMs": int((time.perf_counter() - started) * 1000),
+    }
+    if "affectedRows" in result:
+        answer["affectedRows"] = result["affectedRows"]
+    return answer
+
+
+def run(
+    sql: str,
+    datasources: list[str] | None = None,
+    group: str | None = None,
+    max_rows: int = 200,
+    full_text: bool = False,
+    merge: bool = True,
+    order_by: list[str] | None = None,
+    confirm_no_transaction: bool = False,
+) -> dict:
+    """Run one statement against every named source, in parallel.
+
+    The statement is admitted once, before any connection opens, so a refusal
+    costs no sockets. Then each source gets its own connection and its own answer:
+    a source that raises becomes that source's `ok: false` entry instead of
+    failing the call, because a half-answered fan-out is still an answer. The call
+    only fails when nothing at all came back.
+
+    `merge` and `order_by` are accepted and returned as `None` here; merging
+    arrives with the module that owns it, and a caller must not have to change
+    its call shape when it does.
+    """
+    started = time.perf_counter()
+    profiles = resolve_sources(datasources, group)
+    statement, changed = _gate(sql, profiles, confirm_no_transaction)
+    # One secrets read for the whole fan-out: a fan-out naming the same host twice
+    # must not read the file twice, and a store error here is still one error.
+    secrets = _store_call(store.load_secrets)
+
+    workers = min(len(profiles), MAX_PARALLEL)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        futures = [
+            pool.submit(_one, profile, statement, secrets, max_rows, full_text) for profile in profiles
+        ]
+        sources = [future.result() for future in futures]
+
+    failed = [item["datasource"]["id"] for item in sources if not item["ok"]]
+    partial = changed and bool(failed)
+    answer = {
+        "ok": True,
+        "sql": statement,
+        "sources": sources,
+        "failed": failed,
+        "changed": changed,
+        "partial": partial,
+        "merged": None,
+        "mergeSkipped": None,
+        "elapsedMs": int((time.perf_counter() - started) * 1000),
+    }
+    if len(failed) == len(sources):
+        # Nothing answered, so there is no fan-out to report — only why not.
+        first = sources[0]["error"]
+        detail = "; ".join(
+            f"{item['datasource']['id']}: {item['error']['message']}" for item in sources
+        )
+        return {
+            **answer,
+            "ok": False,
+            "mergeSkipped": "no source answered",
+            "error": {
+                "code": first["code"],
+                "message": f"no source answered: {detail}",
+                **({"hint": first["hint"]} if "hint" in first else {}),
+            },
+        }
+    return answer

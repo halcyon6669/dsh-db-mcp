@@ -4,6 +4,7 @@
 
 Two real SQLite files stand in for the shards, so nothing here needs a server.
 """
+import os
 import shutil
 import sqlite3
 import sys
@@ -95,6 +96,115 @@ class SourceResolution(unittest.TestCase):
         with self.assertRaises(engines.DbError) as caught:
             aggregate.resolve_sources(datasources=many)
         self.assertIn("at most", caught.exception.message)
+
+
+class FanOut(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix="db-mcp-agg-")
+        for name, rows in (("a", 3), ("b", 5), ("w1", 4), ("w2", 2)):
+            connection = sqlite3.connect(Path(self.dir) / f"{name}.db")
+            connection.execute("create table ledger (id integer, amount real)")
+            connection.executemany("insert into ledger values (?, ?)",
+                                   [(index, index * 10.0) for index in range(rows)])
+            connection.commit()
+            connection.close()
+        self._registry = {"datasources": [
+            {"id": "shard-a", "name": "A", "kind": "sqlite", "readOnly": True,
+             "group": "gauss", "config": {"file": str(Path(self.dir) / "a.db")}},
+            {"id": "shard-b", "name": "B", "kind": "sqlite", "readOnly": True,
+             "group": "gauss", "config": {"file": str(Path(self.dir) / "b.db")}},
+            {"id": "writable", "name": "W1", "kind": "sqlite", "readOnly": False,
+             "allowDdl": True, "group": "", "config": {"file": str(Path(self.dir) / "w1.db")}},
+            {"id": "writable2", "name": "W2", "kind": "sqlite", "readOnly": False,
+             "allowDdl": True, "group": "", "config": {"file": str(Path(self.dir) / "w2.db")}},
+        ]}
+        self.saved = (store.load_registry, store.password_of)
+        store.load_registry = lambda: self._registry
+        store.password_of = lambda profile, secrets=None: None
+        # The write cases must not depend on this machine's settings.json: the
+        # global switch is answered from the runtime directory, so point it at the
+        # throwaway directory and turn the switch on for the length of the case.
+        self._environment = (os.environ.get("DB_MCP_RUNTIME"), os.environ.get("DB_MCP_ALLOW_WRITE"))
+        os.environ["DB_MCP_RUNTIME"] = self.dir
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        store._settings_cache = None
+
+    def tearDown(self):
+        store.load_registry, store.password_of = self.saved
+        for name, previous in zip(("DB_MCP_RUNTIME", "DB_MCP_ALLOW_WRITE"), self._environment):
+            if previous is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = previous
+        store._settings_cache = None
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_every_source_returns_its_own_rows(self):
+        out = aggregate.run("select id, amount from ledger order by id",
+                            datasources=["shard-a", "shard-b"])
+        self.assertTrue(out["ok"])
+        self.assertEqual([item["rowCount"] for item in out["sources"]], [3, 5])
+        self.assertFalse(out["changed"])
+
+    def test_a_missing_shard_is_reported_not_raised(self):
+        self._registry["datasources"][1]["config"]["file"] = str(Path(self.dir) / "gone.db")
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"])
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["failed"], ["shard-b"])
+        self.assertEqual(out["sources"][1]["error"]["code"], "db_error")
+
+    def test_every_shard_failing_fails_the_call(self):
+        for item in self._registry["datasources"]:
+            item["config"]["file"] = str(Path(self.dir) / "gone.db")
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"])
+        self.assertFalse(out["ok"])
+        self.assertIn("no source answered", out["error"]["message"])
+
+    def test_two_statements_are_refused(self):
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("select 1; select 2", datasources=["shard-a"])
+        self.assertIn("statements", caught.exception.message)
+
+    def test_max_rows_is_per_source(self):
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"], max_rows=2)
+        self.assertEqual([item["truncated"] for item in out["sources"]], [True, True])
+        self.assertEqual([len(item["rows"]) for item in out["sources"]], [2, 2])
+
+    def test_a_single_source_write_needs_no_consent(self):
+        out = aggregate.run("update ledger set amount = amount + 1", datasources=["writable"])
+        self.assertTrue(out["ok"])
+        self.assertTrue(out["changed"])
+        self.assertEqual(out["sources"][0]["affectedRows"], 4)
+        self.assertFalse(out["partial"])
+
+    def test_a_fan_out_write_is_refused_without_consent(self):
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("update ledger set amount = amount + 1",
+                          datasources=["writable", "writable2"])
+        self.assertIn("no cross-database transaction", caught.exception.message)
+
+    def test_a_fan_out_write_runs_with_consent(self):
+        out = aggregate.run("update ledger set amount = amount + 1",
+                            datasources=["writable", "writable2"], confirm_no_transaction=True)
+        self.assertTrue(out["ok"])
+        self.assertEqual([item["affectedRows"] for item in out["sources"]], [4, 2])
+        self.assertFalse(out["partial"])
+
+    def test_a_read_only_shard_refuses_its_part_of_a_write(self):
+        out = aggregate.run("update ledger set amount = 0",
+                            datasources=["shard-a", "writable"],
+                            confirm_no_transaction=True)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["failed"], ["shard-a"])
+        self.assertIn("read-only", out["sources"][0]["error"]["message"])
+        self.assertEqual(out["sources"][1]["affectedRows"], 4)
+        self.assertTrue(out["partial"])
+
+    def test_a_ddl_write_is_gated_per_source(self):
+        self._registry["datasources"][2]["allowDdl"] = False
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("create table extra (id integer)", datasources=["writable"])
+        self.assertIn("does not allow DDL", caught.exception.message)
 
 
 if __name__ == "__main__":
