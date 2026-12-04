@@ -30,7 +30,9 @@ else — and a mistake is reported with the wording a single-source call uses.
 from __future__ import annotations
 
 import concurrent.futures
+import functools
 import time
+from collections.abc import Callable
 
 import engines
 import store
@@ -297,6 +299,125 @@ def _one(profile: dict, statement: str, secrets: dict, max_rows: int, full_text:
     return answer
 
 
+def _column_lists_agree(answered: list[dict]) -> str | None:
+    """Why the successful sources cannot be zipped, or `None` when they can.
+
+    The columns have to agree by position, not just by name: a fan-out answers one
+    question, and two sources whose second column means different things would
+    produce a table where half the cells are nonsense. The comparison is
+    case-insensitive because a shard may spell `Amount` where another spells
+    `amount` — that is one schema with different handwriting, not a drift.
+    """
+    first = answered[0]
+    reference = [str(name).casefold() for name in first["columns"]]
+    for item in answered[1:]:
+        columns = [str(name) for name in item["columns"]]
+        if [name.casefold() for name in columns] == reference:
+            continue
+        # The wording names both sides, so the caller can see which shard drifted
+        # instead of only that something did.
+        return (
+            f"{item['datasource']['id']} returned {', '.join(columns)} "
+            f"while {first['datasource']['id']} returned {', '.join(map(str, first['columns']))}"
+        )
+    return None
+
+
+def _order_key(order_by: list[str] | None, columns: list[str]) -> Callable[[list, list], int] | None:
+    """The comparison `sorted()` should use, or `None` for "leave the order alone".
+
+    Each key is `"column"` or `"-column"`. The column is found case-insensitively
+    against the merged columns — the merged list is the first source's columns
+    verbatim, so the caller's spelling is a guess about that source, not a fact.
+    """
+    keys = [str(item).strip() for item in (order_by or []) if str(item).strip()]
+    if not keys:
+        return None
+    folded = {str(name).casefold(): index for index, name in enumerate(columns)}
+    plan: list[tuple[int, bool]] = []
+    for key in keys:
+        descending = key.startswith("-")
+        name = key[1:].strip() if descending else key
+        index = folded.get(name.casefold())
+        if index is None:
+            # Refused rather than ignored: a sort the caller asked for and did not
+            # get is worse than no answer, because the table looks ordered.
+            raise engines.DbError(
+                "user_error",
+                f"order_by names an unknown column: {name}",
+                f"columns are: {', '.join(map(str, columns))}",
+            )
+        plan.append((index, descending))
+
+    def compare(left: list, right: list) -> int:
+        for index, descending in plan:
+            one, other = left[index], right[index]
+            if one is None or other is None:
+                # NULL sorts last in both directions: "no value" is not the
+                # smallest value, it is the absence of one, and a reader scanning
+                # a descending list still wants the real numbers first.
+                if one is None and other is None:
+                    continue
+                return 1 if one is None else -1
+            if one == other:
+                continue
+            try:
+                difference = -1 if one < other else 1
+            except TypeError:
+                # Mixed types (`int` against `str`) across shards: compare their
+                # text so the sort is total instead of raising on one pair.
+                difference = -1 if str(one) < str(other) else 1
+            return -difference if descending else difference
+        return 0
+
+    return compare
+
+
+def merge_rows(
+    sources: list[dict],
+    order_by: list[str] | None = None,
+    limit: int = 2000,
+) -> tuple[dict | None, str | None]:
+    """One table from every source that answered, or why there is no table.
+
+    Returns `(merged, mergeSkipped)`. The rows are concatenated in source order and
+    never deduplicated: two shards of one schema legitimately hold different rows,
+    and a merge that dropped them would be answering a different question.
+
+    `partial` here is the merged table's own, and it is deliberately wider than
+    `run()`'s top-level flag: it means "this table is not the whole answer" — some
+    source failed, or a source's own row list was cut at `max_rows`. The top-level
+    flag only ever describes a half-applied write.
+    """
+    answered = [item for item in sources if item.get("ok")]
+    if not answered:
+        return None, "no source answered"
+
+    drift = _column_lists_agree(answered)
+    if drift:
+        return None, drift
+
+    rows = [list(row) for item in answered for row in item["rows"]]
+    compare = _order_key(order_by, answered[0]["columns"])
+    if compare is not None:
+        rows.sort(key=functools.cmp_to_key(compare))
+
+    truncated = len(rows) > limit
+    if truncated:
+        rows = rows[:limit]
+
+    return {
+        "columns": list(answered[0]["columns"]),
+        "rows": rows,
+        "rowCount": len(rows),
+        "truncated": truncated,
+        "partial": truncated
+        or any(item.get("truncated") for item in answered)
+        or any(not item.get("ok") for item in sources),
+        "order": [str(item).strip() for item in (order_by or []) if str(item).strip()],
+    }, None
+
+
 def run(
     sql: str,
     datasources: list[str] | None = None,
@@ -306,6 +427,7 @@ def run(
     merge: bool = True,
     order_by: list[str] | None = None,
     confirm_no_transaction: bool = False,
+    merge_limit: int = 2000,
 ) -> dict:
     """Run one statement against every named source, in parallel.
 
@@ -315,9 +437,11 @@ def run(
     failing the call, because a half-answered fan-out is still an answer. The call
     only fails when nothing at all came back.
 
-    `merge` and `order_by` are accepted and returned as `None` here; merging
-    arrives with the module that owns it, and a caller must not have to change
-    its call shape when it does.
+    `merge` asks for one combined table beside the per-source answers, and
+    `order_by` sorts it; `merge=False` leaves `merged` empty and `mergeSkipped`
+    unset, because nothing was skipped — the caller said not to. `merge_limit` caps
+    the combined table, and is a keyword with a default so this module never reads
+    a setting of its own: `server/main.py` passes the configured hard cap in.
     """
     started = time.perf_counter()
     profiles = resolve_sources(datasources, group)
@@ -335,6 +459,18 @@ def run(
 
     failed = [item["datasource"]["id"] for item in sources if not item["ok"]]
     partial = changed and bool(failed)
+
+    # A statement that changes data answers with a count, not a result set, so
+    # there is nothing to stack. Said out loud even for one source: a caller that
+    # asked for a merge should not have to infer the silence.
+    merged: dict | None = None
+    merge_skipped: str | None = None
+    if merge:
+        if changed:
+            merge_skipped = "a statement that changes data returns no rows to merge"
+        else:
+            merged, merge_skipped = merge_rows(sources, order_by, merge_limit)
+
     answer = {
         "ok": True,
         "sql": statement,
@@ -342,8 +478,8 @@ def run(
         "failed": failed,
         "changed": changed,
         "partial": partial,
-        "merged": None,
-        "mergeSkipped": None,
+        "merged": merged,
+        "mergeSkipped": merge_skipped,
         "elapsedMs": int((time.perf_counter() - started) * 1000),
     }
     if len(failed) == len(sources):

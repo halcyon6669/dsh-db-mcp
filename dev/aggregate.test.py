@@ -206,6 +206,57 @@ class FanOut(unittest.TestCase):
             aggregate.run("create table extra (id integer)", datasources=["writable"])
         self.assertIn("does not allow DDL", caught.exception.message)
 
+    def test_rows_concatenate_in_source_order(self):
+        out = aggregate.run("select id, amount from ledger order by id",
+                            datasources=["shard-a", "shard-b"], merge=True)
+        self.assertEqual(out["merged"]["rowCount"], 8)
+        self.assertEqual([row[0] for row in out["merged"]["rows"]], [0, 1, 2, 0, 1, 2, 3, 4])
+
+    def test_ordering_across_shards(self):
+        out = aggregate.run("select id, amount from ledger", datasources=["shard-a", "shard-b"],
+                            merge=True, order_by=["-amount", "id"])
+        self.assertEqual([row[1] for row in out["merged"]["rows"]],
+                         [40.0, 30.0, 20.0, 20.0, 10.0, 10.0, 0.0, 0.0])
+
+    def test_an_unknown_order_column_is_refused(self):
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("select id from ledger", datasources=["shard-a"],
+                          merge=True, order_by=["total"])
+        self.assertIn("unknown column", caught.exception.message)
+
+    def test_drifted_columns_are_not_zipped(self):
+        connection = sqlite3.connect(Path(self.dir) / "b.db")
+        connection.execute("drop table ledger")
+        connection.execute("create table ledger (id integer, total real)")
+        connection.execute("insert into ledger values (1, 5.0)")
+        connection.commit()
+        connection.close()
+        # `select *` rather than `select id, total`: the statement has to reach
+        # both shards for the column lists to disagree, and shard-a has no
+        # `total` to name. The drift is the answer here, not a missing column.
+        out = aggregate.run("select * from ledger", datasources=["shard-a", "shard-b"])
+        self.assertIsNone(out["merged"])
+        self.assertIn("returned", out["mergeSkipped"])
+        self.assertEqual(len(out["sources"]), 2)
+        # Both shards answered: the refusal above is about the column lists
+        # disagreeing, not about a shard that never produced rows.
+        self.assertEqual([item["ok"] for item in out["sources"]], [True, True])
+
+    def test_a_truncated_shard_makes_the_merge_partial(self):
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"],
+                            merge=True, max_rows=2)
+        self.assertTrue(out["merged"]["partial"])
+
+    def test_a_merge_is_optional(self):
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"], merge=False)
+        self.assertIsNone(out["merged"])
+
+    def test_a_write_has_nothing_to_merge(self):
+        out = aggregate.run("update ledger set amount = 0", datasources=["writable"])
+        self.assertTrue(out["ok"])
+        self.assertIsNone(out["merged"])
+        self.assertIn("no rows to merge", out["mergeSkipped"])
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))
