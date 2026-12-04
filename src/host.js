@@ -5387,6 +5387,14 @@ export function createHost(options = {}) {
       updated.push(step.id);
       keepPassword(step.id, step);
     }
+    /* A source the file and the registry already agree on is "unchanged", which
+       is about its settings — not about its password. Skipping these would drop
+       the password in exactly the case the bundle exists for: a machine that has
+       the registry (a copied `datasources.json`, an upgraded install) but lost
+       `secrets.json`, where every source previews as unchanged and the file is
+       the only thing that still knows the passwords. `keepPassword` still leaves
+       a working local password alone. */
+    for (const step of plan.unchanged) keepPassword(step.id, step);
     if (imported.length || updated.length) {
       await writeRegistry(list);
     }

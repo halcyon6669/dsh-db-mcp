@@ -447,6 +447,20 @@ try {
   const reopened = await post('/datasources/bundle/preview', { ...keptPassword.body.bundle, passphrase: 'open sesame' })
   check('an import keeps the password this machine already had', reopened.status === 200 && keptPassword.body?.bundle?.sources?.[0]?.id === 'alpha', JSON.stringify(reopened.body?.sources?.[0]))
 
+  /* The case the bundle exists for: this machine has the registry but lost the
+     passwords — a copied `datasources.json`, a wiped `secrets.json`, an install
+     that only carried the settings. Every source then previews as *unchanged*,
+     which is a statement about its settings, not its password. The password still
+     has to come back, or the file is useless exactly when it is needed. */
+  const lostSecrets = { schemaVersion: 1, secrets: {} }
+  await writeFile(join(dir, 'secrets.json'), JSON.stringify(lostSecrets))
+  const afterLoss = await post('/datasources/bundle/preview', { ...withPassword.body.bundle, passphrase: 'open sesame' })
+  check('a source whose password was lost still previews as unchanged', afterLoss.body?.counts?.unchanged === 1 && afterLoss.body?.counts?.new === 0, JSON.stringify(afterLoss.body?.counts))
+  const restored = await post('/datasources/bundle/import', { ...withPassword.body.bundle, passphrase: 'open sesame', fingerprint: afterLoss.body.fingerprint })
+  check('an unchanged source still takes the password the file carries', restored.status === 200 && (restored.body?.withPassword || []).includes('alpha'), JSON.stringify(restored.body?.withPassword))
+  const restoredDisk = await readFile(join(dir, 'secrets.json'), 'utf8')
+  check('and it lands sealed, not in the clear', restoredDisk.includes('v1.') && !restoredDisk.includes('s3cret pass'), restoredDisk.includes('s3cret pass') ? 'plaintext on disk' : 'sealed')
+
   const saved = await post('/scopes', { session: 's-1', datasources: ['alpha', 'beta', 'alpha'] })
   check(
     'POST /scopes stores unique identifiers',

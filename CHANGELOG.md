@@ -250,6 +250,19 @@ report of each version in more detail.
   change. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
 
 ### Fixed
+- **A datasource bundle dropped its passwords on the machine that needed them most.**
+  Import walked the plan's *new* and *updated* sources and skipped the *unchanged*
+  ones, which is right for settings and wrong for passwords: "unchanged" is a claim
+  about the endpoint, not about the secret. Copying `datasources.json` to another
+  machine, or losing `secrets.json` while keeping the registry, is exactly the case
+  the bundle was built for — and there every source previews as unchanged, so the
+  file imported its settings and left the passwords behind: `withPassword: []` with
+  an empty `secrets.json` afterwards. Unchanged steps now go through the same
+  `keepPassword` the other two kinds do, and it still refuses to overwrite a password
+  this machine already holds unless the endpoint moved, so a sync cannot undo a value
+  someone typed locally. Three regression checks cover the lost-password machine
+  (`dev/p5.test.mjs`): unchanged preview, password restored, sealed at rest.
+  (`src/host.js`, `dev/p5.test.mjs`.)
 - **The Audit log no longer hides what happened to the log itself.**
   A file that could not be read — permissions, a torn directory, a JSON envelope
   that failed to parse — produced the same "No tool call has been recorded yet"
