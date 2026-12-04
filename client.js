@@ -427,6 +427,10 @@ window.__ModuleLoader__.load({
         'dsshare.title': 'Share data sources',
         'dsshare.hint': 'Export the data-source list as one JSON file. It carries connection settings but never passwords: the receiving side sees which sources need a password typed in locally. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
         'dsshare.count': '{n} source(s) in this list.',
+        'dsshare.pickHint': 'Or tick the ones this file should carry',
+        'dsshare.pickAll': 'Tick all',
+        'dsshare.pickNone': 'Tick none',
+        'dsshare.pickCount': '{n} of {total} ticked — only these will be exported.',
         'dsshare.export': 'Export the list',
         'dsshare.exportDone': 'Datasource file downloaded — {n} source(s).',
         'dsshare.importLabel': 'A datasource file to import',
@@ -1242,6 +1246,10 @@ window.__ModuleLoader__.load({
         'dsshare.title': '分享数据源列表',
         'dsshare.hint': '把数据源列表导出成一个 JSON 文件。文件里有连接配置，但绝不含口令：接收方会看到哪些数据源需要在本地补上口令。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
         'dsshare.count': '当前列表有 {n} 个数据源。',
+        'dsshare.pickHint': '或者勾选这次要带走的',
+        'dsshare.pickAll': '全选',
+        'dsshare.pickNone': '取消全选',
+        'dsshare.pickCount': '已勾选 {n} / {total} 个——只导出这些。',
         'dsshare.export': '导出列表',
         'dsshare.exportDone': '数据源文件已下载——{n} 个数据源。',
         'dsshare.importLabel': '要导入的数据源文件',
@@ -4272,6 +4280,25 @@ window.__ModuleLoader__.load({
       }
       .dbmcp-share-preview .dbmcp-label {
         margin-top: 6px;
+      }
+      /* The export picker: rows read as one line each, and the target can be
+         long, so it takes the remaining width and truncates rather than
+         wrapping the row into three lines. */
+      .dbmcp-pick-list .dbmcp-item {
+        padding: 4px 8px;
+      }
+      .dbmcp-pick-list .dbmcp-item-pick {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .dbmcp-pick-list .dbmcp-item-pick > .dbmcp-hint {
+        margin-left: auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 55%;
       }
       .dbmcp-hint {
         font-size: 12px;
@@ -7985,6 +8012,12 @@ function groupTables(tables) {
       const [dsBusy, setDsBusy] = React.useState(false)
       const [dsError, setDsError] = React.useState(null)
       const [dsNotice, setDsNotice] = React.useState(null)
+      /* Which sources the export should carry. Empty means "the whole list",
+         which is what the button did before there was anything to pick — a
+         reader who just wants everything never has to check a box. Kept apart
+         from the list page's `selected`: that one feeds bulk operations on the
+         sources, and a share should not inherit a half-made batch. */
+      const [dsPicked, setDsPicked] = React.useState([])
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -9123,7 +9156,15 @@ function groupTables(tables) {
         setDsError(null)
         setDsNotice(null)
         try {
-          const data = await apiGet('/datasources/export')
+          /* The route has always taken `?id=`, one per source; sending none is
+             the whole registry, which is why an empty pick keeps the old
+             behaviour instead of exporting nothing. A tick left on a source
+             that has since been deleted would make the host refuse the whole
+             file (`unknown datasource`), so the pick is filtered against the
+             list on screen. */
+          const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
+          const query = wanted.map((id) => `id=${encodeURIComponent(id)}`).join('&')
+          const data = await apiGet(`/datasources/export${query ? `?${query}` : ''}`)
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
@@ -11233,6 +11274,10 @@ function groupTables(tables) {
          the Share tab is where local configuration is packaged for another
          machine. Reading how many sources are here is free — /health already
          carried them in `sources`. */
+      /* A source that was deleted since it was checked would turn the whole
+         export into a 400 (`unknown datasource`), so the pick is filtered
+         against the registry the page is showing. */
+      const dsPickValid = dsPicked.filter((id) => sources.some((source) => source.id === id))
       const renderDatasourceShare = () =>
         h(
           Card,
@@ -11246,8 +11291,77 @@ function groupTables(tables) {
               { type: 'button', className: 'dbmcp-btn is-primary', disabled: dsBusy, onClick: () => void exportDatasourceBundle() },
               t('dsshare.export'),
             ),
-            h('span', { className: 'dbmcp-hint' }, fmt(t('dsshare.count'), { n: sources.length })),
+            h(
+              'span',
+              { className: 'dbmcp-hint' },
+              dsPickValid.length
+                ? fmt(t('dsshare.pickCount'), { n: dsPickValid.length, total: sources.length })
+                : fmt(t('dsshare.count'), { n: sources.length }),
+            ),
           ),
+          /* The picking list only exists while there is something to pick; an
+             empty registry needs the hint below, not an empty box. */
+          sources.length
+            ? h(
+                'div',
+                { className: 'dbmcp-cell' },
+                h(
+                  'div',
+                  { className: 'dbmcp-inline' },
+                  h('span', { className: 'dbmcp-label' }, t('dsshare.pickHint')),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-btn is-small is-plain',
+                      disabled: dsBusy || dsPickValid.length === sources.length,
+                      onClick: () => setDsPicked(sources.map((source) => source.id)),
+                    },
+                    t('dsshare.pickAll'),
+                  ),
+                  dsPickValid.length
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dbmcp-btn is-small is-plain',
+                          disabled: dsBusy,
+                          onClick: () => setDsPicked([]),
+                        },
+                        t('dsshare.pickNone'),
+                      )
+                    : null,
+                ),
+                h(
+                  'ul',
+                  { className: 'dbmcp-list dbmcp-pick-list' },
+                  sources.map((source) => {
+                    const checked = dsPickValid.includes(source.id)
+                    return h(
+                      'li',
+                      { key: source.id, className: 'dbmcp-item' + (checked ? ' is-selected' : '') },
+                      h(
+                        'label',
+                        { className: 'dbmcp-item-pick', title: source.target || source.id },
+                        h('input', {
+                          type: 'checkbox',
+                          checked,
+                          disabled: dsBusy,
+                          'aria-label': source.name || source.id,
+                          onChange: () =>
+                            setDsPicked((prev) =>
+                              prev.includes(source.id) ? prev.filter((item) => item !== source.id) : [...prev, source.id],
+                            ),
+                        }),
+                        h('span', null, source.name || source.id),
+                        source.kind ? h('span', { className: 'dbmcp-pill' }, source.kind) : null,
+                        h('span', { className: 'dbmcp-hint' }, source.target || '—'),
+                      ),
+                    )
+                  }),
+                ),
+              )
+            : null,
           h(
             'label',
             { className: 'dbmcp-cell' },

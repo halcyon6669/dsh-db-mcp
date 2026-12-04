@@ -2942,6 +2942,12 @@ function groupTables(tables) {
       const [dsBusy, setDsBusy] = React.useState(false)
       const [dsError, setDsError] = React.useState(null)
       const [dsNotice, setDsNotice] = React.useState(null)
+      /* Which sources the export should carry. Empty means "the whole list",
+         which is what the button did before there was anything to pick — a
+         reader who just wants everything never has to check a box. Kept apart
+         from the list page's `selected`: that one feeds bulk operations on the
+         sources, and a share should not inherit a half-made batch. */
+      const [dsPicked, setDsPicked] = React.useState([])
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -4080,7 +4086,15 @@ function groupTables(tables) {
         setDsError(null)
         setDsNotice(null)
         try {
-          const data = await apiGet('/datasources/export')
+          /* The route has always taken `?id=`, one per source; sending none is
+             the whole registry, which is why an empty pick keeps the old
+             behaviour instead of exporting nothing. A tick left on a source
+             that has since been deleted would make the host refuse the whole
+             file (`unknown datasource`), so the pick is filtered against the
+             list on screen. */
+          const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
+          const query = wanted.map((id) => `id=${encodeURIComponent(id)}`).join('&')
+          const data = await apiGet(`/datasources/export${query ? `?${query}` : ''}`)
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
             return
@@ -6190,6 +6204,10 @@ function groupTables(tables) {
          the Share tab is where local configuration is packaged for another
          machine. Reading how many sources are here is free — /health already
          carried them in `sources`. */
+      /* A source that was deleted since it was checked would turn the whole
+         export into a 400 (`unknown datasource`), so the pick is filtered
+         against the registry the page is showing. */
+      const dsPickValid = dsPicked.filter((id) => sources.some((source) => source.id === id))
       const renderDatasourceShare = () =>
         h(
           Card,
@@ -6203,8 +6221,77 @@ function groupTables(tables) {
               { type: 'button', className: 'dbmcp-btn is-primary', disabled: dsBusy, onClick: () => void exportDatasourceBundle() },
               t('dsshare.export'),
             ),
-            h('span', { className: 'dbmcp-hint' }, fmt(t('dsshare.count'), { n: sources.length })),
+            h(
+              'span',
+              { className: 'dbmcp-hint' },
+              dsPickValid.length
+                ? fmt(t('dsshare.pickCount'), { n: dsPickValid.length, total: sources.length })
+                : fmt(t('dsshare.count'), { n: sources.length }),
+            ),
           ),
+          /* The picking list only exists while there is something to pick; an
+             empty registry needs the hint below, not an empty box. */
+          sources.length
+            ? h(
+                'div',
+                { className: 'dbmcp-cell' },
+                h(
+                  'div',
+                  { className: 'dbmcp-inline' },
+                  h('span', { className: 'dbmcp-label' }, t('dsshare.pickHint')),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'dbmcp-btn is-small is-plain',
+                      disabled: dsBusy || dsPickValid.length === sources.length,
+                      onClick: () => setDsPicked(sources.map((source) => source.id)),
+                    },
+                    t('dsshare.pickAll'),
+                  ),
+                  dsPickValid.length
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dbmcp-btn is-small is-plain',
+                          disabled: dsBusy,
+                          onClick: () => setDsPicked([]),
+                        },
+                        t('dsshare.pickNone'),
+                      )
+                    : null,
+                ),
+                h(
+                  'ul',
+                  { className: 'dbmcp-list dbmcp-pick-list' },
+                  sources.map((source) => {
+                    const checked = dsPickValid.includes(source.id)
+                    return h(
+                      'li',
+                      { key: source.id, className: 'dbmcp-item' + (checked ? ' is-selected' : '') },
+                      h(
+                        'label',
+                        { className: 'dbmcp-item-pick', title: source.target || source.id },
+                        h('input', {
+                          type: 'checkbox',
+                          checked,
+                          disabled: dsBusy,
+                          'aria-label': source.name || source.id,
+                          onChange: () =>
+                            setDsPicked((prev) =>
+                              prev.includes(source.id) ? prev.filter((item) => item !== source.id) : [...prev, source.id],
+                            ),
+                        }),
+                        h('span', null, source.name || source.id),
+                        source.kind ? h('span', { className: 'dbmcp-pill' }, source.kind) : null,
+                        h('span', { className: 'dbmcp-hint' }, source.target || '—'),
+                      ),
+                    )
+                  }),
+                ),
+              )
+            : null,
           h(
             'label',
             { className: 'dbmcp-cell' },

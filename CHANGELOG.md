@@ -167,6 +167,17 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Changed
+- **The datasource export can carry only what you tick.** *Export the list* wrote the
+  whole registry every time, so moving one connection to another machine meant
+  exporting five and pruning them by hand. The sources are now a checklist under the
+  button: tick some and `GET /datasources/export` gets one `?id=` per ticked source
+  (the route always took them, the panel just never sent any), tick none and the file
+  is the whole list exactly as before. A tick left on a source that has since been
+  deleted is dropped before the request, because the host answers an unknown id with
+  `400 unknown datasource` for the whole file. The counter beside the button turns
+  into `已勾选 n / total 个——只导出这些。` as soon as something is ticked.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`.)
 - **The Share tab's import area is a file picker and nothing else.**
   "A bundle to import" carried a six-row textarea below **Choose a file…**, so the
   card read as a JSON editor: on a bundle chosen from disk the box held the whole

@@ -2545,6 +2545,25 @@
       .dbmcp-share-preview .dbmcp-label {
         margin-top: 6px;
       }
+      /* The export picker: rows read as one line each, and the target can be
+         long, so it takes the remaining width and truncates rather than
+         wrapping the row into three lines. */
+      .dbmcp-pick-list .dbmcp-item {
+        padding: 4px 8px;
+      }
+      .dbmcp-pick-list .dbmcp-item-pick {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .dbmcp-pick-list .dbmcp-item-pick > .dbmcp-hint {
+        margin-left: auto;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        max-width: 55%;
+      }
       .dbmcp-hint {
         font-size: 12px;
         color: var(--dsw-alias-label-secondary);

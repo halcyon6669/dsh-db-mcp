@@ -467,7 +467,9 @@ machine.
 
 - **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
   fingerprint. The fingerprint covers the endpoints and accounts, not the graph
-  edges, so a graph bundle cannot be mistaken for a datasource bundle.
+  edges, so a graph bundle cannot be mistaken for a datasource bundle. Tick the
+  sources under **Or tick the ones this file should carry** first and the file
+  holds only those; tick nothing and it holds the whole list, as before.
 - To import, press **Choose a datasource file…**, then **Preview changes**. The
   preview is read-only: it matches sources by endpoint and account (names do not
   matter), reports how many would be added, updated or left unchanged, and shows

@@ -1089,7 +1089,11 @@ check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(s
 // fingerprint and its own preview/confirm state. It must not ride on the graph
 // preview — a graph bundle has no idea what a connection setting is.
 check('datasource share: a second card lives on the Share tab', /const renderDatasourceShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderDatasourceShare\(\)/.test(source))
-check('datasource share: export uses its own password-free route', /apiGet\('\/datasources\/export'\)/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
+check('datasource share: export uses its own password-free route', /apiGet\(`\/datasources\/export\$\{/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
+// The export carries only what was ticked. An untick sends no `id` at all,
+// which the host reads as "the whole registry" — the behaviour from before the
+// picker existed, so a reader who wants everything never has to tick a box.
+check('datasource share: a tick narrows the export to what was picked', /const \[dsPicked, setDsPicked\] = React\.useState\(\[\]\)/.test(source) && /id=\$\{encodeURIComponent\(id\)\}/.test(source) && /dsPicked\.filter\(\(id\) => sources\.some/.test(source) && /dsshare\.pickCount/.test(source))
 check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', dsBundle\)/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
 check('datasource share: the preview reports new, updated and unchanged', /dsshare\.previewCounts/.test(source) && /dsPreview\.plan && dsPreview\.plan\.new/.test(source))
 check('datasource share: a password hint is shown when the file expects one', /dsshare\.needsPassword/.test(source) && /data\.needsPassword \|\| \[\]/.test(source))
