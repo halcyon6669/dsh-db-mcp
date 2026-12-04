@@ -68,6 +68,10 @@ const SETTINGS_FILE = "settings.json";
 // means "no limit": every source stays reachable.
 const SCOPES_FILE = "sessions.json";
 const AUDIT_FILE = "logs/audit.jsonl";
+// When the live file reaches AUDIT_LIMIT_BYTES it is renamed to this one and a
+// fresh file starts. The panel reads only the live file, so it needs to know the
+// older one exists instead of quietly looking like the log lost its history.
+const AUDIT_ROTATED_FILE = "logs/audit.1.jsonl";
 // Named here as well as in `server/store.py`: the host only reads the file, and
 // the name is the one thing both halves have to agree on.
 const CONNECT_HEALTH_FILE = "connect-health.json";
@@ -2986,9 +2990,7 @@ export function createHost(options = {}) {
       });
       const info = await stat(auditFile).catch(() => null);
       if (info && info.size > AUDIT_LIMIT_BYTES) {
-        await rename(auditFile, join(dir, "logs", "audit.1.jsonl")).catch(
-          () => {},
-        );
+        await rename(auditFile, join(dir, AUDIT_ROTATED_FILE)).catch(() => {});
       }
     } catch {
       // Auditing must never break a tool call.
@@ -2996,12 +2998,26 @@ export function createHost(options = {}) {
   }
 
   async function readAudit(limit = 20) {
+    // The old file is kept on disk when the live file outgrows its cap. The
+    // panel reads only the live file, so tell it the older one is there rather
+    // than letting a shortened history look like lost records.
+    const rotatedFile = join(dir, AUDIT_ROTATED_FILE);
+    const rotated = await stat(rotatedFile)
+      .then((info) => (info.isFile() ? rotatedFile : null))
+      .catch(() => null);
     let raw;
     try {
       raw = await readFile(auditFile, "utf8");
     } catch (error) {
-      if (error && error.code === "ENOENT") return { entries: [], total: 0, error: null };
-      return { entries: [], total: 0, error: String((error && error.message) || error) };
+      if (error && error.code === "ENOENT") {
+        return { entries: [], total: 0, error: null, rotated };
+      }
+      return {
+        entries: [],
+        total: 0,
+        error: String((error && error.message) || error),
+        rotated,
+      };
     }
     const entries = [];
     for (const line of raw.split("\n")) {
@@ -3016,6 +3032,7 @@ export function createHost(options = {}) {
       entries: entries.slice(-Math.max(1, Math.min(200, limit))).reverse(),
       total: entries.length,
       error: null,
+      rotated,
     };
   }
 
@@ -5158,8 +5175,9 @@ export function createHost(options = {}) {
           const listing = await readAudit(limit);
           return sendJson(response, 200, {
             ok: listing.error === null,
-            file: auditFile,
             ...listing,
+            rotated: listing.rotated,
+            file: auditFile,
           });
         }
         if (route === "/bundle/export") {

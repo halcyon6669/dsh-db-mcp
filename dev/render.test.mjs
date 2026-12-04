@@ -1007,6 +1007,21 @@ check('audit refresh: the card has a refresh action wired to a handler', /title:
 check('audit refresh: it re-reads the current page, not a fresh small one', /const refreshAudit = React\.useCallback/.test(source) && /Math\.max\(AUDIT_PAGE, audit\.entries\.length\)/.test(source))
 check('audit refresh: the button reports the busy state', /disabled: auditBusy,\s*onClick: refreshAudit/.test(source))
 
+// A read failure used to look exactly like an empty log; the rotated file used
+// to make older calls vanish with no trace. Both now have their own line in the
+// card, and the audit file is read only when its tab is opened.
+check('audit errors: the payload error and rotated file survive into the card', /error: payload\.error \|\| null/.test(source) && /rotated: payload\.rotated \|\| null/.test(source) && /audit\.error/.test(source) && /audit\.rotated/.test(source))
+check('audit errors: a failed request is shown, not swallowed', /setAudit\(\(current\) => \(\{ \.\.\.current, error:/.test(source))
+check('audit lazy load: the audit file is not read on every page load', !/apiGet\(`\/audit\?limit=\$\{AUDIT_PAGE\}`\)[\s\S]{0,2000}void apiGet\('\/python\/env'\)/.test(source))
+check('audit lazy load: entering the tab reads the first page', /tab === 'audit' && !auditLoaded/.test(source) && /void loadAudit\(AUDIT_PAGE\)/.test(source))
+
+// A failed call is the one you came looking for: filter for it and tint the
+// whole row. Slow calls colour their duration without hiding the other facts.
+check('audit filter: all/failed/ok are pure in-memory filters', /const auditFilters = \[/.test(source) && /audit\.entries\.filter\(\(entry\) => !entry\.ok\)/.test(source) && /audit\.entries\.filter\(\(entry\) => entry\.ok\)/.test(source))
+check('audit filter: an empty result has its own message', /audit\.filterEmpty/.test(source))
+check('audit errors: a failed row is tinted as a whole', /entry\.ok \? null : 'is-error'/.test(source) && /\.dbmcp-audit\.is-error \{/.test(source))
+check('audit slow: over 500ms is yellow, over 1s is red', /Number\(entry\.ms \|\| 0\) > 1000 \? 'is-very-slow' : Number\(entry\.ms \|\| 0\) > 500 \? 'is-slow'/.test(source) && /\.dbmcp-audit\.is-slow \.dbmcp-audit-ms/.test(source) && /\.dbmcp-audit\.is-very-slow \.dbmcp-audit-ms/.test(source))
+
 // The share tab exports the whole graph + scenes as one JSON bundle and imports
 // it back through a preview/confirm two-step; an import can be undone by id.
 check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))

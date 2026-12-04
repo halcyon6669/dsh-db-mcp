@@ -121,6 +121,12 @@ try {
   check('empty audit log is not an error', Array.isArray(empty.body.entries) && empty.body.entries.length === 0)
   check('empty audit log reports a zero total', empty.body.total === 0)
   check('audit file path reported', empty.body.file === join(dir, 'logs', 'audit.jsonl'))
+  check('no rotated file is reported on a fresh log', empty.body.rotated === null)
+
+  const rotatedPath = join(dir, 'logs', 'audit.1.jsonl')
+  await writeFile(rotatedPath, JSON.stringify({ at: '2026-11-07T13:00:00.000Z', tool: 'mcp__db__list_tables', ok: true }), 'utf8')
+  const withRotated = await get('/audit?limit=5')
+  check('a rotated audit file is reported to the panel', withRotated.body.rotated === rotatedPath)
 
   await writeFile(
     join(dir, 'logs', 'audit.jsonl'),

@@ -439,10 +439,27 @@
         min-width: 0;
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
       }
+      .dbmcp-audit-filters {
+        margin-bottom: 2px;
+      }
       .dbmcp-audit-list {
         display: flex;
         flex-direction: column;
         gap: 6px;
+      }
+      /* An error is the row you came looking for: tint the whole row, not just
+         the small outcome pill, so it stays visible in a long list. */
+      .dbmcp-audit.is-error {
+        border-left: 3px solid var(--dsw-alias-state-error-primary);
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-layer-1));
+      }
+      .dbmcp-audit.is-slow .dbmcp-audit-ms {
+        color: #b8860b;
+        font-weight: 600;
+      }
+      .dbmcp-audit.is-very-slow .dbmcp-audit-ms {
+        color: var(--dsw-alias-state-error-primary);
+        font-weight: 600;
       }
       .dbmcp-audit {
         display: flex;

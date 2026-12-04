@@ -188,6 +188,27 @@ report of each version in more detail.
   same tab.
 
 ### Fixed
+- **The Audit log no longer hides what happened to the log itself.**
+  A file that could not be read — permissions, a torn directory, a JSON envelope
+  that failed to parse — produced the same "No tool call has been recorded yet"
+  as a genuinely empty log, because the host's `ok: false` and error string were
+  never read by the panel and the fetch's `.catch` was empty. The card now shows
+  the read error on its own warning line. When the live file outgrows 512 KB the
+  host renames it to `audit.1.jsonl` and starts a fresh one, but the panel only
+  reads the live file: older calls appeared to vanish at rotation, with no hint
+  that they were still on disk. `/audit` now reports the rotated file's path and
+  the card says where the older tail lives. The log is also read only when its
+  tab is opened rather than on every panel load, so the other tabs no longer pay
+  for a full-file read and parse. (`src/host.js`, `client.parts/app.js`.)
+- **The Audit log makes failures and slow calls visible without leaving the tab.**
+  Failed rows are the reason to open an audit log, yet only a small pill and an
+  error code were red — in a long list they did not stand out. The whole row is
+  now tinted with a red left rule, and a new **All / Failed only / Succeeded only**
+  filter runs on the entries already in memory (no extra request; at most 200).
+  Durations over 500 ms are yellow and over 1 s red, so a slow call can be picked
+  out without reading every number; hovering explains the colouring. These are
+  panel-only changes: the data layer and the audit format are untouched.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
 - **A per-call SQLite timeout could be charged to the wrong connection.**
   SQLite has no server-side statement timeout, so a per-call slice is recorded in a
   table and installed as a progress handler. The table was keyed by `id(connection)`

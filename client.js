@@ -393,6 +393,13 @@ window.__ModuleLoader__.load({
         'audit.loadMore': 'Load more',
         'audit.loadingMore': 'Loading…',
         'audit.tz': 'Times follow your computer clock ({zone}); the log file keeps UTC.',
+        'audit.filter.all': 'All',
+        'audit.filter.failed': 'Failed only',
+        'audit.filter.ok': 'Succeeded only',
+        'audit.filterEmpty': 'No entries match this filter.',
+        'audit.readError': 'Could not read the audit log',
+        'audit.rotated': 'Older calls are kept in the rotated log file',
+        'audit.slowHint': 'A slow call: over 500ms, or over 1s in red.',
         'action.lockSource': 'Click to make this source read-only',
         'action.unlockSource': 'Click to allow writes on this source',
         'notice.nowReadOnly': '{name} is read-only now.',
@@ -1186,6 +1193,13 @@ window.__ModuleLoader__.load({
         'audit.loadMore': '加载更多',
         'audit.loadingMore': '加载中…',
         'audit.tz': '时间按本机时区显示（{zone}），日志文件里存的是 UTC。',
+        'audit.filter.all': '全部',
+        'audit.filter.failed': '只看失败',
+        'audit.filter.ok': '只看成功',
+        'audit.filterEmpty': '这个筛选下没有记录。',
+        'audit.readError': '读取审计日志失败',
+        'audit.rotated': '更早的调用保存在轮转后的日志文件里',
+        'audit.slowHint': '慢调用：超过 500ms 标黄，超过 1s 标红。',
         'action.lockSource': '点击改为只读',
         'action.unlockSource': '点击允许写',
         'notice.nowReadOnly': '{name} 已改为只读。',
@@ -2123,10 +2137,27 @@ window.__ModuleLoader__.load({
         min-width: 0;
         box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
       }
+      .dbmcp-audit-filters {
+        margin-bottom: 2px;
+      }
       .dbmcp-audit-list {
         display: flex;
         flex-direction: column;
         gap: 6px;
+      }
+      /* An error is the row you came looking for: tint the whole row, not just
+         the small outcome pill, so it stays visible in a long list. */
+      .dbmcp-audit.is-error {
+        border-left: 3px solid var(--dsw-alias-state-error-primary);
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dsw-alias-bg-layer-1));
+      }
+      .dbmcp-audit.is-slow .dbmcp-audit-ms {
+        color: #b8860b;
+        font-weight: 600;
+      }
+      .dbmcp-audit.is-very-slow .dbmcp-audit-ms {
+        color: var(--dsw-alias-state-error-primary);
+        font-weight: 600;
       }
       .dbmcp-audit {
         display: flex;
@@ -7817,8 +7848,16 @@ function groupTables(tables) {
          rows it belongs to off the card. */
       const SETUP_LOG_VIEW = 40
       const [settings, setSettings] = React.useState(null)
-      const [audit, setAudit] = React.useState({ entries: [], total: 0, file: null })
+      /* `error` is a read failure from the host — without it an unreadable log
+         looks exactly like an empty one. `rotated` is the older file kept when
+         the live file outgrew its cap: the panel only reads the live file, so
+         it has to say that a tail lives elsewhere. */
+      const [audit, setAudit] = React.useState({ entries: [], total: 0, file: null, error: null, rotated: null })
+      const [auditLoaded, setAuditLoaded] = React.useState(false)
       const [auditBusy, setAuditBusy] = React.useState(false)
+      /* All / failed / ok — the entries are already in memory (200 at most),
+         so the filter stays in the panel and needs no extra round trip. */
+      const [auditFilter, setAuditFilter] = React.useState('all')
       const [env, setEnv] = React.useState(null)
       const [installing, setInstalling] = React.useState(false)
       /* The lines `setup` has printed so far. Kept in state rather than in a
@@ -8020,6 +8059,19 @@ function groupTables(tables) {
       const [scenePreviewError, setScenePreviewError] = React.useState(null)
       const [sceneZeroAck, setSceneZeroAck] = React.useState(false)
 
+      /* Every /audit answer — first load, load more, refresh — goes through
+         one mapper so a read error and the rotated-file hint survive all three. */
+      const applyAuditPayload = React.useCallback((payload) => {
+        setAudit({
+          entries: payload.entries || [],
+          total: payload.total || 0,
+          file: payload.file || null,
+          error: payload.error || null,
+          rotated: payload.rotated || null,
+        })
+        setAuditLoaded(true)
+      }, [])
+
       const load = React.useCallback(async () => {
         setBusy(true)
         try {
@@ -8030,15 +8082,9 @@ function groupTables(tables) {
              be answered with 404 `dsh_only` on every page load, which turns the
              console into a list of things that are working as intended. */
           const withoutDsh = data.standalone === true
-          void apiGet(`/audit?limit=${AUDIT_PAGE}`)
-            .then((payload) =>
-              setAudit({
-                entries: payload.entries || [],
-                total: payload.total || 0,
-                file: payload.file || null,
-              }),
-            )
-            .catch(() => {})
+          /* The audit log is read only when its tab is opened, not on every
+             panel load: a full-file read and parse on a screen nobody visited
+             is wasted work. */
           void apiGet('/python/env')
             .then((payload) => setEnv(payload))
             .catch(() => {})
@@ -8074,47 +8120,42 @@ function groupTables(tables) {
         writePanel({ tab })
       }, [tab])
 
-      /* The audit log can hold up to 200 lines. readAudit always returns the
-         newest `limit`, so asking for a bigger limit and taking the tail keeps
-         the same newest-first order while revealing older entries. */
-      const loadMoreAudit = React.useCallback(async () => {
+      /* Only the audit tab pays for the audit file. The first visit reads the
+         newest page; a later refresh is an explicit button, and load more asks
+         for a bigger tail. */
+      const loadAudit = React.useCallback(async (limit) => {
         if (auditBusy) return
         setAuditBusy(true)
         try {
-          const next = Math.min(200, audit.entries.length + AUDIT_PAGE)
-          const payload = await apiGet(`/audit?limit=${next}`)
-          setAudit({
-            entries: payload.entries || [],
-            total: payload.total || 0,
-            file: payload.file || null,
-          })
-        } catch {
-          /* keep the entries already on screen */
+          const payload = await apiGet(`/audit?limit=${limit}`)
+          applyAuditPayload(payload)
+        } catch (error) {
+          /* A transport failure is still a failure: show it instead of an
+             empty list that claims there are no calls to audit. */
+          setAudit((current) => ({ ...current, error: String((error && error.message) || error) }))
+          setAuditLoaded(true)
         } finally {
           setAuditBusy(false)
         }
-      }, [audit.entries.length, auditBusy])
+      }, [applyAuditPayload, auditBusy])
+
+      React.useEffect(() => {
+        if (tab === 'audit' && !auditLoaded) void loadAudit(AUDIT_PAGE)
+      }, [tab, auditLoaded, loadAudit])
+
+      /* The audit log can hold up to 200 lines. readAudit always returns the
+         newest `limit`, so asking for a bigger limit and taking the tail keeps
+         the same newest-first order while revealing older entries. */
+      const loadMoreAudit = React.useCallback(() => {
+        void loadAudit(Math.min(200, audit.entries.length + AUDIT_PAGE))
+      }, [audit.entries.length, loadAudit])
 
       /* Re-read the log in place. Keep every entry the reader has already
          revealed with "load more" — a refresh that snapped back to the first
          page would look like the older lines had vanished. */
-      const refreshAudit = React.useCallback(async () => {
-        if (auditBusy) return
-        setAuditBusy(true)
-        try {
-          const limit = Math.min(200, Math.max(AUDIT_PAGE, audit.entries.length))
-          const payload = await apiGet(`/audit?limit=${limit}`)
-          setAudit({
-            entries: payload.entries || [],
-            total: payload.total || 0,
-            file: payload.file || null,
-          })
-        } catch {
-          /* keep the entries already on screen */
-        } finally {
-          setAuditBusy(false)
-        }
-      }, [audit.entries.length, auditBusy])
+      const refreshAudit = React.useCallback(() => {
+        void loadAudit(Math.min(200, Math.max(AUDIT_PAGE, audit.entries.length)))
+      }, [audit.entries.length, loadAudit])
 
       const data = state.data
       const apiOk = state.status === 'ready' && data && data.ok === true
@@ -8135,6 +8176,21 @@ function groupTables(tables) {
       /* The host checks every stored source as /health is built, so the page can
          say what is wrong before a single Test button is pressed. */
       const problems = (data && data.problems) || null
+      /* Filters run on the entries already loaded — adding one never costs a
+         request. "Failed" means the recorded call did not succeed. */
+      const visibleAuditEntries =
+        auditFilter === 'failed'
+          ? audit.entries.filter((entry) => !entry.ok)
+          : auditFilter === 'ok'
+            ? audit.entries.filter((entry) => entry.ok)
+            : audit.entries
+      /* Literal labels keep the dictionary keys visible to the i18n checks —
+         a `t(`audit.filter.${id}`)` would hide them as a computed key. */
+      const auditFilters = [
+        { id: 'all', label: t('audit.filter.all') },
+        { id: 'failed', label: t('audit.filter.failed') },
+        { id: 'ok', label: t('audit.filter.ok') },
+      ]
 
       /** Open the source a problem refers to, so the fix is one click away. */
       const openSource = (id) => {
@@ -14561,70 +14617,110 @@ function groupTables(tables) {
           tab !== 'share' ? null : renderCatalogLimits(),
           tab !== 'audit'
             ? null
-            : h(            Card,
-            {
-              title: t('audit.title'),
-              aside: audit.entries.length ? String(audit.entries.length) : null,
-              actions: h(
-                'button',
+            : h(
+                Card,
                 {
-                  type: 'button',
-                  className: 'dbmcp-btn is-small',
-                  title: t('action.refresh'),
-                  disabled: auditBusy,
-                  onClick: refreshAudit,
-                },
-                t('action.refresh'),
-              ),
-            },
-            h(
-              'div',
-              { className: 'dbmcp-audit-list' },
-              audit.entries.length === 0
-                ? h('div', { className: 'dbmcp-empty' }, t('audit.empty'))
-                : audit.entries.map((entry, index) =>
-                    h(
-                      'div',
-                      { className: 'dbmcp-audit', key: `${entry.at || 'entry'}-${index}` },
-                      h(
-                        'span',
-                        { className: 'dbmcp-audit-time', title: localStamp(entry.at) },
-                        localClock(entry.at),
-                      ),
-                      h('span', { className: 'dbmcp-audit-tool' }, entry.tool || '?'),
-                      h('span', { className: 'dbmcp-audit-client', title: t('audit.clientHint') }, entry.client || '?'),
-                      h('span', { className: 'dbmcp-pill' }, entry.datasource || t('sources.default')),
-                      h('span', { className: 'dbmcp-hint' }, `${entry.ms ?? 0}ms`),
-                      h(
-                        'span',
-                        { className: entry.ok ? 'dbmcp-audit-ok is-ok' : 'dbmcp-audit-ok is-error' },
-                        entry.ok ? t('audit.ok') : t('audit.err'),
-                      ),
-                      typeof entry.rows === 'number'
-                        ? h('span', { className: 'dbmcp-hint' }, t('audit.rows').replace('{n}', String(entry.rows)))
-                        : null,
-                      entry.sql ? h('code', { className: 'dbmcp-audit-sql' }, entry.sql) : null,
-                      entry.error ? h('code', { className: 'dbmcp-audit-sql is-error' }, entry.error) : null,
-                    ),
-                  ),
-              audit.entries.length < audit.total
-                ? h(
+                  title: t('audit.title'),
+                  aside: audit.entries.length ? String(audit.entries.length) : null,
+                  actions: h(
                     'button',
                     {
                       type: 'button',
-                      className: 'dbmcp-btn is-small dbmcp-audit-more',
+                      className: 'dbmcp-btn is-small',
+                      title: t('action.refresh'),
                       disabled: auditBusy,
-                      onClick: loadMoreAudit,
+                      onClick: refreshAudit,
                     },
-                    auditBusy ? t('audit.loadingMore') : t('audit.loadMore'),
-                  )
-                : null,
-              h('p', { className: 'dbmcp-hint' }, t('audit.hint')),
-              h('p', { className: 'dbmcp-hint' }, t('audit.tz').replace('{zone}', zoneLabel())),
-              audit.file ? h('p', { className: 'dbmcp-hint' }, `${t('audit.file')}: ${audit.file}`) : null,
-            ),
-          ),
-        )
+                    t('action.refresh'),
+                  ),
+                },
+                h(
+                  'div',
+                  { className: 'dbmcp-chips dbmcp-audit-filters' },
+                  auditFilters.map((filter) =>
+                    h(
+                      'button',
+                      {
+                        key: filter.id,
+                        type: 'button',
+                        className: `dbmcp-chip${auditFilter === filter.id ? ' is-active' : ''}`,
+                        'aria-pressed': auditFilter === filter.id,
+                        onClick: () => setAuditFilter(filter.id),
+                      },
+                      filter.label,
+                    ),
+                  ),
+                ),
+                audit.error
+                  ? h('p', { className: 'dbmcp-hint is-warn' }, `${t('audit.readError')}: ${audit.error}`)
+                  : null,
+                audit.rotated
+                  ? h(
+                      'p',
+                      { className: 'dbmcp-hint is-warn' },
+                      `${t('audit.rotated')}: ${audit.rotated}`,
+                    )
+                  : null,
+                h(
+                  'div',
+                  { className: 'dbmcp-audit-list' },
+                  audit.entries.length === 0
+                    ? h('div', { className: 'dbmcp-empty' }, t('audit.empty'))
+                    : visibleAuditEntries.length === 0
+                      ? h('div', { className: 'dbmcp-empty' }, t('audit.filterEmpty'))
+                      : visibleAuditEntries.map((entry, index) =>
+                          h(
+                            'div',
+                            {
+                              className: [
+                                'dbmcp-audit',
+                                entry.ok ? null : 'is-error',
+                                Number(entry.ms || 0) > 1000 ? 'is-very-slow' : Number(entry.ms || 0) > 500 ? 'is-slow' : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' '),
+                              title: Number(entry.ms || 0) > 500 ? t('audit.slowHint') : undefined,
+                              key: `${entry.at || 'entry'}-${index}`,
+                            },
+                            h(
+                              'span',
+                              { className: 'dbmcp-audit-time', title: localStamp(entry.at) },
+                              localClock(entry.at),
+                            ),
+                            h('span', { className: 'dbmcp-audit-tool', title: entry.tool || '?' }, entry.tool || '?'),
+                            h('span', { className: 'dbmcp-audit-client', title: t('audit.clientHint') }, entry.client || '?'),
+                            h('span', { className: 'dbmcp-pill' }, entry.datasource || t('sources.default')),
+                            h('span', { className: 'dbmcp-hint dbmcp-audit-ms' }, `${entry.ms ?? 0}ms`),
+                            h(
+                              'span',
+                              { className: entry.ok ? 'dbmcp-audit-ok is-ok' : 'dbmcp-audit-ok is-error' },
+                              entry.ok ? t('audit.ok') : t('audit.err'),
+                            ),
+                            typeof entry.rows === 'number'
+                              ? h('span', { className: 'dbmcp-hint' }, t('audit.rows').replace('{n}', String(entry.rows)))
+                              : null,
+                            entry.sql ? h('code', { className: 'dbmcp-audit-sql' }, entry.sql) : null,
+                            entry.error ? h('code', { className: 'dbmcp-audit-sql is-error' }, entry.error) : null,
+                          ),
+                        ),
+                  audit.entries.length < audit.total
+                    ? h(
+                        'button',
+                        {
+                          type: 'button',
+                          className: 'dbmcp-btn is-small dbmcp-audit-more',
+                          disabled: auditBusy,
+                          onClick: loadMoreAudit,
+                        },
+                        auditBusy ? t('audit.loadingMore') : t('audit.loadMore'),
+                      )
+                    : null,
+                  h('p', { className: 'dbmcp-hint' }, t('audit.hint')),
+                  h('p', { className: 'dbmcp-hint' }, t('audit.tz').replace('{zone}', zoneLabel())),
+                  audit.file ? h('p', { className: 'dbmcp-hint' }, `${t('audit.file')}: ${audit.file}`) : null,
+                ),
+              ),
+            )
       }
 
       /* Sub-views get the same full-width column the list uses: a bare Card in
