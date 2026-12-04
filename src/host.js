@@ -2283,6 +2283,43 @@ export function createHost(options = {}) {
     };
   }
 
+  /**
+   * The arguments `/sql` forwards, built from named fields only.
+   *
+   * Every other route on this page names its tool and takes no statement; this
+   * one carries the statement the user typed, which makes the body the single
+   * place SQL could arrive uninvited. So the payload is never forwarded: it is
+   * read field by field, and a key this function does not name — `statement`,
+   * a second `sql`, whatever comes next — cannot reach the tool. The same shape
+   * as `/trace`, for the same reason.
+   *
+   * `confirm_no_transaction` is carried exactly as the checkbox sent it, false
+   * and absent included: the tool decides what consent it needs, and a route
+   * that helped would be approving statements on the user's behalf.
+   */
+  function sqlArgsOf(payload) {
+    const body = payload && typeof payload === "object" ? payload : {};
+    /* The page sends the ticked boxes as a list, the CLI sends one name, and a
+       blank entry must not travel as a datasource called "". */
+    const list = (value) =>
+      (Array.isArray(value) ? value : typeof value === "string" ? [value] : [])
+        .map((item) => trimmed(item))
+        .filter((item) => item);
+    const sources = list(body.datasources);
+    const orderBy = list(body.order_by);
+    return {
+      sql: trimmed(body.sql),
+      datasources: sources.length ? sources : undefined,
+      group: trimmed(body.group) || undefined,
+      max_rows: typeof body.max_rows === "number" ? body.max_rows : undefined,
+      full_text: typeof body.full_text === "boolean" ? body.full_text : undefined,
+      merge: typeof body.merge === "boolean" ? body.merge : undefined,
+      order_by: orderBy.length ? orderBy : undefined,
+      confirm_no_transaction:
+        typeof body.confirm_no_transaction === "boolean" ? body.confirm_no_transaction : undefined,
+    };
+  }
+
   async function readRegistry() {
     const read = await readJson(registryFile);
     if (read.missing)
@@ -6231,6 +6268,23 @@ export function createHost(options = {}) {
         });
         return sendJson(response, result.status, result.body);
       }
+      if (route === "/sql") {
+        /* The one route on this page that carries a statement, and the reason
+           the other routes carry none: a single named place that runs SQL is a
+           page feature, several unnamed ones are a SQL console. It asks for
+           nothing but the statement — the source list may be empty, since a
+           group or the registry default can stand in for it. */
+        if (!trimmed(payload.sql))
+          return sendJson(response, 400, {
+            ok: false,
+            error: "sql is required",
+            hint: "type the statement you want to run on every selected source",
+          });
+        const result = await callTool("execute_sql_many", sqlArgsOf(payload));
+        // Unwrapped: the panel renders the tool's own body, including the
+        // refusals it reports as data rather than as a transport error.
+        return sendJson(response, result.status, result.body);
+      }
       if (route === "/mcp/call") {
         const tool = trimmed(payload.tool);
         if (!tool)
@@ -6358,6 +6412,11 @@ export function createHost(options = {}) {
       runStreaming,
       pipReason,
       setupStatus,
+      /* `/sql` rebuilds its arguments from named fields, and that rebuild is the
+         only thing standing between one tiny route and a generic SQL console.
+         Exposed so its whitelist can be asserted directly: while the Python
+         server is down the forwarded arguments are unobservable over HTTP. */
+      sqlArgsOf,
     },
     dispose: async () => {
       if (typeof stopWatchingSessions === "function") stopWatchingSessions();

@@ -1043,6 +1043,7 @@ try {
     ['POST', '/scenes/save'],
     ['POST', '/scenes/delete'],
     ['POST', '/trace'],
+    ['POST', '/sql'],
   ]
   for (const [method, path] of graphRoutes) {
     const response = method === 'GET' ? await get(path) : await post(path, {})
@@ -1108,6 +1109,124 @@ try {
     'the trace route has no SQL argument at all',
     traceArgs.status !== 404 && !/sql|statement/.test(JSON.stringify(traceArgs.body?.error || '')),
     JSON.stringify(traceArgs.body).slice(0, 160),
+  )
+
+  /* `/sql` is the deliberate exception to all of that: one route that takes a
+     statement and runs it on the ticked sources. The exception has to stay
+     narrow in the other direction, so the body is rebuilt from named fields
+     rather than forwarded — a key the route does not know never reaches the
+     tool. */
+  const sqlNoSql = await post('/sql', { datasources: ['alpha'] })
+  check(
+    'the sql route refuses a body without a statement',
+    sqlNoSql.status === 400 && /sql is required/.test(String(sqlNoSql.body?.error || '')),
+    JSON.stringify(sqlNoSql.body).slice(0, 160),
+  )
+
+  /* "It did not return 400" cannot tell a route that reached the tool layer from
+     one that 404s or answers null, so the check is on the answer a real call
+     produces. The Python server is not running in this suite: a route that got
+     that far answers with the bridge's own "the tools cannot be published"
+     failure, and a route that did not answers something else entirely. */
+  const reachedTool = (body) => {
+    if (!body || typeof body !== 'object') return false
+    if (body.ok === true) return true
+    return body.ok === false && (body.phase === 'failed' || /tool registration failed/.test(String(body.error || '')))
+  }
+
+  const sqlWhitelisted = await post('/sql', {
+    sql: 'select 1',
+    datasources: 'alpha',
+    unknown: 'x',
+    statement: 'select 1',
+  })
+  check(
+    'the sql route reaches the tool and forwards nothing it was not told about',
+    reachedTool(sqlWhitelisted.body) && !/unknown|statement/.test(JSON.stringify(sqlWhitelisted.body)),
+    `${sqlWhitelisted.status} ${JSON.stringify(sqlWhitelisted.body).slice(0, 160)}`,
+  )
+
+  /* Normalising the sources is the route's job: the page sends the ticked boxes
+     as a list, the CLI sends one name, and a blank entry must not become a
+     datasource called "". A route that insisted on a tidy list would 400 here,
+     which is why these are asserted on reaching the tool rather than on shape. */
+  for (const [label, datasources] of [
+    ['one name', 'alpha'],
+    ['a list with blanks', ['alpha', '  ', null, 'beta']],
+    ['none at all', undefined],
+  ]) {
+    const response = await post('/sql', { sql: 'select 1', datasources })
+    check(
+      `the sql route takes the sources as ${label}`,
+      reachedTool(response.body),
+      `${response.status} ${JSON.stringify(response.body).slice(0, 160)}`,
+    )
+  }
+
+  /* Where those arguments end up is unobservable while the server is down, so
+     the arguments themselves are pinned through the builder the route uses.
+     Without this, "accepted without a 400" cannot distinguish a normalising
+     route from one that forwards `datasources: "alpha"` as a string. */
+  const argsOf =
+    typeof host.__test?.sqlArgsOf === 'function' ? host.__test.sqlArgsOf : () => ({})
+  check(
+    'the sql route builds its arguments with a builder the test can inspect',
+    typeof host.__test?.sqlArgsOf === 'function',
+  )
+  const normalised = argsOf({
+    sql: '  select 1  ',
+    datasources: ['alpha', '  ', null, ' beta '],
+    order_by: 'id',
+    max_rows: 5,
+    merge: true,
+    full_text: 'yes',
+    confirm_no_transaction: true,
+    unknown: 'x',
+    statement: 'select 1',
+  })
+  check(
+    'the sql route forwards exactly the arguments the tool takes',
+    Object.keys(normalised).sort().join(',') ===
+      'confirm_no_transaction,datasources,full_text,group,max_rows,merge,order_by,sql',
+    Object.keys(normalised).join(','),
+  )
+  check('the sql route trims the statement', normalised.sql === 'select 1', JSON.stringify(normalised.sql))
+  check(
+    'the sql route trims the sources and drops the blanks',
+    JSON.stringify(normalised.datasources) === JSON.stringify(['alpha', 'beta']),
+    JSON.stringify(normalised.datasources),
+  )
+  check(
+    'the sql route reads one source name and one order_by as lists',
+    JSON.stringify(argsOf({ datasources: 'alpha', order_by: 'id' }).datasources) === '["alpha"]' &&
+      JSON.stringify(argsOf({ order_by: 'id' }).order_by) === '["id"]',
+    JSON.stringify(argsOf({ datasources: 'alpha', order_by: 'id' })),
+  )
+  check(
+    'the sql route forwards a row count only when it is a number',
+    normalised.max_rows === 5 && argsOf({ max_rows: 'ten' }).max_rows === undefined,
+    JSON.stringify([normalised.max_rows, argsOf({ max_rows: 'ten' }).max_rows]),
+  )
+  check(
+    'the sql route forwards a flag only when it is a boolean',
+    normalised.merge === true &&
+      normalised.full_text === undefined &&
+      argsOf({ full_text: false }).full_text === false,
+    JSON.stringify([normalised.merge, normalised.full_text, argsOf({ full_text: false }).full_text]),
+  )
+  /* The consent is the page's checkbox, and the route's only job is to carry it:
+     a route that dropped it would run statements nobody approved, and one that
+     invented it would approve them itself. */
+  check(
+    'the sql route carries the consent verbatim and never invents it',
+    normalised.confirm_no_transaction === true &&
+      argsOf({ confirm_no_transaction: false }).confirm_no_transaction === false &&
+      argsOf({}).confirm_no_transaction === undefined,
+    JSON.stringify([
+      normalised.confirm_no_transaction,
+      argsOf({ confirm_no_transaction: false }).confirm_no_transaction,
+      argsOf({}).confirm_no_transaction,
+    ]),
   )
 
   /* `/relations/scan` reads files, so the path is the one argument it cannot
