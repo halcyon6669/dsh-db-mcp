@@ -318,12 +318,14 @@ source failed.
 
 `max_rows` caps each source's list, not the total — an unnamed call falls back to the
 panel's `maxRows` setting and every value is bounded by the hard limit
-(`DB_MCP_MAX_ROWS_HARD`, 2000) the way `execute_sql` is. The panel's SQL page does not
-rely on that fallback: it always sends its own *rows per source* number, taken from the
-box under the statement rather than from the Tools-page setting, so the same fan-out can
-be run at different list sizes without touching a setting that other pages share. The
-merged table has its own cap of that same hard limit, applied after stacking,
-and reports it as `merged.truncated`.
+(`DB_MCP_MAX_ROWS_HARD`, 2000) the way `execute_sql` is. That fallback is shared, not
+this tool's own: it is the same `limits.maxRows` that `execute_sql` reads and that the
+Tools page writes from its Context optimisation card's *Query rows* box. So the panel's
+SQL page does not rely on it — it sends its own *rows per source* number on every call,
+taken from the box under the statement (1 to 2000, default 2000). That is the page's own
+cap, and having one is the point: a fan-out can be made cheap without changing the row
+count the agent's other queries use. The merged table has its own cap of that same hard
+limit, applied after stacking, and reports it as `merged.truncated`.
 
 With `merge` on — the default, and `merge: false` leaves `merged` and `mergeSkipped`
 both null because nothing was skipped, the caller said not to — `merged` is one table

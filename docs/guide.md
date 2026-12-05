@@ -111,7 +111,7 @@ the connection and version pills. Below the masthead, twelve tabs:
 | Relations | the join graph: scan a project for the joins its code writes, propose one by hand, confirm, reject or withdraw one |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
-| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort and type under one to filter |
+| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type under one to filter, and read in the first column which source each merged row came from |
 | Share | move a graph — the joins and its scenes — or the data-source list itself to another machine, as a file with no passwords in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —

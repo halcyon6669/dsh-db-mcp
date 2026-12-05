@@ -222,7 +222,7 @@ report of each version in more detail.
 - **The SQL page reads like a result grid.** The merged table arrived as a finished
   picture: to read it in another order you typed keys into a *Sort the merged rows*
   box and ran the whole fan-out again, and nothing on the page said which shard a row
-  had come from. The headers are buttons now — click once for ascending, again for
+  had come from. Click a header to sort by that column — once for ascending, again for
   descending, a third time for the order the sources were stacked — and every column
   has a filter box under its header that narrows the rows already on screen. Both
   happen in the browser over rows the page holds, so neither costs a second query,
