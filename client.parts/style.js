@@ -2535,6 +2535,57 @@
         border-color: var(--dsw-alias-state-error-primary);
         box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-state-error-primary) 18%, transparent);
       }
+      /* A SQL box is the one input here that is read as code, not as a word:
+         it needs room for several lines and a column-aligned font, so wraps
+         land where the writer put them. Everything else about it is the base
+         input rule above. */
+      .dbmcp-sql-text {
+        min-height: 132px;
+        resize: vertical;
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-size: 12.5px;
+        line-height: 1.6;
+        tab-size: 2;
+        white-space: pre-wrap;
+        overflow: auto;
+      }
+      /* The SQL page draws two kinds of table — the merged answer and, when no
+         merge could be built, one per source — and they are the same table seen
+         twice: same columns, same rows, same job. One rule covers both so a
+         reader cannot tell which one they are looking at by how it is styled;
+         the values are the trace table's, because these are the panel's data
+         tables and should not read as a second, differently-set kind. */
+      .dbmcp-sql-table,
+      .dbmcp-sql-own-table {
+        width: 100%;
+        border-collapse: collapse;
+        margin-top: 6px;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+      }
+      .dbmcp-sql-table th,
+      .dbmcp-sql-table td,
+      .dbmcp-sql-own-table th,
+      .dbmcp-sql-own-table td {
+        text-align: left;
+        padding: 3px 8px;
+        border-bottom: 1px solid var(--dsw-alias-border-l1);
+        white-space: nowrap;
+      }
+      .dbmcp-sql-table th,
+      .dbmcp-sql-own-table th {
+        font-weight: 600;
+        color: var(--dsw-alias-label-secondary);
+        background: var(--dsw-alias-bg-base);
+      }
+      /* A result is as wide as the statement asked for, and the card is not
+         going to grow to fit it: a select-all over a wide table would push the
+         rightmost columns off the panel edge. The wrapper scrolls instead, the
+         same way the schema grid does. */
+      .dbmcp-sql-tablewrap {
+        overflow-x: auto;
+        border-radius: 10px;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;

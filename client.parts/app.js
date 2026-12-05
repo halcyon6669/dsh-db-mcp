@@ -441,7 +441,7 @@
      * A full page reload starts from an empty page again, which is also the
      * honest answer: the connection may be gone by then.
      * ------------------------------------------------------------------- */
-    const panelResults = { trace: null, graph: null }
+    const panelResults = { trace: null, graph: null, sql: null }
 
     /** Hold one page's last answer, in memory only. */
     function keepResult(name, value) {
@@ -514,6 +514,365 @@
         h('label', { className: 'dbmcp-label' }, props.label),
         props.children,
         props.hint ? h('div', { className: 'dbmcp-hint' }, props.hint) : null,
+      )
+    }
+
+    /** The default for every handler on a page rendered without one. */
+    function ignoreSql() {}
+
+    /**
+     * One line per source, saying only what that source said.
+     *
+     * The facts are the tool's own and in the tool's own order — which source,
+     * how much came back or how much changed, how long it took — because the
+     * page should not invent a second reading of the same answer. A source that
+     * failed keeps its error beside its own id: the whole point of a fan-out is
+     * that one source's failure is not another source's success, so the error
+     * goes through `failureText` like every other failed call in the panel.
+     *
+     * Rows are only drawn per source when there is no merged table to draw:
+     * with a merge, the merged table already holds every row and repeating
+     * them would make the page as long as the data is. Without one — the merge
+     * was skipped because two sources answered with different columns — each
+     * source's own table is the only way to see what it actually said.
+     */
+    function SqlSourceAnswer(props) {
+      const entry = props.entry || {}
+      const source = entry.datasource || {}
+      const id = source.id || entry.id || ''
+      const elapsed = Number(entry.elapsedMs)
+      const changed = typeof entry.affectedRows === 'number'
+      const columns = Array.isArray(entry.columns) ? entry.columns : []
+      const rows = Array.isArray(entry.rows) ? entry.rows : []
+      /* The counts are the readouts the tool prints, not new prose: a changed
+         statement says how many rows it touched, a read says how many came back.
+         `audit.rows` is the panel's existing "{n} row(s)" — reused rather than
+         given a second wording that would say the same thing differently. */
+      const detail = changed
+        ? String(entry.affectedRows)
+        : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 })
+      const ownTable = props.ownRows === true && columns.length > 0 && rows.length > 0
+      return h(
+        'div',
+        { className: 'dbmcp-sql-source' + (entry.ok ? '' : ' is-error') },
+        h(
+          'div',
+          { className: 'dbmcp-inline' },
+          h('span', { className: 'dbmcp-label' }, id),
+          entry.ok ? null : h('span', { className: 'dbmcp-pill' }, props.t('sql.failed')),
+          Number.isFinite(elapsed) ? h('span', { className: 'dbmcp-hint' }, `${elapsed}ms`) : null,
+        ),
+        entry.ok
+          ? h('div', { className: 'dbmcp-hint' }, detail)
+          : h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, failureText(props.t, entry.error || {}, '')),
+        ownTable ? h(DataTable, { className: 'dbmcp-sql-own-table', columns, rows }) : null,
+      )
+    }
+
+    /**
+     * One table cell, as text.
+     *
+     * A cell is whatever JSON arrived: a number, a boolean, a null for a column
+     * the row did not fill — and a short row is simply missing the index. Those
+     * two absences are the empties a database calls NULL, and that is what the
+     * agent-side renderer prints (`tableText` in `src/tools.js`), so this is
+     * the same word here: one table must not tell two stories about an empty
+     * cell. `String(null)` printed `null` and `String(undefined)` printed
+     * `undefined`, which reads as data rather than as an absence.
+     *
+     * Headers go through it too: a column name cannot be null today, but one
+     * renderer for both is simpler than two rules that only differ by accident.
+     */
+    function tableCell(value) {
+      return value === null || value === undefined ? 'NULL' : String(value)
+    }
+
+    /**
+     * A plain table of strings, for the tables the SQL page draws.
+     *
+     * Every cell goes through `tableCell` because a cell is whatever JSON
+     * arrived: a number, a boolean, a null for a column the row did not fill.
+     * Rendering the value itself would let a `null` cell vanish and shift the
+     * row left, which is the one way a result table can lie about its own
+     * columns.
+     *
+     * The table sits in its own scrolling wrapper: a result is as wide as the
+     * statement asked for, and a wide one would otherwise push its rightmost
+     * columns off the panel edge instead of scrolling.
+     */
+    function DataTable(props) {
+      const columns = Array.isArray(props.columns) ? props.columns : []
+      const rows = Array.isArray(props.rows) ? props.rows : []
+      return h(
+        'div',
+        { className: 'dbmcp-sql-tablewrap' },
+        h(
+          'table',
+          { className: props.className },
+          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, tableCell(column))))),
+          h(
+            'tbody',
+            null,
+            rows.map((row, index) =>
+              h(
+                'tr',
+                { key: `r-${index}` },
+                columns.map((column, at) => h('td', { key: `c-${at}` }, tableCell(row && row[at]))),
+              ),
+            ),
+          ),
+        ),
+      )
+    }
+
+    /**
+     * The ticked sources that still exist, in the order they were ticked.
+     *
+     * The tick list is persisted, so a source deleted in another tab outlives
+     * its own row and keeps being posted; the run then fails with `unknown
+     * datasource`, a sentence about the page's own bookkeeping rather than
+     * about anything the reader did. Dropping the stale id here lets the run
+     * proceed on what is left, and a list that empties out is still refused by
+     * the zero-target check — the right answer, since nothing was named.
+     *
+     * The stored list itself is never touched: only what travels is filtered,
+     * because the ticks are the reader's own record of what they meant to
+     * query. The ticked order is kept rather than the source order so the
+     * fan-out happens in the order the reader chose.
+     */
+    function sqlTargetsFor(ticked, sources) {
+      const live = new Set((Array.isArray(sources) ? sources : []).map((source) => String((source && source.id) || '')))
+      return (Array.isArray(ticked) ? ticked : []).filter((id) => live.has(String(id)))
+    }
+
+    /**
+     * The one page in the panel that takes a written statement.
+     *
+     * Every other page here is a set of actions whose statements the server
+     * builds; this one is a box, and it is the exception on purpose. The shape
+     * of what can be sent is fixed even so: sources are ticked from the list
+     * (never "all of them" by default — a first click that fanned a statement
+     * across every registered source is the accident the tool's own rule about
+     * naming sources exists to prevent), the statement is the only free text,
+     * and the merge is the server's decision rather than something the page
+     * assembles. So the page cannot grow into a query console by degrees: the
+     * statement goes to one route, and the route hands it to one tool.
+     *
+     * The consent tick is drawn from how many sources are ticked and nothing
+     * else. Reading the statement to guess whether it writes would mean the
+     * control appears and vanishes mid-typing, and the server is the one that
+     * decides whether a transaction is needed anyway — it ignores the flag when
+     * it is not.
+     *
+     * Presentational by design: every value it draws arrives as a prop and it
+     * keeps no state, so `renderSql` can own the remembering and the page can
+     * still be rendered with a dictionary and a source list alone.
+     */
+    function SqlPanel(props) {
+      const t = props.t
+      const sources = Array.isArray(props.sources) ? props.sources : []
+      const statement = typeof props.statement === 'string' ? props.statement : ''
+      const ticked = Array.isArray(props.ticked) ? props.ticked : []
+      const orderBy = typeof props.orderBy === 'string' ? props.orderBy : ''
+      const consent = props.consent === true
+      const busy = props.busy === true
+      const result = props.result || null
+      const error = props.error || null
+      const onChange = props.onChange || ignoreSql
+      const onOrderBy = props.onOrderBy || ignoreSql
+      const onConsent = props.onConsent || ignoreSql
+      const onTicked = props.onTicked || ignoreSql
+      const onRun = props.onRun || ignoreSql
+      const flip = (id) => {
+        const next = ticked.includes(id) ? ticked.filter((item) => item !== id) : ticked.concat([id])
+        onTicked(next)
+      }
+      const answers = result && Array.isArray(result.sources) ? result.sources : []
+      const merged = (result && result.merged) || null
+      const skipped = result && result.mergeSkipped ? String(result.mergeSkipped) : ''
+      /* A change that landed on some sources and not on others. Each card then
+         tells its own truth — one succeeded, one failed — and that is precisely
+         the state a reader is least able to reconstruct: the database is now
+         half-updated, and no merged table exists to carry the `partial` pill
+         that would say so. So it is said in one line, with both counts. Only
+         for a change: a *read* that lost a source has a merged table, and that
+         table's own pill already covers it. */
+      const halfApplied =
+        result && result.changed === true && result.partial === true
+          ? {
+              failed: Array.isArray(result.failed) ? result.failed.length : 0,
+              total: answers.length,
+            }
+          : null
+      return h(
+        Card,
+        { title: t('sql.title') },
+        h('p', { className: 'dbmcp-hint' }, t('sql.hint')),
+        sources.length === 0
+          ? h('p', { className: 'dbmcp-hint' }, t('sql.empty'))
+          : h(
+              'div',
+              { className: 'dbmcp-cell' },
+              h(
+                'div',
+                { className: 'dbmcp-inline' },
+                h('span', { className: 'dbmcp-label' }, t('sql.sources')),
+                h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'dbmcp-btn is-small is-plain',
+                    disabled: busy || ticked.length === sources.length,
+                    onClick: () => onTicked(sources.map((source) => source.id)),
+                  },
+                  t('sql.pickAll'),
+                ),
+                ticked.length > 0
+                  ? h(
+                      'button',
+                      { type: 'button', className: 'dbmcp-btn is-small is-plain', disabled: busy, onClick: () => onTicked([]) },
+                      t('sql.pickNone'),
+                    )
+                  : null,
+              ),
+              h(
+                'ul',
+                { className: 'dbmcp-list dbmcp-pick-list' },
+                sources.map((source) => {
+                  /* The group is the name the reader gave it, so it is drawn as
+                     typed and never translated. An ungrouped source has `''`
+                     and gets no span at all: an empty span, or a lone dash,
+                     would claim there is a group whose name is blank, and the
+                     row already reads correctly without one. */
+                  const group = String(source.group || '').trim()
+                  return h(
+                    'li',
+                    { key: source.id, className: 'dbmcp-item' + (ticked.includes(source.id) ? ' is-selected' : '') },
+                    h(
+                      'label',
+                      { className: 'dbmcp-item-pick', title: source.target || source.id },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: ticked.includes(source.id),
+                        disabled: busy,
+                        'aria-label': source.name || source.id,
+                        onChange: () => flip(source.id),
+                      }),
+                      h('code', null, source.id),
+                      h('span', null, source.name || ''),
+                      source.kind ? h('span', { className: 'dbmcp-pill' }, source.kind) : null,
+                      group ? h('span', { className: 'dbmcp-hint' }, group) : null,
+                    ),
+                  )
+                }),
+              ),
+            ),
+        h(
+          'label',
+          { className: 'dbmcp-cell' },
+          h('span', { className: 'dbmcp-label' }, t('sql.statement')),
+          h('textarea', {
+            className: 'dbmcp-input dbmcp-sql-text',
+            value: statement,
+            spellCheck: false,
+            placeholder: t('sql.placeholder'),
+            disabled: busy,
+            onChange: (event) => onChange(event.target.value),
+          }),
+        ),
+        h(
+          'label',
+          { className: 'dbmcp-cell' },
+          h('span', { className: 'dbmcp-label' }, t('sql.orderBy')),
+          h('input', {
+            className: 'dbmcp-input',
+            type: 'text',
+            value: orderBy,
+            spellCheck: false,
+            disabled: busy,
+            onChange: (event) => onOrderBy(event.target.value),
+          }),
+          h('span', { className: 'dbmcp-hint' }, t('sql.orderHint')),
+        ),
+        /* Two sources means two statements and no transaction to hold them
+           together, so the tick is asked for exactly then — from the count,
+           never from what was typed. */
+        ticked.length > 1
+          ? h(
+              'label',
+              { className: 'dbmcp-cell' },
+              h(
+                'span',
+                { className: 'dbmcp-inline' },
+                h('input', {
+                  type: 'checkbox',
+                  checked: consent,
+                  disabled: busy,
+                  'aria-label': t('sql.confirmNoTx'),
+                  onChange: () => onConsent(!consent),
+                }),
+                h('span', { className: 'dbmcp-label' }, t('sql.confirmNoTx')),
+              ),
+              h('span', { className: 'dbmcp-hint' }, t('sql.confirmNoTxHint')),
+            )
+          : null,
+        h(
+          'div',
+          { className: 'dbmcp-inline' },
+          h(
+            'button',
+            {
+              type: 'button',
+              className: 'dbmcp-btn is-small is-primary',
+              disabled: busy || ticked.length === 0,
+              onClick: () => onRun(),
+            },
+            busy ? t('sql.running') : t('sql.run'),
+          ),
+        ),
+        error ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, String(error)) : null,
+        answers.length > 0
+          ? h(
+              'div',
+              { className: 'dbmcp-cell' },
+              answers.map((entry, index) =>
+                h(SqlSourceAnswer, { key: `${(entry.datasource || {}).id || index}`, t, entry, ownRows: !merged }),
+              ),
+            )
+          : null,
+        halfApplied
+          ? h(
+              'p',
+              { className: 'dbmcp-hint dbmcp-edge-error' },
+              fmt(t('sql.halfApplied'), { failed: halfApplied.failed, total: halfApplied.total }),
+            )
+          : null,
+        merged
+          ? h(
+              'div',
+              { className: 'dbmcp-cell' },
+              h(
+                'div',
+                { className: 'dbmcp-inline' },
+                h('span', { className: 'dbmcp-label' }, t('sql.merged')),
+                h('span', { className: 'dbmcp-pill' }, fmt(t('audit.rows'), { n: merged.rowCount || 0 })),
+                merged.order && merged.order.length > 0 ? h('span', { className: 'dbmcp-hint' }, merged.order.join(', ')) : null,
+                merged.partial ? h('span', { className: 'dbmcp-pill' }, t('sql.partial')) : null,
+              ),
+              h(DataTable, { className: 'dbmcp-sql-table', columns: merged.columns, rows: merged.rows }),
+            )
+          : null,
+        /* Where the merged table would be, the reason there is none: a change
+           has no rows to stack, and two sources that answered with different
+           columns have nothing to stack them by. */
+        !merged && skipped
+          ? h(
+              'div',
+              { className: 'dbmcp-cell' },
+              h('span', { className: 'dbmcp-label' }, t('sql.skipped')),
+              h('p', { className: 'dbmcp-hint' }, skipped),
+            )
+          : null,
       )
     }
 
@@ -3034,6 +3393,32 @@ function groupTables(tables) {
         keepResult('traceZoom', value)
         setTraceZoomState(value)
       }
+      /* The SQL page keeps four things, and they are kept differently on purpose.
+         The statement, the ticked ids, the order-by text and the consent flag
+         come back from the browser store, because they are what a reader
+         re-types and they describe no data. The answer does not: it carries rows
+         from every source it touched, so it lives in module memory like a walk
+         does and a page reload starts blank.
+
+         Nothing is ticked on a first visit. A page whose opening click fans a
+         statement out over every registered source is the accident the tool's
+         "name your datasources" rule exists to prevent — and the tool refuses
+         that unnamed fan-out anyway, so an all-ticked default would only move the
+         refusal from the checkbox list to the server. */
+      const [sqlStatement, setSqlStatement] = React.useState(() => String(savedPanel.sqlStatement || ''))
+      const [sqlTicked, setSqlTicked] = React.useState(() => {
+        const saved = savedPanel.sqlTicked
+        return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string' && id) : []
+      })
+      const [sqlOrderByText, setSqlOrderByText] = React.useState(() => String(savedPanel.sqlOrderByText || ''))
+      const [sqlConsentOn, setSqlConsentOn] = React.useState(() => savedPanel.sqlConsentOn === true)
+      const [sqlResult, setSqlResultState] = React.useState(() => readResult('sql'))
+      const setSqlResult = (value) => {
+        keepResult('sql', value)
+        setSqlResultState(value)
+      }
+      const [sqlBusy, setSqlBusy] = React.useState(false)
+      const [sqlError, setSqlError] = React.useState(null)
       /* The Scenes page edits one scene at a time: `sceneEdit` is the draft on the
          right, `scenePicked` the id of the row on the left. The draft is separate
          from the list so typing a name does not rename the list entry until the
@@ -3737,9 +4122,14 @@ function groupTables(tables) {
         return values
       }, [tools])
       /* ------------------------------------------------------- relation graph
-         Page A reads one datasource's graph and nothing else. The panel has no
-         SQL box on purpose: every action here is one of the six graph tools, so
-         a page that only ever moves edges cannot become a query console. */
+         Page A reads one datasource's graph and nothing else. The panel has
+         exactly one page that takes a written statement, and this is not it:
+         every action here is one of the six graph tools, so a page that only
+         ever moves edges cannot become a query console. The SQL page's box is
+         the single exception, and it is worth stating why it can be: the shape
+         of the request is fixed there too — sources are ticked, the statement
+         is the only free text, and the merge is done by the server. Every other
+         page still builds its statements server-side. */
 
       /** The datasource the graph page is showing: the pick, else the first one. */
       const graphTarget = React.useMemo(() => {
@@ -4943,6 +5333,74 @@ function groupTables(tables) {
         } catch (error) {
           setTextPolicyDraft(undefined)
           setNotice({ message: String((error && error.message) || error), isError: true })
+        }
+      }
+
+      /* The row cap is the one already set on the Tools page, not a second number
+       * this page invents: a reader who lowered it to 50 meant it everywhere, and
+       * the server applies it per source, not to the merged total. Left undefined
+       * when the settings have not arrived, so the server's own default decides. */
+      const sqlMaxRows = (() => {
+        const limits = (tools && tools.limits) || {}
+        const cap = Number(limits.maxRows)
+        return Number.isFinite(cap) && cap > 0 ? cap : undefined
+      })()
+      /* The SQL page's one action.
+       *
+       * The statement is the only free text in the whole panel, so this is the
+       * one place where what leaves the browser was typed rather than built.
+       * Everything else in the body is a field the page owns: the ticked ids
+       * (`sqlTargetsFor`, which drops a tick whose source has since been
+       * deleted rather than posting an id the server would refuse), the sort
+       * list parsed from its own box, and the row cap the settings already
+       * define — which is why the route can whitelist them and nothing here
+       * has to invent a request shape.
+       *
+       * The consent flag travels on EVERY request, not only when the box is
+       * drawn. The server decides whether the statement changes data; the page
+       * cannot tell, and a control that guessed would either block a safe read or
+       * wave through a write. `false` is the honest answer, and the server
+       * ignores the flag for a statement that needs no confirmation. */
+      const runSql = async () => {
+        const sqlTargets = sqlTargetsFor(sqlTicked, sources)
+        if (!sqlTargets.length) {
+          setSqlError(t('sql.noSource'))
+          return
+        }
+        const sqlOrderBy = sqlOrderByText
+          .split(',')
+          .map((name) => name.trim())
+          .filter(Boolean)
+        const sqlConsent = sqlConsentOn
+        setSqlBusy(true)
+        setSqlError(null)
+        try {
+          const payload = await apiPost('/sql', {
+            sql: sqlStatement,
+            datasources: sqlTargets,
+            max_rows: sqlMaxRows,
+            merge: true,
+            order_by: sqlOrderBy,
+            confirm_no_transaction: sqlConsent,
+          })
+          if (payload && payload.ok === false) {
+            /* An all-fail fan-out is `ok: false` **with** a full `sources`
+               array, so the per-source detail is right there in the answer.
+               Dropping the result kept only the flattened summary sentence and
+               threw away the cards that say which source said what — the very
+               detail a reader needs when every source fails. The panel draws
+               them regardless of the flag; the run only has to keep them. */
+            setSqlError(failureText(t, payload.error || {}, payload.message || 'execute_sql_many failed'))
+            setSqlResult(payload)
+            return
+          }
+          setSqlResult(payload || null)
+        } catch (error) {
+          const body = (error && error.payload) || {}
+          setSqlError(failureText(t, body.error || body, body.message || (error && error.message) || ''))
+          setSqlResult(null)
+        } finally {
+          setSqlBusy(false)
         }
       }
 
@@ -8470,11 +8928,15 @@ function groupTables(tables) {
       }
 
       /* Page B — the trace result.
-         The page takes a value and nothing else that could look like a query: the
-         statements are built server-side from the relation graph, so the panel
-         cannot become a SQL console by degrees. What comes back is a walk, and the
-         walk is what the reader has to judge — so every step carries the feedback
-         buttons for the edge that carried it there.
+         The page takes a value and nothing else that could look like a query. The
+         panel now has one page that takes a written statement — the SQL page —
+         and that page is where a typed statement belongs. Here the statements are
+         still built server-side from the relation graph, which is what keeps the
+         exception to a single page: a box that took SQL text and also decided
+         which joins to follow would be a query console with the safety removed.
+         What comes back is a walk, and the walk is what the reader has to judge —
+         so every step carries the feedback buttons for the edge that carried it
+         there.
 
          A walk is a shape, so it is read as one: the lanes are the depths the
          server reported, and the edge between two boxes is the join that carried
@@ -9770,6 +10232,35 @@ function groupTables(tables) {
         )
       }
 
+      /* The SQL page, as the panel sees it.
+         Everything the page draws is state from here, and the page is handed
+         down as props only: `SqlPanel` is presentational, so it can be rendered
+         with nothing but a dictionary and a source list, and the state that
+         makes it useful lives in one place instead of being copied into it. */
+      const renderSql = () => {
+        const onTicked = (ids) => {
+          remember('sqlTicked', setSqlTicked)(ids)
+        }
+        return h(SqlPanel, {
+          t,
+          sources,
+          statement: sqlStatement,
+          ticked: sqlTicked,
+          orderBy: sqlOrderByText,
+          consent: sqlConsentOn,
+          busy: sqlBusy,
+          result: sqlResult,
+          error: sqlError,
+          onChange: remember('sqlStatement', setSqlStatement),
+          onOrderBy: remember('sqlOrderByText', setSqlOrderByText),
+          onConsent: remember('sqlConsentOn', setSqlConsentOn),
+          onTicked,
+          onRun: () => {
+            void runSql()
+          },
+        })
+      }
+
       let body
       if (state.status === 'loading') {
         body = h('div', { className: 'dbmcp-empty' }, t('loading'))
@@ -10054,6 +10545,7 @@ function groupTables(tables) {
           tab !== 'graph' ? null : renderCost(),
           tab !== 'scenes' ? null : renderScenes(),
           tab !== 'trace' ? null : renderTrace(),
+          tab !== 'sql' ? null : renderSql(),
           tab !== 'clients' ? null : renderClients(),
           tab !== 'tools' ? null : renderTools(),
           tab !== 'tools' ? null : renderResults(),
@@ -10331,6 +10823,9 @@ function groupTables(tables) {
         Card,
         Breadcrumbs,
         MainPanel,
+        SqlPanel,
+        /* The ticked list narrowed to the sources that still exist. */
+        sqlTargetsFor,
         IdChip,
         kindBadge,
         probeFailed,

@@ -19,6 +19,11 @@ const { McpClient, McpError, childEnvironment } = await import(new URL(`./mcp.js
 
 export const TOOL_PREFIX = 'mcp__db__';
 
+/* How many source names an audit line keeps. A fan-out over a large registry
+   would otherwise paste every identifier into one line; the Python writer caps
+   at the same number (`MAX_CONFIRM` in `server/audit.py`). */
+const MAX_AUDIT_SOURCES = 20;
+
 /**
  * How the panel groups the tools it lists: the order here is the order the page
  * shows, and each entry is one switch.
@@ -30,7 +35,7 @@ export const TOOL_PREFIX = 'mcp__db__';
 export const TOOL_GROUPS = [
   { id: 'connection', tools: ['test_connection', 'list_datasources'] },
   { id: 'catalog', tools: ['list_tables', 'describe_table', 'get_ddl'] },
-  { id: 'query', tools: ['sample_rows', 'execute_sql', 'explain_query'] },
+  { id: 'query', tools: ['sample_rows', 'execute_sql', 'execute_sql_many', 'explain_query'] },
   {
     id: 'graph',
     tools: [
@@ -246,6 +251,20 @@ function renderTrace(value) {
   return [...head, ...lines, ...tail].join('\n')
 }
 
+/**
+ * A result set as text. Extracted because a merged table is still a table: the
+ * fan-out and `execute_sql` must not drift into two dialects of the same answer.
+ */
+function tableText(columns, rows) {
+  const head = columns.join(' | ');
+  const body = rows
+    .slice(0, 50)
+    .map((row) => row.map((cell) => (cell === null ? 'NULL' : String(cell))).join(' | '))
+    .join('\n');
+  const more = rows.length > 50 ? `\n… ${rows.length - 50} more row(s)` : '';
+  return `${head}\n${'-'.repeat(Math.min(head.length, 120))}\n${body}${more}`;
+}
+
 /** Render one MCP tool result as readable text. */
 export function renderResult(value) {
   if (!value || typeof value !== 'object') return typeof value === 'string' ? value : JSON.stringify(value);
@@ -253,18 +272,56 @@ export function renderResult(value) {
     const { code = 'error', message = 'unknown error', hint } = value.error;
     return `error [${code}]: ${message}${hint ? `\n${hint}` : ''}`;
   }
+  /* One statement across several sources. This has to be answered before the
+     `columns && rows` branch below: that branch is still true here (every source
+     carries its own), and it would render the fan-out as one table of whichever
+     source it reached first — hiding the other sources entirely. */
+  if (Array.isArray(value.sources)) {
+    const lines = [];
+    if (typeof value.sql === 'string' && value.sql) lines.push(value.sql, '');
+    for (const source of value.sources) {
+      const id = (source.datasource && source.datasource.id) || '(unnamed source)';
+      if (source.ok === false) {
+        const { code = 'error', message = 'unknown error' } = source.error || {};
+        lines.push(`${id} — failed: ${code}: ${message}`);
+      } else if (typeof source.affectedRows === 'number') {
+        lines.push(`${id} — ${source.affectedRows} row(s) affected, ${source.elapsedMs}ms`);
+      } else {
+        const note = source.truncated ? ' (truncated)' : '';
+        lines.push(`${id} — ${source.rowCount} row(s), ${source.elapsedMs}ms${note}`);
+      }
+    }
+    /* A change that landed on some sources and not others is the one fan-out
+       outcome a reader must not have to reconstruct from the per-source lines. */
+    if (value.changed && value.partial) {
+      const missing = Array.isArray(value.failed) ? value.failed.length : 0;
+      const total = value.sources.length;
+      lines.push('', `half-applied: ${missing} of ${total} source(s) did not apply the change`);
+    }
+    const merged = value.merged;
+    if (merged && Array.isArray(merged.columns) && Array.isArray(merged.rows)) {
+      lines.push('', `merged rows: ${merged.rowCount}`);
+      const order = Array.isArray(merged.order) ? merged.order : [];
+      if (order.length) lines.push(`sorted by: ${order.join(', ')}`);
+      /* `partial` means the table is not the whole answer — a source failed, or
+         one was cut at `max_rows`. It says nothing about ordering, and the
+         panel shows the same flag as a plain `partial` pill, so the text uses
+         the panel's word rather than inventing a second meaning for it. */
+      if (merged.partial) lines.push('partial: not every source answered, or a source was cut short');
+      lines.push(tableText(merged.columns, merged.rows));
+      if (merged.truncated) lines.push(`truncated at ${merged.rowCount} row(s)`);
+    } else if (value.mergeSkipped) {
+      lines.push('', `no merged table: ${value.mergeSkipped}`);
+    }
+    lines.push('', `(${value.sources.length} source(s), ${value.elapsedMs}ms)`);
+    return lines.join('\n');
+  }
   if (Array.isArray(value.columns) && Array.isArray(value.rows)) {
     if (typeof value.affectedRows === 'number' && value.columns.length === 0) {
       return `ok: ${value.affectedRows} row(s) affected, ${value.elapsedMs}ms`;
     }
-    const head = value.columns.join(' | ');
-    const body = value.rows
-      .slice(0, 50)
-      .map((row) => row.map((cell) => (cell === null ? 'NULL' : String(cell))).join(' | '))
-      .join('\n');
-    const more = value.rows.length > 50 ? `\n… ${value.rows.length - 50} more row(s)` : '';
     const note = value.truncated ? `\ntruncated at ${value.rowCount} row(s)` : '';
-    return `${head}\n${'-'.repeat(Math.min(head.length, 120))}\n${body}${more}${note}\n(${value.rowCount} row(s), ${value.elapsedMs}ms)`;
+    return `${tableText(value.columns, value.rows)}${note}\n(${value.rowCount} row(s), ${value.elapsedMs}ms)`;
   }
   if (Array.isArray(value.tables)) {
     const lines = value.tables.map((table) => `${table.schema ? `${table.schema}.` : ''}${table.name}  [${table.type}]`);
@@ -541,6 +598,95 @@ export function auditOk(outcome, error) {
 }
 
 /**
+ * The sources a fan-out named, or `null` when the call named one at most.
+ *
+ * A fan-out names `datasources`, not `datasource`, so its line would otherwise
+ * name no source at all — for the one call that can leave several databases in
+ * different states. The Python writer (`server/audit.py`, `_sources_of`) reads
+ * it the same way: real strings only, trimmed, in the given order, capped, and
+ * an empty result omits the key rather than writing `[]` — `sources: []` would
+ * claim the call ran nowhere.
+ */
+function auditSources(call) {
+  const named = call && typeof call === 'object' && Array.isArray(call.datasources) ? call.datasources : null;
+  if (!named) return null;
+  // Only real strings: a number or a dict in the list is a malformed call, and
+  // the log should not paint it as a source name.
+  const names = named.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean);
+  if (!names.length) return null;
+  return names.slice(0, MAX_AUDIT_SOURCES);
+}
+
+/**
+ * How many rows a fan-out moved, for the audit line — or `undefined` when the
+ * answer does not say.
+ *
+ * A fan-out has none of `affectedRows`, `rowCount` or `rows` at the top level:
+ * its counts live in the merged table or in each source's own answer. Kept
+ * beside the single-source computation rather than folded into it, because the
+ * fallbacks are in a different place rather than merely later in the same one.
+ */
+function fanOutRows(parsed) {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const merged = parsed.merged;
+  if (merged && typeof merged === 'object' && typeof merged.rowCount === 'number') return merged.rowCount;
+  const sources = parsed.sources;
+  if (!Array.isArray(sources) || !sources.length) return undefined;
+  let total = 0;
+  for (const item of sources) {
+    const affected = item && typeof item === 'object' ? item.affectedRows : undefined;
+    // The sum only when *every* source reported one: a partial sum pretending to
+    // be a total is worse than no number at all.
+    if (typeof affected !== 'number') return undefined;
+    total += affected;
+  }
+  return total;
+}
+
+/**
+ * Build one audit line. Pure: no I/O, so a test can check the shape without a
+ * server — the same split `server/audit.py` makes, so the two writers can be
+ * read side by side.
+ */
+export function auditRecord(name, args, startedAt, outcome, error, client) {
+  const call = args && typeof args === 'object' ? args : {};
+  const entry = {
+    at: new Date().toISOString(),
+    tool: `${TOOL_PREFIX}${name}`,
+    datasource: typeof call.datasource === 'string' ? call.datasource : null,
+    ok: auditOk(outcome, error),
+    ms: Date.now() - startedAt,
+    // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
+    // An outside client never reaches the Host — the Python child logs it and
+    // names the client from the MCP handshake.
+    client: client || 'dsh-agent',
+  };
+  // Beside `datasource`, where the Python writer keeps it: a reader compares the
+  // two, and a fan-out's line `datasource: null` is only honest next to the list
+  // of sources the call actually named.
+  const sources = auditSources(call);
+  if (sources) entry.sources = sources;
+  if (typeof call.sql === 'string') entry.sql = call.sql.slice(0, 2000);
+  if (typeof call.table === 'string') entry.table = call.table;
+  if (error) entry.error = String((error && error.message) || error);
+  else {
+    const parsed = outcome && outcome.parsed;
+    // A write reports how many rows it touched; a read reports how many came back.
+    let rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
+    if (typeof rows !== 'number') rows = fanOutRows(parsed);
+    if (typeof rows === 'number') entry.rows = rows;
+    // A refusal travels as data, so the code and the sentence live in the
+    // payload — the same fields the Python writer lifts out of it.
+    const failure = parsed && parsed.error;
+    if (failure && typeof failure === 'object') {
+      if (failure.code) entry.code = failure.code;
+      if (failure.message) entry.error = String(failure.message);
+    }
+  }
+  return entry;
+}
+
+/**
  * Drop `manual` from a call an agent made.
  *
  * The same stdio child serves two callers: the panel's Test button, meaning "a
@@ -556,6 +702,76 @@ export function withoutManualPress(name, args) {
   const { manual, ...rest } = args;
   void manual;
   return rest;
+}
+
+/**
+ * A refusal for a conversation pinned to a subset of the panel's sources. Kept
+ * beside `applyScope` and module level like it, so the policy this plugin
+ * enforces can be read and tested without standing up a whole bridge.
+ */
+function scopeError(allowed, detail) {
+  return {
+    ok: false,
+    error: {
+      code: 'user_error',
+      message: `this conversation may only use: ${allowed.join(', ')}${detail ? ` — ${detail}` : ''}`,
+    },
+  };
+}
+
+/**
+ * Rewrite the target of a call so it can only name an allowed source.
+ *
+ * The rule lives here rather than in the server because only the Host knows
+ * which conversation is asking: the Python child serves one caller at a time and
+ * cannot tell two sessions apart. It is exported for the same reason it was
+ * hoisted out of `createBridge` — a policy that a wrong identifier can slip past
+ * deserves a direct test, not a test through a stub bridge.
+ */
+export function applyScope(allowed, toolName, call) {
+  if (!allowed) return { args: call };
+  if (toolName === 'list_datasources') return { args: call };
+  /* The fan-out names its sources as a list, so the check is per element: one
+     borrowed identifier is enough to refuse the whole call, and the message has
+     to name it — the same sentence the single-source path produces below. */
+  if (toolName === 'execute_sql_many') {
+    /* An identifier that is not a string is refused, not dropped. Dropping it is
+       worse than refusing: `[123, '']` used to filter down to an empty list and
+       then take the nameless branch below, so a call nobody could read ran on
+       every allowed source. */
+    const raw = Array.isArray(call.datasources) ? call.datasources : [];
+    const outside = raw.find((id) => typeof id !== 'string');
+    if (outside !== undefined) {
+      return { error: scopeError(allowed, 'the `datasources` argument takes source identifiers') };
+    }
+    const named = raw.map((id) => id.trim()).filter(Boolean);
+    const { group, ...rest } = call;
+    if (!named.length) {
+      /* Naming nothing is not "the conversation's default set": a fan-out that
+         runs on sources nobody named is the widest run this tool has, and a
+         scope exists to narrow. The sentence is the group branch's, because both
+         mean the same thing — the caller has to say which sources it means. A
+         group is a panel-side set the conversation was never granted either, so
+         it cannot be resolved here. */
+      return { error: scopeError(allowed, 'name the sources explicitly with the `datasources` argument') };
+    }
+    const unwanted = named.find((id) => !allowed.includes(id));
+    if (unwanted) return { error: scopeError(allowed, `${unwanted} is out of scope`) };
+    /* An approved list already says which sources to use, so a group riding
+       along is dropped rather than sent on to resolve against sources nobody
+       approved. The identifiers go out trimmed — they were validated that way. */
+    return { args: { ...rest, datasources: named } };
+  }
+  const requested = typeof call.datasource === 'string' ? call.datasource.trim() : '';
+  if (!requested) {
+    if (toolName === 'test_connection') {
+      return { error: scopeError(allowed, 'pass one of those identifiers instead of an inline connection') };
+    }
+    if (allowed.length === 1) return { args: { ...call, datasource: allowed[0] } };
+    return { error: scopeError(allowed, 'name one of them with the `datasource` argument') };
+  }
+  if (!allowed.includes(requested)) return { error: scopeError(allowed, `${requested} is out of scope`) };
+  return { args: call };
 }
 
 /**
@@ -631,34 +847,10 @@ export function createBridge({
 
   function auditEntry(name, args, startedAt, outcome, error, client) {
     if (!audit) return;
-    const call = args && typeof args === 'object' ? args : {};
-    const entry = {
-      at: new Date().toISOString(),
-      tool: `${TOOL_PREFIX}${name}`,
-      datasource: typeof call.datasource === 'string' ? call.datasource : null,
-      ok: auditOk(outcome, error),
-      ms: Date.now() - startedAt,
-      // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
-      // An outside client never reaches the Host — the Python child logs it and
-      // names the client from the MCP handshake.
-      client: client || 'dsh-agent',
-    };
-    if (typeof call.sql === 'string') entry.sql = call.sql.slice(0, 2000);
-    if (typeof call.table === 'string') entry.table = call.table;
-    if (error) entry.error = String((error && error.message) || error);
-    else {
-      const parsed = outcome && outcome.parsed;
-      // A write reports how many rows it touched; a read reports how many came back.
-      const rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
-      if (typeof rows === 'number') entry.rows = rows;
-      // A refusal travels as data, so the code and the sentence live in the
-      // payload — the same fields the Python writer lifts out of it.
-      const failure = parsed && parsed.error;
-      if (failure && typeof failure === 'object') {
-        if (failure.code) entry.code = failure.code;
-        if (failure.message) entry.error = String(failure.message);
-      }
-    }
+    // The line itself is built by `auditRecord`, which is pure and therefore
+    // testable without a server; this closure only owns the `audit` dependency
+    // and the rule that auditing never breaks a call.
+    const entry = auditRecord(name, args, startedAt, outcome, error, client);
     try {
       void audit(entry);
     } catch {
@@ -699,32 +891,6 @@ export function createBridge({
     const entry = listing && listing.sessions ? listing.sessions[session] : null;
     const ids = entry && Array.isArray(entry.ids) ? entry.ids : [];
     return ids.length === 0 ? null : ids;
-  }
-
-  function scopeError(allowed, detail) {
-    return {
-      ok: false,
-      error: {
-        code: 'user_error',
-        message: `this conversation may only use: ${allowed.join(', ')}${detail ? ` — ${detail}` : ''}`,
-      },
-    };
-  }
-
-  /** Rewrite the target of a call so it can only name an allowed source. */
-  function applyScope(allowed, toolName, call) {
-    if (!allowed) return { args: call };
-    if (toolName === 'list_datasources') return { args: call };
-    const requested = typeof call.datasource === 'string' ? call.datasource.trim() : '';
-    if (!requested) {
-      if (toolName === 'test_connection') {
-        return { error: scopeError(allowed, 'pass one of those identifiers instead of an inline connection') };
-      }
-      if (allowed.length === 1) return { args: { ...call, datasource: allowed[0] } };
-      return { error: scopeError(allowed, 'name one of them with the `datasource` argument') };
-    }
-    if (!allowed.includes(requested)) return { error: scopeError(allowed, `${requested} is out of scope`) };
-    return { args: call };
   }
 
   let scopeDisposer = null;
@@ -924,7 +1090,13 @@ export function createBridge({
     disposeTools();
     disposers = tools.map((tool) => {
       const name = `${TOOL_PREFIX}${tool.name}`;
-      const base = `${tool.description || tool.name}\n\n(PostgreSQL/MySQL/Oracle/SQLite via the DSH Data sources panel; source is chosen with the \`datasource\` argument.)`;
+      /* The trailing sentence used to be appended to every tool, but this one
+         does not read `datasource`: telling the agent to pass it would buy a
+         rejected call, so the sentence is replaced rather than extended. */
+      const base =
+        tool.name === 'execute_sql_many'
+          ? `${tool.description || tool.name}\n\n(PostgreSQL/MySQL/Oracle/SQLite/GaussDB via the DSH Data sources panel; sources are named with the \`datasources\` array, or one panel group with \`group\`)`
+          : `${tool.description || tool.name}\n\n(PostgreSQL/MySQL/Oracle/SQLite via the DSH Data sources panel; source is chosen with the \`datasource\` argument.)`;
       // A business question rarely means the whole graph: the saved sets say which
       // tables the question spans, so look before walking.
       const scenes =

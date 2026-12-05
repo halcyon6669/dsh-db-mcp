@@ -38,6 +38,28 @@ except Exception:  # pragma: no cover - environment problem
     HAVE_MAIN = False
 
 
+def registered_tools() -> dict:
+    """The published tool surface, as `{name: tool}`.
+
+    Read from the module this file already imported rather than by parsing
+    `server/main.py` again. FastMCP builds `Tool.description` from the function's
+    docstring and `Tool.parameters` from its signature, so a case written against
+    these objects asks exactly what an MCP client is told — a source scan would
+    only prove what the text looks like, which `dev/docs.check.mjs` already
+    guards. A test that needs the *registered* truth uses this rather than
+    `hasattr(main, name)`, because a plain helper function is reachable there too.
+    """
+    if not HAVE_MAIN:
+        raise unittest.SkipTest("the MCP SDK is not installed for this interpreter")
+    return {tool.name: tool for tool in main.mcp._tool_manager.list_tools()}
+
+
+def tool_description(name: str) -> str:
+    """What FastMCP publishes as one tool's description, or `""` when it has none."""
+    tool = registered_tools().get(name)
+    return (tool.description if tool is not None else "") or ""
+
+
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class ErrorShape(unittest.TestCase):
     """`_error` is the one place a tool failure turns into the reply the model reads."""
@@ -236,6 +258,143 @@ class ToolSurface(unittest.TestCase):
         text = main.describe_table.__doc__ or ""
         self.assertNotIn("foreignKeys", text)
         self.assertIn("list_edges", text)
+
+    def test_the_fan_out_tool_is_registered(self):
+        self.assertIn("execute_sql_many", registered_tools())
+
+    def test_the_fan_out_tool_says_how_a_write_is_gated(self):
+        text = tool_description("execute_sql_many").lower()
+        self.assertIn("confirm_no_transaction", text)
+        self.assertIn("transaction", text)
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class FanOutTool(unittest.TestCase):
+    """`execute_sql_many` is the one tool that takes `datasources`, not `datasource`.
+
+    That difference has to survive all the way to what a model is told. FastMCP
+    publishes the signature, so a stray `datasource` parameter would appear in
+    the schema and be filled in by an agent that only ever saw one source; and
+    the row cap is the tool's job, not `aggregate`'s — the module deliberately
+    never reads a setting, so the clamp has to happen here or a caller passing
+    `max_rows: 10**9` reaches the driver with it.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        payload = {"schemaVersion": 1, "datasources": []}
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def capture(self):
+        """Swap `aggregate.run` for a recorder that answers like a one-source run.
+
+        The fan-out itself is covered by `dev/aggregate.test.py`; what is in doubt
+        here is only what this layer passes down, so nothing opens a database.
+        """
+        import contextlib
+
+        calls = []
+        original = main.aggregate.run
+
+        def fake(sql, **kwargs):
+            calls.append({"sql": sql, **kwargs})
+            return {"ok": True, "sql": sql, "sources": [], "failed": [], "changed": False,
+                    "partial": False, "merged": None, "mergeSkipped": None, "elapsedMs": 0}
+
+        @contextlib.contextmanager
+        def swapped():
+            main.aggregate.run = fake
+            try:
+                yield calls
+            finally:
+                main.aggregate.run = original
+
+        return swapped()
+
+    def test_it_names_its_sources_and_has_no_single_datasource(self):
+        schema = registered_tools()["execute_sql_many"].parameters
+        properties = schema.get("properties") or {}
+        self.assertNotIn("datasource", properties, "this tool takes sources, not one source")
+        self.assertIn("datasources", properties)
+        self.assertIn("group", properties)
+        self.assertEqual(schema.get("required"), ["sql"])
+        for name in ("max_rows", "full_text", "merge", "order_by", "confirm_no_transaction"):
+            self.assertIn(name, properties)
+
+    def test_datasources_is_a_json_array_a_client_can_send(self):
+        # `Optional[list[str]]` is what the plan names; a plain `list` or a
+        # `tuple` annotation would publish a schema a JSON client cannot fill.
+        schema = registered_tools()["execute_sql_many"].parameters
+        declared = schema["properties"]["datasources"]
+        self.assertIsNone(declared.get("default"))
+        array = [item for item in declared.get("anyOf") or [] if item.get("type") == "array"]
+        self.assertEqual(len(array), 1, declared)
+        self.assertEqual(array[0].get("items"), {"type": "string"})
+
+    def test_a_call_that_names_no_source_says_so(self):
+        payload = main.execute_sql_many("select 1 as one")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "user_error")
+        self.assertIn("must name its sources", payload["error"]["message"])
+
+    def test_the_row_cap_is_clamped_here_and_the_merge_capped_the_same_way(self):
+        with self.capture() as calls:
+            payload = main.execute_sql_many(
+                "select 1", datasources=["shop"], max_rows=10**9
+            )
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertEqual(calls[0]["max_rows"], main.HARD_MAX_ROWS)
+        self.assertEqual(calls[0]["merge_limit"], main.HARD_MAX_ROWS)
+        self.assertEqual(calls[0]["datasources"], ["shop"])
+
+    def test_merge_is_on_unless_the_caller_turns_it_off(self):
+        # `aggregate.run` reads `merge` as a truthy flag, so passing the tool's
+        # `None` through would silently disable the combined table.
+        with self.capture() as calls:
+            main.execute_sql_many("select 1", datasources=["shop"])
+            main.execute_sql_many("select 1", datasources=["shop"], merge=False)
+        self.assertIs(calls[0]["merge"], True)
+        self.assertIs(calls[1]["merge"], False)
+
+    def test_a_group_and_an_order_reach_the_run_unchanged(self):
+        with self.capture() as calls:
+            main.execute_sql_many(
+                "select 1", group="gauss", order_by=["-total"], confirm_no_transaction=True
+            )
+        self.assertEqual(calls[0]["group"], "gauss")
+        self.assertEqual(calls[0]["order_by"], ["-total"])
+        self.assertIs(calls[0]["confirm_no_transaction"], True)
+        self.assertIsNone(calls[0]["datasources"])
+
+    def test_an_unexpected_failure_still_reads_as_data(self):
+        def explode(*args, **kwargs):
+            raise RuntimeError("the pool went away")
+
+        original = main.aggregate.run
+        main.aggregate.run = explode
+        try:
+            payload = main.execute_sql_many("select 1", datasources=["shop"])
+        finally:
+            main.aggregate.run = original
+        self.assertFalse(payload["ok"])
+        self.assertEqual(payload["error"]["code"], "db_error")
+        self.assertIn("the pool went away", payload["error"]["message"])
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
@@ -1638,6 +1797,57 @@ class NoDefaultSourceReachesTheTools(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
+class DatasourceGroups(unittest.TestCase):
+    """`execute_sql_many` takes a `group`, so some tool has to name the groups.
+
+    The argument is unusable if nothing a model can read says which group names
+    exist — it would have to guess a string and read the refusal. The field is
+    already in the registry; the listing simply dropped it. It is added to the
+    listing alone: every other tool answers with the same source card as before,
+    so a `datasource` object elsewhere must stay byte-identical.
+    """
+
+    def setUp(self):
+        import json
+        import os
+        import tempfile
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        payload = {"schemaVersion": 1, "datasources": [
+            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")},
+             "readOnly": True, "group": "gauss"},
+            {"id": "reporting", "name": "Reporting", "kind": "sqlite",
+             "config": {"file": str(Path(self.tmp.name) / "rep.db")}, "readOnly": True},
+        ]}
+        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def tearDown(self):
+        import os
+
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_the_listing_names_each_sources_group(self):
+        payload = main.list_datasources()
+        self.assertTrue(payload["ok"], payload)
+        by_id = {source["id"]: source for source in payload["datasources"]}
+        self.assertEqual(by_id["shop"]["group"], "gauss")
+        # Ungrouped reads as "" — not a missing key a model would have to guard
+        # against, and not null, which is what `None` would publish.
+        self.assertEqual(by_id["reporting"]["group"], "")
+
+    def test_another_tools_source_card_is_unchanged(self):
+        payload = main.list_edges(datasource="shop")
+        self.assertTrue(payload["ok"], payload)
+        self.assertNotIn("group", payload["datasource"])
+
+
+@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class NoDefaultSchemaReachesTheTools(unittest.TestCase):
     """A table name in two schemas must come back as a question, not a guess.
 
@@ -1869,7 +2079,7 @@ class ToolThreads(unittest.TestCase):
 
         main._offload_blocking_tools()
         tools = main.mcp._tool_manager.list_tools()
-        self.assertEqual(len(tools), 21, "the tool surface changed size")
+        self.assertEqual(len(tools), 22, "the tool surface changed size")
         for tool in tools:
             self.assertTrue(tool.is_async, f"{tool.name} would still block the event loop")
 

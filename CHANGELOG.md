@@ -54,6 +54,35 @@ report of each version in more detail.
   `dev/engines.test.py`, `dev/main.test.py`.)
 
 ### Added
+- **One statement can now run on several sources at once — and the panel has the page
+  for it.** One schema split across shards is a common shape (tenant databases, a
+  sharded archive, the same dictionary on three engines), and until now the agent had
+  to ask each source in turn and stack the answers itself, which cost one round trip
+  per shard and produced no table. `execute_sql_many` is the twenty-second MCP tool: it
+  names its sources (`datasources` ids, or a `group`, never "all of them" — a call that
+  names nothing is refused, because the convenient default is the one that writes
+  somewhere nobody meant), runs the statement on each in parallel with at most eight
+  connections open, and returns one card per source, plus a merged table when the
+  statement returns rows. A shard that
+  fails is reported next to that shard and does not fail the call. The merge stacks
+  only sources whose columns agree by position, never deduplicates rows, and sorts on
+  `"col"` / `"-col"` with NULLs last. The **SQL** tab is the page: tick the sources,
+  type the statement, run, read the per-source cards and the merged table. It is not a
+  second, looser path — the page posts to one route, which forwards a fixed list of
+  fields to the same tool the agent calls, so the global write switch, each source's
+  `readOnly` and `allowDdl` apply unchanged. A statement that changes data on more than
+  one source is refused without `confirm_no_transaction: true`, because there is no
+  cross-database transaction: one shard can commit what another refuses, nothing rolls
+  the landed half back, and the answer says `partial`. This reverses the panel's old
+  promise in the docs — *"the panel accepts no SQL"* was true when it was written and
+  is not any more; it is now one page that runs your statement, guarded like everything
+  else. It is still not a distributed query: each statement runs independently, so a
+  `limit` inside the SQL applies per shard and `count(*)` has to be added up by the
+  caller. (`server/aggregate.py`, `server/main.py`, `src/host.js`, `src/tools.js`,
+  `client.parts/app.js`, `client.parts/dict.js`, `client.parts/header.js`,
+  `client.parts/style.js`, `README.md`, `README.zh.md`, `docs/reference.md`,
+  `docs/safety.md`, `docs/safety.zh.md`, `docs/guide.md`, `docs/guide.zh.md`,
+  `docs/development.md`.)
 - **A datasource bundle can carry the passwords — sealed under a passphrase.** The
   registry card used to travel credential-free and leave the receiver to retype every
   password, which made a share that was supposed to save work cost the person on the

@@ -337,10 +337,10 @@ if (panel) {
   const header = collect(panel, (node) => node.type === 'h1')
   check('main panel: title rendered', header.length === 1)
   const tabs = collect(panel, (node) => node.type === 'button' && node.props.role === 'tab')
-  check('main panel: eleven tabs', tabs.length === 11, String(tabs.length))
+  check('main panel: twelve tabs', tabs.length === 12, String(tabs.length))
   check(
     'main panel: first tab is active',
-    tabs.length === 11 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
+    tabs.length === 12 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
   )
   check(
     'main panel: the share tab is its own step',
@@ -358,7 +358,7 @@ if (panel) {
   )
   check(
     'main panel: the working tabs close the row, with share last',
-    order.join(',').endsWith('graph,scenes,trace,share'),
+    order.join(',').endsWith('graph,scenes,trace,sql,share'),
     order.join(','),
   )
   check(
@@ -368,7 +368,7 @@ if (panel) {
   )
   check(
     'main panel: the tabs line up left to right',
-    tabs.length === 11 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
+    tabs.length === 12 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
     tabs.map((node) => texts(node).join('')).join(','),
   )
   const back = collect(panel, (node) => node.type === 'button' && node.props.className === 'dbmcp-back')
@@ -1280,7 +1280,7 @@ check(
     /HTTP endpoint still sees every tool/.test(source) &&
     /接入 HTTP 端点的客户端仍然能看到全部工具/.test(source),
 )
-/* Six headings and twenty-one rows is a page you scroll rather than read. A
+/* Six headings and twenty-two rows is a page you scroll rather than read. A
    folded group keeps its switch, its name and its count — those are what a
    reader checks without opening it — and drops only the rows. Folding is a
    browser preference, never a Host setting, so it lives in the panel store. */
@@ -1387,6 +1387,105 @@ const readText = renderResult({ ok: true, sql: 'select 1 as n', columns: ['n'], 
 check('renderer: select keeps the table shape', readText.startsWith('n\n') && readText.endsWith('(1 row(s), 1ms)'), readText)
 const ddlText = renderResult({ ok: true, sql: 'insert into t values (1)', columns: [], rows: [], rowCount: 0, elapsedMs: 2 })
 check('renderer: a write without a rowcount still renders as a result set', ddlText.includes('(0 row(s), 2ms)'), ddlText)
+
+// One statement across several sources is one answer with several halves. The
+// value also carries `columns`/`rows` — but only nested inside each source — so
+// without its own branch it renders as a single table of nothing in particular.
+const fanOutText = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: true, columns: ['id'], rows: [[3]], rowCount: 1, truncated: false, elapsedMs: 6 },
+  ],
+  failed: [],
+  merged: { columns: ['id'], rows: [[1], [2], [3]], rowCount: 3, truncated: false, partial: false, order: ['id'] },
+  mergeSkipped: null, elapsedMs: 8,
+})
+check('renderResult: a fan-out shows every source and the merge',
+  fanOutText.includes('shard-a') && fanOutText.includes('shard-b') && fanOutText.includes('merged rows: 3'),
+  fanOutText.slice(0, 200))
+check('renderer: a fan-out prints the statement it ran', fanOutText.includes('select id from ledger'), fanOutText.slice(0, 80))
+check('renderer: a fan-out reads as text, not as JSON', !fanOutText.trimStart().startsWith('{') && fanOutText.includes('\n'), fanOutText.slice(0, 80))
+check(
+  'renderer: each source block counts its own rows',
+  fanOutText.includes('shard-a — 2 row(s), 4ms') && fanOutText.includes('shard-b — 1 row(s), 6ms'),
+  fanOutText,
+)
+check('renderer: the merged table carries its sort', fanOutText.includes('sorted by: id'), fanOutText)
+check('renderer: a complete merge does not call itself partial', !fanOutText.includes('merged order is partial'), fanOutText)
+
+const halfFailed = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+  ],
+  failed: ['shard-b'],
+  merged: { columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, partial: true, order: [] },
+  mergeSkipped: null, elapsedMs: 9,
+})
+check('renderer: a refused source is named with its error', halfFailed.includes('shard-b — failed: connection_error: connection refused'), halfFailed)
+/* `merged.partial` means the table is not the whole answer — a source failed,
+   or one was cut at `max_rows`. It says nothing about ordering, and the old
+   wording ("merged order is partial") claimed it did. The panel shows the same
+   flag as a plain `partial` pill, so the text uses the panel's word. */
+check(
+  'renderer: a partial merge says what partial means',
+  halfFailed.includes('partial: not every source answered, or a source was cut short'),
+  halfFailed,
+)
+check('renderer: a partial merge no longer claims the order is partial', !halfFailed.includes('merged order is partial'), halfFailed)
+
+const cutShort = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: true,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: true, elapsedMs: 4 },
+  ],
+  failed: [], merged: { columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, partial: true, order: ['id'] },
+  mergeSkipped: null, elapsedMs: 5,
+})
+check(
+  'renderer: a merge built from a cut-short source reads as partial too',
+  cutShort.includes('partial: not every source answered, or a source was cut short'),
+  cutShort,
+)
+
+const writeFanOut = renderResult({
+  ok: true, sql: 'delete from ledger where id = 1', changed: true, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 1, truncated: false, elapsedMs: 5 },
+  ],
+  failed: [], merged: null, mergeSkipped: 'a statement that changes data returns no rows to merge', elapsedMs: 11,
+})
+check(
+  'renderer: a fan-out write reports each source affected rows',
+  writeFanOut.includes('shard-a — 2 row(s) affected, 4ms') && writeFanOut.includes('shard-b — 1 row(s) affected, 5ms'),
+  writeFanOut,
+)
+check('renderer: a fan-out write says why there is no merged table', writeFanOut.includes('returns no rows to merge'), writeFanOut)
+check('renderer: a skipped merge never prints a merged table', !writeFanOut.includes('merged rows:'), writeFanOut)
+
+// A write that reached some shards and not others is the one fan-out outcome a
+// reader must not have to infer from the per-source lines.
+const halfApplied = renderResult({
+  ok: true, sql: 'delete from ledger where id = 1', changed: true, partial: true,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: [], rows: [], rowCount: 0, affectedRows: 2, truncated: false, elapsedMs: 4 },
+    { datasource: { id: 'shard-b' }, ok: false, error: { code: 'read_only', message: 'datasource shard-b is read-only' } },
+  ],
+  failed: ['shard-b'], merged: null, mergeSkipped: 'a statement that changes data returns no rows to merge', elapsedMs: 7,
+})
+check('renderer: a half-applied write says it is half-applied', halfApplied.includes('half-applied'), halfApplied)
+
+const noMerge = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: false,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, elapsedMs: 2 },
+  ],
+  failed: [], merged: null, mergeSkipped: null, elapsedMs: 3,
+})
+check('renderer: merge:false never prints a merged table', !noMerge.includes('merged rows:') && noMerge.includes('shard-a'), noMerge)
 
 // describe_table also reports the join facts. They belong under the column list,
 // not in a JSON blob the model has to parse.
@@ -2913,6 +3012,550 @@ check(
     /getElementById\('dbmcp-trace-detail'\)/.test(traceCard) &&
     /node\.index === current/.test(traceCard),
 )
+
+/* Page D — the one page that runs a statement the reader wrote. It is a single
+   page on a single route, which is what keeps the panel from becoming a SQL
+   console a page at a time. `SqlPanel` is presentational: everything it draws is
+   a prop and it holds no state, so the checks below can render it with two props
+   and put it into exactly the state they want to judge. */
+const { SqlPanel } = mod.__test
+if (typeof SqlPanel !== 'function') {
+  check('sql page: exported for testing', false, 'SqlPanel missing')
+} else {
+  const shards = [
+    { id: 'shard-a', name: 'A', group: 'gauss' },
+    { id: 'shard-b', name: 'B', group: 'gauss' },
+  ]
+  /* The dictionary stub turns `{reason}` into nothing, so a template is asserted
+     through a stub that spells its slots out — the same trick the failure-text
+     checks above use. */
+  const slotT = (key) => ({ 'code.detail': '{text} — {detail}' })[key] || key
+  const plain = render('sql page', () => SqlPanel({ t, sources: shards }))
+  if (plain) {
+    const lines = texts(plain)
+    check('sql page: every source is offered', lines.includes('shard-a') && lines.includes('shard-b'), lines.join('|'))
+    check('sql page: run button', lines.includes('sql.run'))
+    const boxes = collect(plain, (node) => node.type === 'textarea')
+    check('sql page: the statement is a textarea, not a one-line box', boxes.length === 1, `got ${boxes.length}`)
+    check(
+      'sql page: the statement box is the SQL box',
+      /dbmcp-sql-text/.test(String((boxes[0] || { props: {} }).props.className)),
+      String((boxes[0] || { props: {} }).props.className),
+    )
+    /* Two sources, two boxes: the picker is the sources themselves, not a
+       second naming scheme. */
+    check(
+      'sql page: one box per source',
+      collect(plain, (node) => node.type === 'input' && node.props.type === 'checkbox').length === 2,
+      String(collect(plain, (node) => node.type === 'input' && node.props.type === 'checkbox').length),
+    )
+    /* Nothing is ticked on a first paint. A page whose first click runs a
+       statement on every registered source is the accident the
+       datasources-must-be-named rule exists to prevent. */
+    check('sql page: nothing is ticked to start', !lines.includes('sql.confirmNoTx'), lines.join('|'))
+    /* The group is the reader's own name for a set of sources, and it is how
+       two shards of one database are told apart in a list of twenty. It is a
+       user-typed name, so it is drawn as typed — there is no key for it. */
+    check('sql page: a source shows the group it belongs to', lines.includes('gauss'), lines.join('|'))
+    /* An ungrouped source has `group: ''`. An empty span — or a lone dash —
+       would claim there is a group whose name is blank, so nothing is drawn.
+       Counted inside the pick list only: the page has other hints elsewhere. */
+    const mixed = SqlPanel({
+      t,
+      sources: [{ id: 'shard-a', name: 'A', group: 'gauss' }, { id: 'shard-b', name: 'B' }],
+    })
+    const pickList = collect(mixed, (node) => String(node.props.className || '') === 'dbmcp-list dbmcp-pick-list')[0]
+    const groupLines = pickList
+      ? collect(pickList, (node) => String(node.props.className || '') === 'dbmcp-hint').map((node) =>
+          (node.children || []).filter((child) => typeof child === 'string').join(''),
+        )
+      : []
+    check(
+      'sql page: an ungrouped source gets no group line at all',
+      groupLines.length === 1 && groupLines[0] === 'gauss',
+      groupLines.join('|'),
+    )
+    check(
+      'sql page: an empty registry explains what to do first',
+      texts(SqlPanel({ t, sources: [] })).includes('sql.empty'),
+      texts(SqlPanel({ t, sources: [] })).join('|'),
+    )
+  }
+
+  /* The consent box follows the tick count, never the statement: it is there
+     with two sources ticked and gone with one, whatever is typed. A control that
+     appeared and disappeared while typing would be worse than one that is
+     simply always there. */
+  const twoTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], statement: 'select 1' })
+  const oneTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a'], statement: 'select 1' })
+  check('sql page: two sources ask for consent', texts(twoTicked).includes('sql.confirmNoTx'), texts(twoTicked).join('|'))
+  check('sql page: one source does not', !texts(oneTicked).includes('sql.confirmNoTx'), texts(oneTicked).join('|'))
+  check(
+    'sql page: the consent line explains itself',
+    texts(twoTicked).includes('sql.confirmNoTxHint'),
+    texts(twoTicked).join('|'),
+  )
+  check(
+    'sql page: the consent box is a third checkbox, not a word',
+    collect(twoTicked, (node) => node.type === 'input' && node.props.type === 'checkbox').length === 3,
+    String(collect(twoTicked, (node) => node.type === 'input' && node.props.type === 'checkbox').length),
+  )
+  check(
+    'sql page: the typed statement comes back',
+    String((collect(twoTicked, (node) => node.type === 'textarea')[0] || { props: {} }).props.value) === 'select 1',
+  )
+  check(
+    'sql page: a busy page says what it is doing and refuses a second run',
+    texts(SqlPanel({ t, sources: shards, busy: true })).includes('sql.running') &&
+      collect(SqlPanel({ t, sources: shards, busy: true }), (node) => node.type === 'button' && node.props.disabled === true)
+        .length > 0,
+  )
+  check(
+    'sql page: a run with nothing ticked is refused before it is sent',
+    texts(SqlPanel({ t, sources: shards, error: t('sql.noSource') })).includes('sql.noSource'),
+  )
+
+  /* The two outcomes a reader actually meets: one source answered and one did
+     not, and a statement that changes data — which has no rows to stack. */
+  const fanOut = {
+    ok: true,
+    sql: 'select id from customer',
+    changed: false,
+    partial: false,
+    sources: [
+      {
+        datasource: { id: 'shard-a', name: 'A', kind: 'gauss', readOnly: true, target: 'h1:5432/shop' },
+        ok: true,
+        columns: ['id'],
+        rows: [[1], [2]],
+        rowCount: 2,
+        truncated: false,
+        elapsedMs: 4,
+      },
+      {
+        datasource: { id: 'shard-b', name: 'B', kind: 'gauss', readOnly: true, target: 'h2:5432/shop' },
+        ok: false,
+        error: { code: 'db_error', message: 'connection refused', hint: 'raise the timeout' },
+      },
+    ],
+    failed: ['shard-b'],
+    merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, partial: true, order: ['id'] },
+    mergeSkipped: null,
+    elapsedMs: 8,
+  }
+  const fanTree = render('sql page result', () =>
+    SqlPanel({ t: slotT, sources: shards, ticked: ['shard-a', 'shard-b'], result: fanOut }),
+  )
+  /* Node order as drawn: walk() visits a node before its children, so its index
+     in this list is the reading order on the page. Used below to hold the
+     half-applied line where it belongs — after the cards, before the block that
+     explains the missing merge. */
+  const preorder = (tree) => {
+    const seen = []
+    walk(tree, (node) => seen.push(node))
+    return seen
+  }
+  if (fanTree) {
+    const rows = collect(fanTree, (node) => /dbmcp-sql-source/.test(String(node.props.className)))
+    check('sql page: one line per source answer', rows.length === 2, `got ${rows.length}`)
+    check(
+      'sql page: a failing source is marked as one',
+      rows.filter((row) => /is-error/.test(String(row.props.className))).length === 1,
+      rows.map((row) => row.props.className).join(' | '),
+    )
+    const lines = texts(fanTree)
+    check(
+      'sql page: the failure keeps the sentence the Host sent',
+      lines.some((line) => line.includes('connection refused')),
+      lines.join('|'),
+    )
+    check('sql page: the failed set is counted', lines.includes('sql.failed'), lines.join('|'))
+    check(
+      'sql page: the merged table is drawn with its columns and rows',
+      collect(fanTree, (node) => node.props.className === 'dbmcp-sql-table').length === 1 && lines.includes('id') && lines.includes('1'),
+      lines.join('|'),
+    )
+    check('sql page: a merged table that is not the whole answer says so', lines.includes('sql.partial'), lines.join('|'))
+    check(
+      'sql page: the merged table names itself',
+      lines.includes('sql.merged'),
+      lines.join('|'),
+    )
+  }
+
+  /* A changing statement answers with a count, not a result set, so the merge is
+     skipped on purpose — and saying why is the difference between "nothing to
+     show" and "it worked". */
+  const changedTree = render('sql page changed', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'update customer set note = null',
+        changed: true,
+        partial: true,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 3, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 0, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (changedTree) {
+    const lines = texts(changedTree)
+    check('sql page: a skipped merge says why instead of drawing an empty table', lines.includes('sql.skipped'), lines.join('|'))
+    check(
+      'sql page: the reason the merge was skipped is quoted verbatim',
+      lines.some((line) => line.includes('returns no rows to merge')),
+      lines.join('|'),
+    )
+    check(
+      'sql page: a changing statement reports what it changed',
+      lines.includes('3') && lines.includes('0'),
+      lines.join('|'),
+    )
+    check('sql page: no merged table is drawn when none was built', collect(changedTree, (node) => node.props.className === 'dbmcp-sql-table').length === 0)
+  }
+
+  /* The one outcome on this page nobody should have to reconstruct: a change
+     that landed on some sources and not on others. The server already says
+     `partial: true` for a change, but a change has no merged table — so the
+     merged pill can never appear where it matters, and each card on its own
+     reads as its own small success or failure. The counts are spelled out. */
+  const halfT = (key) =>
+    ({ 'sql.halfApplied': '{failed} of {total} source(s) did not apply the change' })[key] || key
+  const halfTree = render('sql page half applied', () =>
+    SqlPanel({
+      t: halfT,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'insert into ledger values (999, 0.00)',
+        changed: true,
+        partial: true,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 1, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: false, error: { code: 'db_error', message: 'duplicate key value' } },
+        ],
+        failed: ['shard-b'],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (halfTree) {
+    const hints = collect(
+      halfTree,
+      (node) =>
+        String(node.props.className || '') === 'dbmcp-hint dbmcp-edge-error' &&
+        (node.children || []).some((child) => String(child).includes('source(s) did not apply')),
+    )
+    check(
+      'sql page: a change that landed on some sources says so, with the counts',
+      hints.length === 1 && String(hints[0].children.join('')) === '1 of 2 source(s) did not apply the change',
+      `${hints.length} — ${hints.map((node) => String(node.children.join(''))).join(' | ')}`,
+    )
+    /* Where it sits matters as much as that it is drawn: it has to be read
+       after the two cards it summarises and before the line explaining the
+       missing merged table, or the reader meets the cards first and has to
+       reconcile them alone. */
+    const order = preorder(halfTree)
+    const isCard = order.map((node) => /dbmcp-sql-source/.test(String(node.props.className || '')))
+    const lastCard = isCard.lastIndexOf(true)
+    const firstCard = isCard.indexOf(true)
+    const hintAt = hints.length === 1 ? order.indexOf(hints[0]) : -1
+    const skippedAt = order.findIndex(
+      (node) =>
+        String(node.props.className || '') === 'dbmcp-hint' &&
+        (node.children || []).some((child) => String(child).includes('returns no rows to merge')),
+    )
+    check(
+      'sql page: the half-applied line sits after the cards and before the skipped-merge line',
+      hintAt > lastCard && skippedAt > hintAt && firstCard >= 0,
+      `cards ${firstCard}..${lastCard}, hint ${hintAt}, skipped ${skippedAt}`,
+    )
+  }
+
+  /* Not every change is a half one, and a read that lost a source is already
+     the merged table's `partial` pill — the line is for the change only. */
+  const wholeTree = render('sql page changed whole', () =>
+    SqlPanel({
+      t: halfT,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'update customer set note = null',
+        changed: true,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 3, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 1, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (wholeTree) {
+    check(
+      'sql page: a change every source applied draws no half-applied line',
+      texts(wholeTree).every((line) => !line.includes('did not apply')),
+      texts(wholeTree).join('|'),
+    )
+  }
+  const readPartial = {
+    ...fanOut,
+    changed: false,
+    partial: true,
+  }
+  const readTree = render('sql page read partial', () =>
+    SqlPanel({ t: halfT, sources: shards, ticked: ['shard-a', 'shard-b'], result: readPartial }),
+  )
+  if (readTree) {
+    check(
+      'sql page: a partial read keeps its merged pill and draws no half-applied line',
+      texts(readTree).every((line) => !line.includes('did not apply')),
+      texts(readTree).join('|'),
+    )
+  }
+
+  /* The other reason a merge is skipped: the two sources answered with
+     different columns. No merged table can be built from them, so each
+     source's own answer is the only place its rows are visible at all —
+     without that, a reader whose shards disagree sees counts and no data. */
+  const splitTree = render('sql page split columns', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'select * from customer',
+        changed: false,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'name'], rows: [[1, 'ann']], rowCount: 1, truncated: false, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id', 'email'], rows: [[2, 'bo@x']], rowCount: 1, truncated: false, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'shard-a returned id,name while shard-b returned id,email',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (splitTree) {
+    const lines = texts(splitTree)
+    check('sql page: a split merge still explains itself', lines.includes('sql.skipped'), lines.join('|'))
+    check(
+      'sql page: an unmergeable answer keeps each source row visible',
+      collect(splitTree, (node) => node.props.className === 'dbmcp-sql-own-table').length === 2,
+      String(collect(splitTree, (node) => node.props.className === 'dbmcp-sql-own-table').length),
+    )
+    check(
+      'sql page: only the merged table carries the merged class',
+      collect(splitTree, (node) => node.props.className === 'dbmcp-sql-table').length === 0,
+    )
+  }
+
+  /* An all-fail fan-out is `ok: false` *with* a full `sources` array, so the
+     per-source detail exists and the panel is the only place it can be read.
+     Clearing the result on that shape left a reader with one flattened
+     sentence and no card saying which source said what. */
+  const allFailText = 'no source answered: shard-a: connection refused; shard-b: connection refused'
+  const allFail = {
+    ok: false,
+    error: { code: 'db_error', message: allFailText },
+    sql: 'select id from customer',
+    changed: false,
+    partial: true,
+    sources: [
+      { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+      { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+    ],
+    failed: ['shard-a', 'shard-b'],
+    merged: null,
+    mergeSkipped: 'no source answered',
+    elapsedMs: 5,
+  }
+  const allFailTree = render('sql page all fail', () =>
+    SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], error: allFailText, result: allFail }),
+  )
+  if (allFailTree) {
+    const lines = texts(allFailTree)
+    const cards = collect(allFailTree, (node) => /^dbmcp-sql-source( |$)/.test(String(node.props.className || '')))
+    const failedCards = cards.filter((node) => / is-error/.test(String(node.props.className || '')))
+    check('sql page: an all-fail answer still draws its summary line', lines.includes(allFailText), lines.join('|'))
+    check('sql page: an all-fail answer keeps a card per source', cards.length === 2, String(cards.length))
+    check(
+      'sql page: every card of an all-fail answer is marked failed',
+      failedCards.length === 2,
+      cards.map((node) => String(node.props.className)).join(','),
+    )
+    check(
+      'sql page: an all-fail answer says no merge was built',
+      lines.includes('sql.skipped'),
+      lines.join('|'),
+    )
+  }
+  /* The panel can draw that shape; the run has to keep it. An all-fail answer
+     is `ok: false` *with* the per-source array, so clearing the result on the
+     flag threw away the only place its detail was readable. */
+  check(
+    'sql page: a failed run keeps the answer it was given',
+    (() => {
+      const body = source.slice(source.indexOf('const runSql = async'), source.indexOf('const renderSql = '))
+      return /if \(payload && payload\.ok === false\) \{[\s\S]{0,900}?setSqlResult\(payload\)/.test(body)
+    })(),
+    (source.slice(source.indexOf('const runSql = async'), source.indexOf('const renderSql = '))
+      .match(/if \(payload && payload\.ok === false\) \{[\s\S]{0,900}/) || [''])[0].slice(0, 300),
+  )
+
+  /* Both halves of the table go through one cell renderer, because the agent
+     already prints NULL for a cell the row did not fill (`src/tools.js`
+     `tableText`). `String(value)` printed `null` here and `undefined` for a
+     short row — the same table telling two stories. */
+  const nullTree = render('sql page null cells', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a'],
+      result: {
+        ok: true,
+        sql: 'select id, note from customer',
+        changed: false,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'note'], rows: [[1, null], [2]], rowCount: 2, truncated: false, elapsedMs: 3 },
+        ],
+        failed: [],
+        merged: { columns: ['id', 'note'], rows: [[1, null], [2]], rowCount: 2, truncated: false, partial: false, order: [] },
+        mergeSkipped: null,
+        elapsedMs: 3,
+      },
+    }),
+  )
+  if (nullTree) {
+    const lines = texts(nullTree)
+    check(
+      'sql page: a null cell prints NULL, like the agent-side table',
+      lines.filter((line) => line === 'NULL').length === 2,
+      JSON.stringify(lines),
+    )
+    check(
+      'sql page: no cell prints a bare null or undefined',
+      !lines.includes('null') && !lines.includes('undefined'),
+      JSON.stringify(lines),
+    )
+  }
+
+  /* The route is the narrow end: the page posts named fields and nothing else,
+     and a zero-tick run never reaches the wire. */
+  const sqlLogic = source.slice(
+    source.indexOf('const runSql = async'),
+    source.indexOf('const renderSql = '),
+  )
+  check(
+    'sql page: it posts to its own route',
+    /apiPost\('\/sql', \{/.test(sqlLogic),
+    sqlLogic.slice(0, 120),
+  )
+  check(
+    'sql page: it names the sources it was told to run on',
+    /datasources: sqlTargets/.test(sqlLogic),
+    sqlLogic.slice(0, 160),
+  )
+  check(
+    'sql page: the merge and its order travel with the request',
+    /merge: true/.test(sqlLogic) && /order_by: sqlOrderBy/.test(sqlLogic),
+    sqlLogic.slice(0, 200),
+  )
+  check(
+    'sql page: the consent checkbox is forwarded as it stands',
+    /confirm_no_transaction: sqlConsent/.test(sqlLogic),
+    sqlLogic.slice(0, 240),
+  )
+  check(
+    'sql page: nothing ticked is a local sentence, not a request',
+    /if \(!sqlTargets\.length\)/.test(sqlLogic) && /t\('sql\.noSource'\)/.test(sqlLogic),
+    sqlLogic.slice(0, 120),
+  )
+
+  /* A tick is persisted, and a source can be deleted in another tab while it
+     stands. Posting the stale id fails the whole run with `unknown
+     datasource`, which is a sentence about the page's own bookkeeping — the
+     right answer is to drop the id and run on what still exists. */
+  const { sqlTargetsFor } = mod.__test
+  if (typeof sqlTargetsFor !== 'function') {
+    check('sql page: the posted target list is a testable derivation', false, 'sqlTargetsFor missing')
+  } else {
+    check(
+      'sql page: a ticked source that is gone is dropped from the posted list',
+      JSON.stringify(sqlTargetsFor(['shard-a', 'gone'], [{ id: 'shard-a' }, { id: 'shard-b' }])) === '["shard-a"]',
+      JSON.stringify(sqlTargetsFor(['shard-a', 'gone'], [{ id: 'shard-a' }, { id: 'shard-b' }])),
+    )
+    check(
+      'sql page: the live order is the ticked order, not the source order',
+      JSON.stringify(sqlTargetsFor(['shard-b', 'shard-a'], [{ id: 'shard-a' }, { id: 'shard-b' }])) === '["shard-b","shard-a"]',
+      JSON.stringify(sqlTargetsFor(['shard-b', 'shard-a'], [{ id: 'shard-a' }, { id: 'shard-b' }])),
+    )
+    check(
+      'sql page: every tick stale is an empty list, so the run refuses',
+      sqlTargetsFor(['gone'], [{ id: 'shard-a' }]).length === 0,
+      JSON.stringify(sqlTargetsFor(['gone'], [{ id: 'shard-a' }])),
+    )
+    check(
+      'sql page: the run derives its targets through it',
+      /const sqlTargets = sqlTargetsFor\(sqlTicked, sources\)/.test(sqlLogic),
+      sqlLogic.slice(0, 200),
+    )
+  }
+  check(
+    'sql page: it is its own tab, between trace and share',
+    mod.__test.TABS.map((tab) => tab.id).indexOf('sql') === 10 &&
+      mod.__test.tabLabel((key) => key, 'sql') === 'tab.sql',
+    mod.__test.TABS.map((tab) => tab.id).join(','),
+  )
+  check('sql page: the page renders on its own tab', /tab !== 'sql' \? null : renderSql\(\)/.test(source))
+  /* A textarea with only `.dbmcp-input` inherits the base box rule and nothing
+     else: no height, and a proportional font. */
+  const sqlRule = (source.match(/\.dbmcp-sql-text \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: the statement box has a rule of its own', sqlRule !== '', 'no .dbmcp-sql-text rule')
+  check('sql page: it is tall enough to type in', /min-height: \d+px/.test(sqlRule), sqlRule)
+  check('sql page: it can be made taller', /resize: vertical/.test(sqlRule), sqlRule)
+  check('sql page: it is set in a monospaced face', /font-family: ui-monospace/.test(sqlRule), sqlRule)
+  check('sql page: its lines have room for wrapped SQL', /line-height: /.test(sqlRule), sqlRule)
+  /* Both result tables are the same table seen twice, so one rule covers both —
+     and without it they render as bare HTML next to tables that all have
+     their own rule. */
+  const sqlTableRule =
+    (source.match(/\.dbmcp-sql-table,\s*\n\s*\.dbmcp-sql-own-table \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: the result tables have a rule', sqlTableRule !== '', 'no shared sql table rule')
+  check('sql page: a result table fills its card', /width: 100%/.test(sqlTableRule), sqlTableRule)
+  check('sql page: a result table has no gaps between cells', /border-collapse: collapse/.test(sqlTableRule), sqlTableRule)
+  check('sql page: a result table is set like the other tables', /font-size: 12px/.test(sqlTableRule), sqlTableRule)
+  /* A `select *` over a wide table is wider than the card. The wrapper
+     scrolls, the way the schema grid's does, instead of pushing columns off
+     the panel edge. */
+  const sqlWrapRule = (source.match(/\.dbmcp-sql-tablewrap \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: a wide result scrolls instead of overflowing', /overflow-x: auto/.test(sqlWrapRule), sqlWrapRule)
+  check(
+    'sql page: the table is drawn inside that wrapper',
+    collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length === 1,
+    String(collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length),
+  )
+}
 
 // the component's own header still took a min-height plus a bottom margin when
 // it rendered empty — about thirty pixels of nothing above the list.

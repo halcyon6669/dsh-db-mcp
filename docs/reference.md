@@ -49,6 +49,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /scenes/save` | create or update a scene (`{ name, tables, datasource?, note?, scene_id? }`) |
 | `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay; `scene_id` is required (`400` when empty) |
 | `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, scene?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `scene` narrows it to that scene's tables and reports the rest under `outside`; `confirm_slow` allows a step that would scan a whole table |
+| `POST /sql` | run one written statement on the ticked sources (`{ sql, datasources?, group?, max_rows?, full_text?, merge?, order_by?, confirm_no_transaction? }`) — the route behind the SQL tab, and the only one the panel posts user-written SQL to; it forwards those eight keys and nothing else to `execute_sql_many`, whose answer is returned unwrapped; an empty `sql` is `400 sql is required` |
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
 | `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH |
 
@@ -242,7 +243,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 
 | Tool | Parameters | Returns |
 | ---- | ---------- | ------- |
-| `list_datasources` | — | `[{ id, name, kind, target, readOnly }]` |
+| `list_datasources` | — | `[{ id, name, kind, target, readOnly, group }]` — `group` is `""` for a source no group names |
 | `list_tables` | `datasource?`, `schema?`, `limit?` | `{ datasource, tables: [{ schema, name, type }], schemas: [string], truncated, total }` — every schema the account can read is listed, the engine's own (`pg_catalog`, `dbe_perf`, `mysql`, …) included, so narrow with `schema` when browsing; `limit` defaults to 500 (capped by `DB_MCP_MAX_TABLES`) |
 | `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` |
 | `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, stats, cost, createdAt, updatedAt }], counts, total, truncated }` |
@@ -260,19 +261,89 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `preview_aliases` | `scene_id`, `value`, `datasource?`, `limit=10` | `{ value, keys: [{ alias, table, column, type, hits, samples, ms, truncated, warning }] }` — trial-runs a saved scene's business keys against the live catalog without saving anything; `hits` is a bounded equality count for `value`, `samples` a few real column values, and `warning` covers a stale column, disagreeing type families, a value the column cannot hold and 0 hits; samples and hit counts never reach the audit log. A draft preview passes `aliases` and `tables` together — aliases without `tables` is refused, because the columns cannot be checked without knowing which tables are on screen |
 | `sample_rows` | `table`, `datasource?`, `limit=20`, `schema?` | `{ columns, rows, rowCount, truncated }`; `limit` defaults to the panel's `limits.sampleRows` |
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
+| `execute_sql_many` | `sql`, `datasources?`, `group?`, `max_rows?`, `full_text?`, `merge?`, `order_by?`, `confirm_no_transaction?` | `{ ok, sql, sources: [{ datasource: { id, name, kind, readOnly, target }, ok, columns, rows, rowCount, truncated, elapsedMs, affectedRows? } \| { datasource, ok: false, error: { code, message, hint? } }], failed, changed, partial, merged, mergeSkipped, elapsedMs }` — one statement on each named source, in parallel; every source answers for itself and one failure does not fail the call; `merged` is `{ columns, rows, rowCount, truncated, partial, order }` or `null`; see below |
 | `explain_query` | `sql`, `datasource?` | `{ sql, plan }` (engine-specific text) |
 | `get_ddl` | `table`, `datasource?`, `schema?` | `{ ddl, source: 'sqlite_master' \| 'columns' }` |
 | `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
-`session_scope` is not an MCP tool: the Host registers it next to the twenty bridged
-ones so a conversation can narrow itself. While a limit is saved for the calling
-conversation, `list_datasources` only returns the allowed rows, a call that names
-another source fails with `user_error`, and a call that omits `datasource` either
-picks the single allowed row or asks for one. `test_connection` cannot be used with
-an inline `kind` + `config` while a limit is active, because that would sidestep the
-check. Conversations without an entry — and entries with an empty list — keep access
-to everything.
+`session_scope` is not an MCP tool: the Host registers it next to the twenty-two bridged
+ones, so the model sees twenty-three tools and a conversation can narrow itself. While a
+limit is saved for the calling conversation, `list_datasources` only returns the allowed
+rows, a call that names another source fails with `user_error`, and a call that omits
+`datasource` either picks the single allowed row or asks for one. `test_connection`
+cannot be used with an inline `kind` + `config` while a limit is active, because that
+would sidestep the check. Conversations without an entry — and entries with an empty
+list — keep access to everything.
+
+### Multi-source runs
+
+`execute_sql_many` is `execute_sql` for a fan-out: one statement, one connection per
+named source, all at once. The sources are named with `datasources` (ids from
+`list_datasources`) or with `group` (that tool returns each source's `group`, `""` for
+a source no group names), and a `datasources` list wins when both are sent. There is
+no "all sources" mode: a call that names nothing is refused with `a multi-source run
+must name its sources`, because the convenient default is the one that writes to a
+database nobody meant to touch. A group no source carries is refused with the labels
+that do exist, a declared but empty group is refused too, and repeated ids collapse to
+one. The cap is 16 sources per call (`MAX_FANOUT`); past that it is a batch job
+wearing a query's clothes. At most eight connections are open at a time
+(`MAX_PARALLEL`), so a wide fan-out does not reach every shard as a load spike.
+
+The statement is admitted once, before any connection opens, so a refusal costs no
+sockets: one statement per call, exactly as `execute_sql`, with the same wording for
+the refusal. A statement that only reads then runs with no further ceremony,
+whatever the sources are. A statement that changes data is the interesting case. On
+**one** named source it goes through that source's own gates in `execute_sql`'s
+order — the global write switch, that source's `readOnly` flag, and `allowDdl` for
+DDL — so a fan-out that names one source behaves exactly like the source's own tool.
+Across **several** it is refused unless `confirm_no_transaction: true`: there is no
+cross-database transaction, so one shard can commit what another refuses, and no
+rollback reaches the half that landed. The flag is the caller's assertion rather
+than a check — the server's own rule is only that a changing statement on more than
+one source does not run without it, and it is ignored when it is not needed.
+
+Then each source answers for itself, and a source that fails does not fail the call:
+it comes back as `{ datasource, ok: false, error }` inside `sources[]` and its id is
+listed in `failed[]`, while the shards that answered keep their rows. `ok` is false
+only when nothing answered at all — then `mergeSkipped` is `no source answered` and
+`error.message` joins every shard's message. A successful source card is
+`{ datasource, ok, columns, rows, rowCount, truncated, elapsedMs }`, plus
+`affectedRows` for a write. `changed` says whether the statement wrote, and the
+top-level `partial` is true only for a half-applied write: `changed` and at least one
+source failed.
+
+`max_rows` caps each source's list, not the total — it falls back to the panel's
+`maxRows` setting and is bounded by the hard limit (`DB_MCP_MAX_ROWS_HARD`, 2000) the
+way `execute_sql` is. The merged table has its own cap of that same hard limit, applied
+after stacking, and reports it as `merged.truncated`.
+
+With `merge` on — the default, and `merge: false` leaves `merged` and `mergeSkipped`
+both null because nothing was skipped, the caller said not to — `merged` is one table
+from every source that answered: `{ columns, rows, rowCount, truncated, partial,
+order }`. Rows are stacked in source order and **never deduplicated**: two shards of
+one schema legitimately hold different rows, and a merge that dropped them would answer
+a different question. Only sources whose column lists agree are stacked, compared by
+position and case-insensitively (`Amount` and `amount` are one schema with different
+handwriting, a second column that means something else is drift); drift yields no
+table and a `mergeSkipped` naming both sides. A statement that changes data returns
+counts rather than rows, so `mergeSkipped` says `a statement that changes data
+returns no rows to merge` instead of leaving the silence to be inferred.
+
+`order_by` sorts the merged table and only the merged table: a list of column names,
+`"col"` ascending and `"-col"` descending, matched case-insensitively, with NULLs
+last in both directions. A name the merged table does not hold is a `user_error`
+listing the ones it does. `merged.order` echoes the keys actually applied, and
+`merged.partial` is the table's own flag, deliberately wider than the top-level one:
+it means *this is not the whole answer* — some source failed, one source's list was cut
+at `max_rows`, or the merged table itself hit its own cap.
+
+One thing this is not: **a distributed query.** Each statement runs independently on
+its shard, so a `limit` written inside the SQL applies per shard, not to the merged
+result, and `count(*)` comes back as one count per shard which the caller has to add
+up. The merge is a concatenation done after the fact, not a coordinator's plan; when
+the question needs one total, aggregate outside the fan-out or ask the shards and sum
+them yourself.
 
 Failures come back as `{ ok: false, error: { code, message, hint? } }` with
 
@@ -881,7 +952,11 @@ find, and reporting zero is the correct answer for it, not a failure.
 
 ### The panel pages
 
-The panel has two pages that talk to the graph, and neither of them accepts SQL:
+The panel's graph pages take no statement of their own: **Relations** asks the fixed
+graph questions through fixed routes, and **Trace** takes a value rather than SQL — the
+statements behind both are built server-side from the graph and bound there. The one
+page in the panel where the statement is yours is the **SQL** tab;
+[Multi-source runs](#multi-source-runs) is its contract.
 
 - **Relations** (data source level) lists the edges of one data source with a
   status chip, the source (`fk` / `manual` / `inferred` / `audit_mined`) and the
@@ -1124,6 +1199,10 @@ walk is one click away.
 ```json
 {"at":"2026-11-08T06:20:28.000Z","tool":"mcp__db__execute_sql","datasource":"pg-demo","ok":true,"ms":41,"rows":3,"sql":"select id, name from customers order by id","client":"dsh-agent"}
 ```
+
+A multi-source call (`mcp__db__execute_sql_many`) writes the same line with `sources`
+— the list of ids it named — in place of the single `datasource`, and `rows` carries
+the merged count (the sum, when every source reported one).
 
 The writer is the Python process that ran the call. `DB_MCP_AUDIT=1` in the child's
 environment marks it as the one owning the file: the Host sets it for its HTTP child, and

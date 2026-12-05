@@ -102,6 +102,80 @@ class AuditTest(unittest.TestCase):
         line = audit.entry("execute_sql", {}, 0.0, {"ok": True, "rowCount": 12, "rows": []}, None, now=0)
         self.assertEqual(line["rows"], 12)
 
+    # -- a fan-out call -----------------------------------------------------
+    #
+    # `execute_sql_many` names `datasources` (a list), so `datasource` is None and
+    # the per-source counts live one level down. The whole point of the line is
+    # that this is the one call that can leave several databases changed, so it
+    # has to name them and count them.
+
+    def test_a_fan_out_line_records_the_sources_and_the_merged_count(self):
+        line = audit.entry(
+            "execute_sql_many",
+            {"datasources": ["shard-a", "shard-b"], "sql": "select 1"},
+            0.0,
+            {
+                "ok": True,
+                "sources": [{"ok": True, "rowCount": 3}, {"ok": True, "rowCount": 5}],
+                "merged": {"rowCount": 8},
+            },
+            None,
+            now=0,
+        )
+        self.assertEqual(line["sources"], ["shard-a", "shard-b"])
+        self.assertIsNone(line["datasource"])
+        self.assertEqual(line["rows"], 8)
+
+    def test_a_fan_out_write_sums_the_counts_when_every_source_reports_one(self):
+        line = audit.entry(
+            "execute_sql_many",
+            {"datasources": ["shard-a", "shard-b"], "sql": "update t set a = 1"},
+            0.0,
+            {
+                "ok": True,
+                "sources": [{"ok": True, "affectedRows": 1}, {"ok": True, "affectedRows": 1}],
+                "merged": None,
+            },
+            None,
+            now=0,
+        )
+        self.assertEqual(line["rows"], 2)
+
+    def test_a_fan_out_write_with_one_silent_source_has_no_count(self):
+        # A partial sum pretending to be a total is worse than no number.
+        line = audit.entry(
+            "execute_sql_many",
+            {"datasources": ["shard-a", "shard-b"], "sql": "update t set a = 1"},
+            0.0,
+            {
+                "ok": True,
+                "sources": [
+                    {"ok": True, "affectedRows": 1},
+                    {"ok": False, "error": {"code": "db_error", "message": "down"}},
+                ],
+                "merged": None,
+            },
+            None,
+            now=0,
+        )
+        self.assertNotIn("rows", line)
+
+    def test_a_call_that_names_no_sources_gains_no_sources_key(self):
+        line = audit.entry("list_datasources", {}, 0.0, {"ok": True}, None, now=0)
+        self.assertNotIn("sources", line)
+
+    def test_blank_and_excess_source_names_are_dropped_and_capped(self):
+        line = audit.entry(
+            "execute_sql_many",
+            {"datasources": [" a ", "", "   ", 7] + [f"s{index}" for index in range(30)]},
+            0.0,
+            {"ok": True},
+            None,
+            now=0,
+        )
+        self.assertEqual(line["sources"], ["a"] + [f"s{index}" for index in range(19)])
+        self.assertEqual(len(line["sources"]), audit.MAX_CONFIRM)
+
     def test_result_rows_are_never_written(self):
         line = audit.entry(
             "execute_sql",

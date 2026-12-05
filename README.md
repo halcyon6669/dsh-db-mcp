@@ -169,6 +169,7 @@ for real before you commit the source.
 | `mcp__db__delete_edge` | remove one edge from the graph for good |
 | `mcp__db__sample_rows` | a few rows of a table |
 | `mcp__db__execute_sql` | execute one statement — a query, or a write when that is allowed |
+| `mcp__db__execute_sql_many` | the same statement on several sources at once: one answer per source, plus a merged table |
 | `mcp__db__explain_query` | query plan |
 | `mcp__db__get_ddl` | `CREATE TABLE` statement |
 | `mcp__db__test_connection` | real login, `select 1`, server/user/schema |
@@ -177,8 +178,16 @@ for real before you commit the source.
 `datasource` is required as soon as more than one source is configured: there is no
 default source any more, so a call that names none is refused and the agent asks you
 which one to use. With exactly one source it can be omitted.
-Queries run **in the conversation**; the panel is for managing connections, not a
-SQL console. The **Tools** tab can hide the ones you never use — fewer distractions,
+Queries mostly run **in the conversation**: the agent reads the catalog, the graph and
+your rows there and answers there, and the panel is for managing connections. The one
+page that runs a statement you wrote is the **SQL** tab, and it stays a page rather
+than becoming a console: you tick the sources it may touch, the statement goes to one
+route, and that route hands it to `execute_sql_many` — the same tool the agent calls.
+So the write switches, the row caps and the audit log apply unchanged, and a statement
+that changes data on more than one source is refused until you confirm you know those
+sources share no transaction — because there is none: if one shard commits and another
+refuses, the committed half stays, and the answer says `partial`.
+The **Tools** tab can hide the ones you never use — fewer distractions,
 smaller tool list in the model's context. The same tab picks how long text cells
 are rendered into the model: `Auto` keeps a head/tail fragment of cells longer than
 200 characters, `Full` returns them untouched. Rows are never discarded, only the
@@ -230,8 +239,11 @@ target column has no index and whose table looks large is not run: that step com
 back asking whether to scan the whole table, and every refused step is listed together
 with a checkbox each, so one answer covers them all — the smallest table is ticked for
 you, and only what you tick is run (`confirm_slow` names those joins). A scan that
-hits the statement timeout comes back marked unfinished instead of empty. Neither page
-accepts SQL; the statements come from the graph and are bound server-side.
+hits the statement timeout comes back marked unfinished instead of empty. The Trace
+and Scenes pages accept no SQL of their own; their statements come from the graph and
+are bound server-side. The **SQL** tab is the one place a statement is yours — see
+[the reference's multi-source section](docs/reference.md#multi-source-runs) for what
+that call does with it.
 
 ## Trace by value, and scenes
 
@@ -265,11 +277,15 @@ that finds nothing is visible before the scene is saved.
   route ever returns a password, and the Python child receives a short environment
   allowlist rather than the whole DSH environment.
 - **Every tool call is audited** to `logs/audit.jsonl` — tool, source, duration, row
-  count, SQL. Result rows are never logged.
-- **The panel accepts no SQL.** The Trace and Scenes pages run read-only queries
-  through server-side tools (`trace_by_key`, `list_scenes`, `list_edges` and catalog
-  reads); every statement is built from the graph and bound server-side. The
-  structure browser only forwards `list_tables` and `describe_table`.
+  count, SQL — a multi-source call names its `sources` list and reports the merged row
+  count (or the sum, when every source reported one). Result rows are never logged.
+- **One page runs your statement, and it obeys every gate above.** The **SQL** tab is
+  the exception to "the panel builds the statements for you": you paste one statement,
+  tick the sources it may run on, and the single route behind the page hands it to
+  `execute_sql_many` — the tool the agent uses, with the same switches, row caps and
+  audit. Nothing here is a second, looser SQL path. The Trace and Scenes pages still
+  run no SQL of their own: their statements are built from the graph and bound
+  server-side. The structure browser only forwards `list_tables` and `describe_table`.
 
 ## Documentation
 

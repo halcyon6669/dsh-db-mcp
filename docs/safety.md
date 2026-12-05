@@ -129,6 +129,39 @@ when a stored password cannot be decrypted (*stored password unreadable* on the
 row) and asks you to type it again. Deleting `secret.key` makes every stored
 password unreadable at once, which is the fastest way to revoke them all.
 
+## The SQL page
+
+The **SQL** tab is the one page where the statement is yours, so it is worth being
+precise about what guards it. It is not a second path with looser rules: the page posts
+to one route, the route forwards a fixed list of fields to `execute_sql_many`, and that
+tool checks the statement in the Python server before a connection opens. The three
+switches apply exactly as they do in the conversation — the global write switch, the
+target source's `readOnly` flag, and `allowDdl` for a statement that changes a schema —
+because it is the same code path, not a parallel one. The panel cannot talk the server
+out of any of them.
+
+Two things about that page do differ from the rest of the panel, and both are
+deliberate. The first is that the write happens on more than one database at once. There
+is no cross-database transaction to lean on: one shard can commit what another refuses,
+and nothing rolls the committed half back. That is why a changing statement across
+several sources is refused until the caller sets `confirm_no_transaction: true`, and
+why the answer carries `partial` when a write landed on some sources and failed on
+others. If you see that flag, the databases are in different states and someone has to
+reconcile them by hand — the panel will not, and cannot.
+
+The second is the consent checkbox itself. It is not a gate the server trusts, and it
+would be a mistake to read it as one: it is a checkbox the *caller* sets, and any client
+of the tool can set the same field. The server's rule is narrower and more honest than
+"a human agreed" — a changing statement on more than one named source does not run
+without that field, and the field is otherwise ignored. What the box buys is that the
+page cannot make that call by accident; what it does not buy is proof that a person
+looked. On a single source there is no box at all, because the source's own switches are
+the whole decision.
+
+None of this reaches the other pages. **Trace**, **Scenes** and **Relations** still build
+their statements server-side from the graph, and the structure browser still forwards
+only `list_tables` and `describe_table` — nothing there became a free-text box.
+
 ## Limiting one conversation
 
 A conversation can be narrowed to a subset of sources. Ask the assistant in plain
@@ -223,7 +256,9 @@ opt-in.
 
 Every MCP tool call appends one JSON line to `<runtime>/logs/audit.jsonl` (0600):
 time, tool, caller, source, duration, row count, the SQL truncated to 2000
-characters, and the error when it failed. Result rows are never logged. The file
+characters, and the error when it failed. A multi-source call carries a `sources`
+array rather than a single `datasource`, and its row count is the merged one (the
+sum, when every source reported one). Result rows are never logged. The file
 rotates to `audit.1.jsonl` at 512 KiB and logging can be switched off with
 `auditLog: false`.
 
