@@ -3030,6 +3030,17 @@ if (typeof SqlPanel !== 'function') {
      through a stub that spells its slots out — the same trick the failure-text
      checks above use. */
   const slotT = (key) => ({ 'code.detail': '{text} — {detail}' })[key] || key
+  /* A paint of the page that costs the file no more than one failed check.
+     `render()` already does this; `sqlPaint` is the same guard with the tree
+     still reachable, for the checks that ask the panel a question rather than
+     assert on one drawing. A throw inside a bare `SqlPanel(...)` takes the rest
+     of the file — every check below it — down with it, and the run reports one
+     crash instead of the failure that caused it. */
+  const sqlPaint = (name, props) => render(`sql page ${name}`, () => SqlPanel(props))
+  const paintTexts = (name, props) => {
+    const tree = sqlPaint(name, props)
+    return tree ? texts(tree) : []
+  }
   const plain = render('sql page', () => SqlPanel({ t, sources: shards }))
   if (plain) {
     const lines = texts(plain)
@@ -3060,7 +3071,7 @@ if (typeof SqlPanel !== 'function') {
     /* An ungrouped source has `group: ''`. An empty span — or a lone dash —
        would claim there is a group whose name is blank, so nothing is drawn.
        Counted inside the pick list only: the page has other hints elsewhere. */
-    const mixed = SqlPanel({
+    const mixed = sqlPaint('mixed groups', {
       t,
       sources: [{ id: 'shard-a', name: 'A', group: 'gauss' }, { id: 'shard-b', name: 'B' }],
     })
@@ -3075,10 +3086,11 @@ if (typeof SqlPanel !== 'function') {
       groupLines.length === 1 && groupLines[0] === 'gauss',
       groupLines.join('|'),
     )
+    const emptyLines = paintTexts('empty registry', { t, sources: [] })
     check(
       'sql page: an empty registry explains what to do first',
-      texts(SqlPanel({ t, sources: [] })).includes('sql.empty'),
-      texts(SqlPanel({ t, sources: [] })).join('|'),
+      emptyLines.includes('sql.empty'),
+      emptyLines.join('|'),
     )
   }
 
@@ -3086,14 +3098,21 @@ if (typeof SqlPanel !== 'function') {
      with two sources ticked and gone with one, whatever is typed. A control that
      appeared and disappeared while typing would be worse than one that is
      simply always there. */
-  const twoTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], statement: 'select 1' })
-  const oneTicked = SqlPanel({ t, sources: shards, ticked: ['shard-a'], statement: 'select 1' })
-  check('sql page: two sources ask for consent', texts(twoTicked).includes('sql.confirmNoTx'), texts(twoTicked).join('|'))
-  check('sql page: one source does not', !texts(oneTicked).includes('sql.confirmNoTx'), texts(oneTicked).join('|'))
+  const twoTicked = sqlPaint('two ticked', {
+    t,
+    sources: shards,
+    ticked: ['shard-a', 'shard-b'],
+    statement: 'select 1',
+  })
+  const oneTicked = sqlPaint('one ticked', { t, sources: shards, ticked: ['shard-a'], statement: 'select 1' })
+  const twoLines = twoTicked ? texts(twoTicked) : []
+  const oneLines = oneTicked ? texts(oneTicked) : []
+  check('sql page: two sources ask for consent', twoLines.includes('sql.confirmNoTx'), twoLines.join('|'))
+  check('sql page: one source does not', !oneLines.includes('sql.confirmNoTx'), oneLines.join('|'))
   check(
     'sql page: the consent line explains itself',
-    texts(twoTicked).includes('sql.confirmNoTxHint'),
-    texts(twoTicked).join('|'),
+    twoLines.includes('sql.confirmNoTxHint'),
+    twoLines.join('|'),
   )
   check(
     'sql page: the consent box is a third checkbox, not a word',
@@ -3104,15 +3123,15 @@ if (typeof SqlPanel !== 'function') {
     'sql page: the typed statement comes back',
     String((collect(twoTicked, (node) => node.type === 'textarea')[0] || { props: {} }).props.value) === 'select 1',
   )
+  const busyTree = sqlPaint('busy', { t, sources: shards, busy: true })
   check(
     'sql page: a busy page says what it is doing and refuses a second run',
-    texts(SqlPanel({ t, sources: shards, busy: true })).includes('sql.running') &&
-      collect(SqlPanel({ t, sources: shards, busy: true }), (node) => node.type === 'button' && node.props.disabled === true)
-        .length > 0,
+    texts(busyTree).includes('sql.running') &&
+      collect(busyTree, (node) => node.type === 'button' && node.props.disabled === true).length > 0,
   )
   check(
     'sql page: a run with nothing ticked is refused before it is sent',
-    texts(SqlPanel({ t, sources: shards, error: t('sql.noSource') })).includes('sql.noSource'),
+    paintTexts('no source', { t, sources: shards, error: t('sql.noSource') }).includes('sql.noSource'),
   )
 
   /* The two outcomes a reader actually meets: one source answered and one did
@@ -3187,8 +3206,14 @@ if (typeof SqlPanel !== 'function') {
      one after another. Without a boundary the second card's id reads as a
      continuation of the first card's numbers. */
   const sourceRule = (source.match(/\.dbmcp-sql-source \{([^}]*)\}/) || [])[1] || ''
-  check('sql page: a source answer is drawn as a block', sourceRule !== '', 'no .dbmcp-sql-source rule')
-  check('sql page: the block has a visible edge', /border: 1px solid/.test(sourceRule), sourceRule)
+  /* The exact token, not merely "some border": a rule that named any colour at
+     all would pass a `/border: 1px solid/` test, and a literal hex would sit
+     beside the theme instead of following it. */
+  check(
+    'sql page: a source answer is edged in the panel border token',
+    /border: 1px solid var\(--dsw-alias-border-l1\)/.test(sourceRule),
+    sourceRule,
+  )
   check('sql page: the block has padding of its own', /padding: /.test(sourceRule), sourceRule)
   const errorRule = (source.match(/\.dbmcp-sql-source\.is-error \{([^}]*)\}/) || [])[1] || ''
   check(
@@ -3266,6 +3291,23 @@ if (typeof SqlPanel !== 'function') {
     const wrong = cases.filter(([typed, want]) => sqlRowCap(typed) !== want)
     check('sql page: a typed row cap lands inside 1..2000', wrong.length === 0, JSON.stringify(wrong))
   }
+  /* The box exists, and typing in it has to reach the page's own owner: a box
+     with no handler is a number the reader can change that changes nothing. */
+  check(
+    'sql page: a typed row cap reaches the page it belongs to',
+    (() => {
+      let typed = null
+      const tree = render('sql page row cap entry', () =>
+        SqlPanel({ t, sources: shards, rows: '2000', onRows: (value) => { typed = value } }),
+      )
+      if (!tree) return false
+      const box = collect(tree, (node) => node.type === 'input' && node.props.type === 'number')[0]
+      if (!box || typeof box.props.onChange !== 'function') return false
+      box.props.onChange({ target: { value: '50' } })
+      return typed === '50'
+    })(),
+    'the row cap box is not wired to the panel',
+  )
   check(
     'sql page: the request sends the clamped cap, not the raw text',
     (() => {
@@ -3756,6 +3798,20 @@ if (typeof SqlPanel !== 'function') {
     const markedHead = heads.filter((node) => node.props['aria-sort'] === 'ascending')
     check('sql page: the sorted header says so to a screen reader', markedHead.length === 1, `${markedHead.length} of ${heads.length}`)
     check('sql page: every header can be clicked', heads.length === 2 && heads.every((node) => typeof node.props.onClick === 'function'), `${heads.length}`)
+    /* A mouse is not the only way to press a header: the cell takes focus, says
+       it is a button, and answers Enter and Space. Removing the keyboard path
+       leaves a sort that half the readers cannot reach. */
+    check(
+      'sql page: every header can be reached by keyboard',
+      heads.length === 2 &&
+        heads.every(
+          (node) =>
+            Number(node.props.tabIndex) === 0 &&
+            node.props.role === 'button' &&
+            typeof node.props.onKeyDown === 'function',
+        ),
+      heads.map((node) => `${node.props.tabIndex}/${node.props.role}`).join(' '),
+    )
     const filterBoxes = collect(sortTree, (node) => node.type === 'input' && String(node.props.className || '').includes('dbmcp-sql-filter'))
     check('sql page: every column has a filter box', filterBoxes.length === 2, `got ${filterBoxes.length}`)
     /* The first row drawn is the one with the smallest `qty` (`1|5`), not the
@@ -3764,11 +3820,19 @@ if (typeof SqlPanel !== 'function') {
     const firstRowCells = collect(sortTree, (node) => node.type === 'td').slice(0, 2)
     const drawn = firstRowCells.map((cell) => String((cell.children || []).join(''))).join('|')
     check('sql page: the table is drawn in the sorted order', drawn === '1|5', drawn)
+    /* Ascending is the arrow the reader sees before they press anything, and it
+       is the one a lost branch is least likely to be noticed missing. */
+    const upArrows = collect(sortTree, (node) => node.props.className === 'dbmcp-sql-arrow')
+    check(
+      'sql page: the ascending arrow points up',
+      upArrows.length === 1 && String((upArrows[0].children || [])[0] || '') === '▲',
+      `${upArrows.length}:${String((upArrows[0] || { children: [] }).children || [])}`,
+    )
   }
   check(
     'sql page: a filtered table says how much of it is showing',
     (() => {
-      const tree = SqlPanel({
+      const tree = sqlPaint('filtered', {
         t: (key) => ({ 'sql.filtered': '{shown} / {total} row(s)' })[key] || key,
         sources: shards,
         result: {
@@ -3788,14 +3852,18 @@ if (typeof SqlPanel !== 'function') {
   )
 
   /* A sort or a filter belongs to the answer it was typed against: the next run
-     brings new rows and new columns. */
+     brings new rows and new columns. The assertion reads the VALUES the setter
+     stores, not merely the names it calls: a setter wired to a no-op keeps the
+     names and still loses the reset. */
   check(
     'sql page: a new answer clears the sort and the filters',
     (() => {
       const setter = source.slice(source.indexOf('const setSqlResult'), source.indexOf('const [sqlBusy'))
-      return /setSqlSort\(/.test(setter) && /setSqlFilters\(/.test(setter)
+      return (
+        /setSqlSort\(\{\s*key:\s*'',\s*descending:\s*false\s*\}\)/.test(setter) && /setSqlFilters\(\{\}\)/.test(setter)
+      )
     })(),
-    'setSqlResult does not reset the view state',
+    'setSqlResult does not reset the view state to its defaults',
   )
 
   /* One result, drawn under whatever sort the page holds — the fixture the
@@ -3819,7 +3887,7 @@ if (typeof SqlPanel !== 'function') {
      to store. A cycle that never runs is a cycle nothing checks. */
   const clickSort = (name, startSort) => {
     let asked = null
-    const tree = SqlPanel({
+    const tree = sqlPaint(`sort click ${name}`, {
       t,
       sources: shards,
       result: sortableAnswer,
@@ -3828,6 +3896,7 @@ if (typeof SqlPanel !== 'function') {
         asked = next
       },
     })
+    if (!tree) return null
     const head = collect(tree, (node) => node.type === 'th').find(
       (node) => String((node.children || [])[0] || '') === name,
     )
@@ -3839,6 +3908,70 @@ if (typeof SqlPanel !== 'function') {
   const descClick = ascClick ? clickSort('qty', ascClick) : null
   const backClick = descClick ? clickSort('qty', descClick) : null
   const otherClick = descClick ? clickSort('id', descClick) : null
+
+  /* The same cycle, pressed with a key instead of a mouse. `pressSort` renders
+     and fires `key` on the header, so a handler that checks the wrong key or
+     calls nothing at all comes back as a missing answer rather than as a test
+     that never ran. */
+  const pressSort = (name, key, startSort) => {
+    let asked = null
+    const tree = sqlPaint(`sort key ${key === ' ' ? 'space' : key} ${name}`, {
+      t,
+      sources: shards,
+      result: sortableAnswer,
+      sort: startSort,
+      onSort: (next) => {
+        asked = next
+      },
+    })
+    if (!tree) return null
+    const head = collect(tree, (node) => node.type === 'th').find(
+      (node) => String((node.children || [])[0] || '') === name,
+    )
+    if (!head || typeof head.props.onKeyDown !== 'function') return null
+    let prevented = false
+    head.props.onKeyDown({ key, preventDefault: () => { prevented = true } })
+    return { asked, prevented }
+  }
+  const enterPress = pressSort('qty', 'Enter', { key: '', descending: false })
+  const spacePress = pressSort('qty', ' ', enterPress ? enterPress.asked : null)
+  const otherKeyPress = pressSort('qty', 'ArrowDown', { key: '', descending: false })
+  check(
+    'sql page: Enter on a header sorts it, like a click',
+    enterPress && enterPress.asked && enterPress.asked.key === 'c:qty' && enterPress.asked.descending === false,
+    JSON.stringify(enterPress),
+  )
+  check(
+    'sql page: Space on a header cycles the sort too',
+    spacePress && spacePress.asked && spacePress.asked.key === 'c:qty' && spacePress.asked.descending === true,
+    JSON.stringify(spacePress),
+  )
+  /* The page keeps its own key handling for other keys; a header that swallowed
+     an arrow key and prevented its default would trap the reader in the cell. */
+  check(
+    'sql page: other keys are left alone by a header',
+    otherKeyPress && otherKeyPress.asked === null && otherKeyPress.prevented === false,
+    JSON.stringify(otherKeyPress),
+  )
+  /* The plain per-source table passes no `onSort`, and a focusable cell that
+     does nothing is worse than a cell that never said it was a button. That
+     table is drawn only when there is nothing to merge (`ownRows: !merged`). */
+  check(
+    'sql page: a table that cannot sort is not focusable',
+    (() => {
+      const perSource = sqlPaint('per source', {
+        t,
+        sources: shards,
+        ticked: ['shard-a'],
+        result: { ...sortableAnswer, merged: null },
+      })
+      if (!perSource) return false
+      const heads = collect(perSource, (node) => node.type === 'th')
+      return heads.length > 0 && heads.every((node) => node.props.tabIndex === undefined && node.props.role === undefined)
+    })(),
+    'a header claims to be a button but cannot sort',
+  )
+
   check(
     'sql page: the first click on a header sorts it ascending',
     ascClick && ascClick.key === 'c:qty' && ascClick.descending === false,
@@ -3892,6 +4025,13 @@ if (typeof SqlPanel !== 'function') {
      thing that says so, so it has to appear when the merge was cut and stay
      silent when it was not. */
   const countT = (key) => ({ 'sql.totalRows': '{n} row(s) in total', 'audit.rows': '{n} row(s)' })[key] || key
+  /* `partial` is the merged table's own flag, and `merge_rows` sets it from
+     exactly two things: this table was cut at `merge_limit`, or a source that
+     answered was itself cut at `max_rows` (`server/aggregate.py`:
+     `"partial": truncated or any(item.get("truncated") ...) or ...`). A cut
+     table that reported `partial: false` is a combination the server cannot
+     produce — a fixture nobody could receive proves nothing about the page — so
+     every cut case here carries the `partial` the server would have sent. */
   const cutAnswer = (truncated) => ({
     ok: true,
     changed: false,
@@ -3900,22 +4040,61 @@ if (typeof SqlPanel !== 'function') {
       { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated, elapsedMs: 1 },
     ],
     failed: [],
-    merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, stackedTotal: 700, truncated, partial: false, order: [] },
+    merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, stackedTotal: 700, truncated, partial: truncated, order: [] },
     mergeSkipped: null,
     elapsedMs: 1,
   })
+  const cutLines = (cut) => paintTexts('cut merge', { t: countT, sources: shards, result: cutAnswer(cut) })
   check(
     'sql page: a cut merged table says how many rows there were',
-    texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(true) })).some((line) =>
-      line.includes('700 row(s) in total'),
-    ),
-    texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(true) })).join(' / '),
+    cutLines(true).some((line) => line.includes('700 row(s) in total')),
+    cutLines(true).join(' / '),
+  )
+  /* The state the server really sends for a cut merge, pill and all: the count
+     says how much is showing and the pill says it is not the whole answer. A
+     page that swapped the two — or dropped one of them — would still pass the
+     sentence check above. */
+  check(
+    'sql page: a cut merge also carries its partial pill',
+    cutLines(true).some((line) => line.includes('sql.partial')),
+    cutLines(true).join(' / '),
   )
   check(
     'sql page: a whole merged table claims no total it does not have',
-    !texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(false) })).some((line) =>
-      line.includes('in total'),
-    ),
+    !cutLines(false).some((line) => line.includes('in total')),
+  )
+
+  /* Nothing populates `merged.order` any more: the panel has no control that
+     asks for one, and the server answers `order: []`. A hint that prints a list
+     nothing fills is a line that can only ever be null, so it is gone — and this
+     stays red if it comes back, because the reader would get a comma list of
+     columns the table is not in fact sorted by. */
+  check(
+    'sql page: the merged header prints no sort it was not given',
+    (() => {
+    const tree = sqlPaint('merged with an order', {
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ...sortableAnswer,
+        merged: { columns: ['id'], rows: [[1]], rowSources: ['shard-a'], rowCount: 1, stackedTotal: 1, truncated: false, partial: false, order: ['zzorder'] },
+      },
+    })
+      return !tree || !texts(tree).join(' ').includes('zzorder')
+    })(),
+    'the panel printed an order list nothing fills',
+  )
+  /* The truncation suffix sits in the branch that renders an ok answer only, so
+     repeating `entry.ok === true` beside it asks a question already answered. */
+  check(
+    'sql page: the truncation suffix checks only what is still in doubt',
+    (() => {
+      const answer = source.slice(source.indexOf('function SqlSourceAnswer'), source.indexOf('function tableCell'))
+      const line = (answer.match(/const cut = [^\n]*/) || [''])[0]
+      return /entry\.truncated === true/.test(line) && !/entry\.ok/.test(line)
+    })(),
+    (source.slice(source.indexOf('function SqlSourceAnswer'), source.indexOf('function tableCell')).match(/const cut = [^\n]*/) || [''])[0],
   )
 
   /* The question the reader asked the page: which row came from which library.
@@ -3947,6 +4126,31 @@ if (typeof SqlPanel !== 'function') {
     const heads = collect(mergedTree, (node) => node.type === 'th')
     check('sql page: the provenance column has a header', heads.length === 3, `got ${heads.length}`)
     check('sql page: the provenance header is named', texts(mergedTree).includes('sql.source'))
+    /* The provenance column is a column like the others: it sorts and it filters,
+       because "show me only what shard-b said" is the question this column
+       exists to answer. A header that drew the label but no handler would leave
+       the reader able to see the source and unable to act on it. */
+    check(
+      'sql page: the provenance header sorts, filters and takes focus like the others',
+      heads.length === 3 &&
+        heads.every(
+          (node) =>
+            typeof node.props.onClick === 'function' &&
+            typeof node.props.onKeyDown === 'function' &&
+            Number(node.props.tabIndex) === 0 &&
+            node.props.role === 'button',
+        ),
+      heads.map((node) => `${node.props.tabIndex}/${node.props.role}/${typeof node.props.onClick}`).join(' '),
+    )
+    const mergedFilters = collect(
+      mergedTree,
+      (node) => node.type === 'input' && String(node.props.className || '').includes('dbmcp-sql-filter'),
+    )
+    check(
+      'sql page: the provenance column has a filter box of its own',
+      mergedFilters.length === 3,
+      `got ${mergedFilters.length} of ${heads.length} headers`,
+    )
     const tags = collect(mergedTree, (node) => /^dbmcp-src-tag /.test(String(node.props.className || '')))
     check('sql page: every merged row carries its source', tags.length === 3, `got ${tags.length}`)
     check(
@@ -3975,9 +4179,32 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* Five aliases exist and no sixth hue does, so the sixth source wraps. The
+     page draws whichever tints this hands back, which means the wrap and the
+     "first occurrence wins" rule are only ever proven here: a table cannot show
+     that two different ids were given the same colour by accident. */
+  const { sqlSourceTints } = mod.__test
+  check(
+    'sql page: tints wrap at five and a repeat keeps its first colour',
+    (() => {
+      if (typeof sqlSourceTints !== 'function') return false
+      const ids = ['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g']
+      const tints = sqlSourceTints({
+        sources: ids.map((id) => ({ datasource: { id }, ok: true, columns: [], rows: [] })),
+      })
+      return JSON.stringify(tints) === JSON.stringify({ a: 1, b: 2, c: 4, d: 5, e: 1, f: 2, g: 3 })
+    })(),
+    JSON.stringify(
+      typeof sqlSourceTints === 'function'
+        ? sqlSourceTints({
+            sources: ['a', 'b', 'a', 'c', 'd', 'e', 'f', 'g'].map((id) => ({ datasource: { id } })),
+          })
+        : null,
+    ),
+  )
+
   /* Ticked two, answered one: a column of identical ids is noise, and the
-     reader can already see the single card above the table. */
-  const oneSourceMerged = SqlPanel({
+     reader can already see the single card above the table. */  const oneSourceMerged = sqlPaint('one source merged', {
     t,
     sources: shards,
     ticked: ['shard-a', 'shard-b'],
@@ -4000,7 +4227,7 @@ if (typeof SqlPanel !== 'function') {
 
   /* A result from before this change has no `rowSources`; the page must draw the
      table it did before rather than falling over on a missing array. */
-  const oldMerged = SqlPanel({
+  const oldMerged = sqlPaint('no provenance', {
     t,
     sources: shards,
     result: {
