@@ -15,8 +15,9 @@ client.js           browser half, generated from client.parts/ — do not edit d
 client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
 locale/{en,zh}.json package metadata (title/description) shown by the plugin card
-server/main.py      FastMCP server: twenty tools
+server/main.py      FastMCP server: twenty-two tools
 server/engines.py   per-engine connect / introspect / query / DDL
+server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
 server/writes.py    write guard: refuses DDL unless the source's allowDdl switch is on
 server/secretbox.py opens the envelopes written by src/secretbox.js
 server/store.py     reads the registry written by the Host

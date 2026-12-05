@@ -1280,7 +1280,7 @@ check(
     /HTTP endpoint still sees every tool/.test(source) &&
     /接入 HTTP 端点的客户端仍然能看到全部工具/.test(source),
 )
-/* Six headings and twenty-one rows is a page you scroll rather than read. A
+/* Six headings and twenty-two rows is a page you scroll rather than read. A
    folded group keeps its switch, its name and its count — those are what a
    reader checks without opening it — and drops only the rows. Folding is a
    browser preference, never a Host setting, so it lives in the panel store. */

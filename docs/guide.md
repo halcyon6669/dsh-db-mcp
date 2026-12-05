@@ -355,6 +355,34 @@ neither are writes on a source that is not read-only. The only per-source choice
 whether it may change the shape of the database — see
 *[DDL](safety.md#ddl)*.
 
+## Running one statement on several sources
+
+The **SQL** tab is the one page that runs a statement you wrote, and it exists for the
+question that spans shards: the same schema on several databases, one query each. Tick
+the sources in the list — **Tick all** and **Tick none** are there for the wide case,
+and the button stays disabled until at least one is ticked, because there is no "all
+sources" default that could run somewhere you did not mean. Type the statement in the
+box and, if you want the merged rows sorted, a key or two in *Sort the merged rows*
+(`col` ascending, `-col` descending, NULLs last either way). Press **Run on the
+ticked sources**.
+
+Read the answer in two passes. First the cards, one per source: its id, how many rows
+came back or how many it changed, how long it took, and on a failure the error where
+that source is — a shard that refused does not turn the others into an error. Then the
+merged table, which stacks every source whose columns line up and is labelled `partial`
+when it is not the whole answer (a source failed, one list was cut at the row cap, or
+the merged rows themselves hit their cap). When there is no table at all the page says
+**No merged table** and gives the reason, which is usually drift: the shards did not
+return the same columns. If you ticked more than one source and the statement changes
+data, a checkbox appears first — *I know these sources share no transaction* — and the
+run is refused until it is ticked, because each shard commits on its own and a failure
+leaves the rest changed with nothing to roll them back.
+
+One thing the page cannot do for you: it is not a distributed query. A `limit` in the
+statement applies per shard, and `count(*)` comes back as one count per source, so a
+total has to be added up outside the merge. See
+*[multi-source runs](reference.md#multi-source-runs)* for the whole contract.
+
 ## Scanning a Spring Boot project
 
 The **Relations** page has three ways to fill the graph, and the third one reads
