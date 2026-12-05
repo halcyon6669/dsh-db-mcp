@@ -1610,6 +1610,34 @@ def _ssl_shim() -> None:
     ssl.wrap_socket = wrap_socket
 
 
+def _gauss_command_tag(result):
+    """Tell py_opengauss' two result shapes apart: `(is_command, count)`.
+
+    `Statement.__call__` in `py_opengauss/driver/pq3.py` returns two different
+    things, and they must not be confused:
+
+        no result set  ->  a two-item tuple `(command tag, count)`
+                           ('UPDATE', 1), ('UPDATE', 0), ('CREATE TABLE', None)
+        result set     ->  a `list` of row tuples
+
+    So the distinction is the *top-level container*, not the element type: a
+    read's rows are tuples as well, but the read itself comes back as a list.
+    Reading it off the shape rather than off the SQL is deliberate — the tag is
+    what the server actually executed, and a statement can change plan between
+    the parse we saw and the one the server ran.
+
+    The tag's count is the number of rows the statement touched, or `None` when
+    the tag carries no count (`CREATE TABLE`, `DROP TABLE`). A count that is not
+    an integer is treated as "no count" rather than guessed at.
+    """
+    if isinstance(result, tuple) and len(result) == 2 and isinstance(result[0], str):
+        count = result[1]
+        if isinstance(count, bool) or not isinstance(count, (int, type(None))):
+            return True, None
+        return True, count
+    return False, None
+
+
 class _GaussCursor:
     """A DB-API cursor over py_opengauss' native statement API.
 
@@ -1647,9 +1675,18 @@ class _GaussCursor:
         statement = self._connection.prepare(self._rewrite(sql, len(values)))
         result = statement(*values)
         names = list(getattr(statement, "column_names", None) or [])
-        self._rows = list(result or [])
+        is_command, affected = _gauss_command_tag(result)
         self._index = 0
-        self.rowcount = len(self._rows)
+        if is_command:
+            # A write has no result set: `_rows` stays empty so nothing reads a
+            # counter as a row, and `rowcount` carries the tag's own count.
+            # `-1` means "the tag had no count", which `_affected_rows` turns
+            # into no `affectedRows` at all rather than a made-up zero.
+            self._rows = []
+            self.rowcount = -1 if affected is None else affected
+        else:
+            self._rows = list(result or [])
+            self.rowcount = len(self._rows)
         self.description = (
             [(name, None, None, None, None, None, None) for name in names] if names else None
         )

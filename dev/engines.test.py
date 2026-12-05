@@ -2304,6 +2304,128 @@ class GaussPlumbing(unittest.TestCase):
         self.assertEqual(rewrite("where a = %s and b = %s", 1), "where a = %s and b = %s")
 
 
+class _GaussTagNode:
+    """Answers `prepare(sql)(*params)` the way `py_opengauss` really does.
+
+    `Statement.__call__` in `py_opengauss/driver/pq3.py` returns a two-item
+    tuple `(command tag, count)` for a statement with no result set, and a
+    plain `list` of rows for one with a result set. `column_names` is an
+    attribute of the statement either way. Measured on a real openGauss source:
+
+        update ledger ... where id = 1   ->  ('UPDATE', 1)
+        create table ...                 ->  ('CREATE TABLE', None)
+        select id, account_no ...        ->  [(1, 'A-100'), (2, 'A-100'), ...]
+    """
+
+    def __init__(self, result, columns=()):
+        self._result = result
+        self._columns = list(columns)
+        self.executed: list[str] = []
+        self.closed = False
+
+    def prepare(self, sql: str):
+        raw = self
+
+        def statement(*params):
+            raw.executed.append(sql)
+            if isinstance(raw._result, Exception):
+                raise raw._result
+            return raw._result
+
+        statement.column_names = list(raw._columns)
+        return statement
+
+    def execute(self, sql: str):
+        self.executed.append(sql)
+
+    def close(self):
+        self.closed = True
+
+
+class GaussCommandTagCounts(unittest.TestCase):
+    """A write on openGauss reports the count the driver put in its tag.
+
+    The bug this guards against: `_GaussCursor.execute` did
+    `self._rows = list(result or [])` and then `rowcount = len(self._rows)`.
+    A write's result is `('UPDATE', 1)`, so `list()` made it two "rows" and
+    every write -- an update touching one row, one touching none, and a
+    single-row insert -- reported `affectedRows: 2`.
+    """
+
+    def setUp(self):
+        # The global write switch is read on every call. A settings file in the
+        # real runtime directory would override the variable below, so the suite
+        # points at an empty one and lets the fallback grant the write.
+        self._saved_write = os.environ.get("DB_MCP_ALLOW_WRITE")
+        self._saved_runtime = os.environ.get("DB_MCP_RUNTIME")
+        os.environ["DB_MCP_ALLOW_WRITE"] = "1"
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        for name, saved in (
+            ("DB_MCP_ALLOW_WRITE", self._saved_write),
+            ("DB_MCP_RUNTIME", self._saved_runtime),
+        ):
+            if saved is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = saved
+        self.tmp.cleanup()
+
+    def run_write(self, result, sql: str, columns=(), **kwargs):
+        # `columns` is what the statement reports for a result set; a write
+        # reports none, which is how `_rows` knows to return no columns.
+        raw = _GaussTagNode(result, columns=columns)
+        out = engines.execute_sql(profile("gauss", **kwargs), engines._GaussConnection(raw), sql, 200)
+        return raw, out
+
+    def test_a_gauss_write_reports_the_count_the_driver_gave_it(self):
+        for count in (1, 0):
+            with self.subTest(count=count):
+                # Zero is a real answer -- "this touched nothing" -- not "unknown".
+                raw, result = self.run_write(
+                    ("UPDATE", count), "update ledger set amount = amount + 0 where id = 1"
+                )
+                self.assertEqual(result["affectedRows"], count)
+                self.assertEqual(result["rows"], [], "a write has no result set")
+                self.assertIn("COMMIT", raw.executed, "the write was still committed")
+
+    def test_a_gauss_write_with_no_count_omits_affected_rows(self):
+        raw, result = self.run_write(("CREATE TABLE", None), "create table demo_items (id int)", allow_ddl=True)
+        self.assertNotIn("affectedRows", result, "an unknown count must not be reported as a number")
+        self.assertEqual(result["rows"], [])
+        self.assertIn("COMMIT", raw.executed)
+
+    def test_a_gauss_read_still_counts_its_rows(self):
+        rows = [(1, "A-100"), (2, "A-100"), (3, "B-200")]
+        raw = _GaussTagNode(rows, columns=["id", "account_no"])
+        cursor = engines._GaussCursor(raw)
+        cursor.execute("select id, account_no from ledger order by id")
+        self.assertEqual(cursor.rowcount, 3)
+        self.assertEqual([column[0] for column in cursor.description], ["id", "account_no"])
+        self.assertEqual(list(cursor), rows)
+
+        raw, result = self.run_write(
+            rows, "select id, account_no from ledger order by id", columns=["id", "account_no"]
+        )
+        self.assertEqual(result["rowCount"], 3)
+        self.assertEqual(result["columns"], ["id", "account_no"])
+        self.assertNotIn("affectedRows", result, "a read reports no affectedRows")
+
+    def test_a_gauss_delete_reports_its_own_count(self):
+        # Deliberately not only 2: `len(('DELETE', 2))` is also 2, so a count
+        # equal to the tuple's length could not tell "read the tag" from
+        # "counted the tuple". 7 can only have come out of the tag.
+        for count in (2, 7):
+            with self.subTest(count=count):
+                raw, result = self.run_write(
+                    ("DELETE", count), "delete from ledger where id in (950, 951)"
+                )
+                self.assertEqual(result["affectedRows"], count)
+
+
 @unittest.skipIf(HAS_NATIVE_WRAP_SOCKET, "this interpreter still ships ssl.wrap_socket")
 class SslShim(unittest.TestCase):
     """The replacement for `ssl.wrap_socket`, which Python 3.12 removed.
