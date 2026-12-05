@@ -709,6 +709,7 @@ window.__ModuleLoader__.load({
         'sql.failed': 'failed',
         'sql.truncated': '(truncated)',
         'sql.merged': 'Merged rows',
+        'sql.source': 'Source',
         'sql.partial': 'partial',
         'sql.halfApplied': '{failed} of {total} source(s) did not apply the change',
         'sql.skipped': 'No merged table',
@@ -1568,6 +1569,7 @@ window.__ModuleLoader__.load({
         'sql.failed': '失败',
         'sql.truncated': '（已截断）',
         'sql.merged': '合并结果',
+        'sql.source': '来源',
         'sql.partial': '部分',
         'sql.halfApplied': '{failed}/{total} 个数据源没有应用这次改动',
         'sql.skipped': '没有合并表',
@@ -4447,6 +4449,27 @@ window.__ModuleLoader__.load({
         font-size: 11px;
         font-weight: 400;
       }
+      /* Five tints, five aliases: the panel has no sixth hue, and a literal hex
+         would stop following the theme. The dot carries the colour and the id
+         carries the identity, so a repeated tint costs nothing. */
+      .dbmcp-src-1 { color: var(--dsw-alias-brand-primary); }
+      .dbmcp-src-2 { color: var(--dsw-alias-state-success-primary); }
+      .dbmcp-src-3 { color: var(--dsw-alias-state-warn-primary); }
+      .dbmcp-src-4 { color: var(--dsw-alias-state-error-primary); }
+      .dbmcp-src-5 { color: var(--dsw-alias-state-idle-primary); }
+      .dbmcp-src-tag {
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
+      }
+      .dbmcp-src-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        margin-right: 5px;
+        border-radius: 50%;
+        background: currentColor;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
@@ -5891,6 +5914,26 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * The tint each source wears, as `dbmcp-src-<n>` with n in 1..5.
+     *
+     * The index is the source's place in `result.sources`, so a source keeps the
+     * same tint for the length of one answer and a table that gained or lost a
+     * source in the tick boxes renumbers in a way the cards above already show.
+     * Five aliases exist and no sixth hue does: the sixth source wraps to 1, and
+     * since the id is printed beside the dot, a repeated colour still names the
+     * source rather than standing in for it.
+     */
+    function sqlSourceTints(result) {
+      const answers = result && Array.isArray(result.sources) ? result.sources : []
+      const tints = {}
+      answers.forEach((answer, at) => {
+        const id = answer && answer.datasource ? String(answer.datasource.id || '') : ''
+        if (id && !(id in tints)) tints[id] = (at % 5) + 1
+      })
+      return tints
+    }
+
+    /**
      * A plain table of strings, for the tables the SQL page draws.
      *
      * Every body cell goes through `tableCell` because a cell is whatever JSON
@@ -5966,15 +6009,22 @@ window.__ModuleLoader__.load({
             : null,
         )
       /* The provenance cell is drawn only when the caller handed over the ids —
-         no caller does yet — and its tint is the caller's own colour for that
-         source rather than something this file invents. A source with no tint
+         only the merged table does — and its tint is the caller's own colour for
+         that source rather than something this file invents. The dot is what
+         carries the colour and the id sits beside it, so the cell still reads as
+         a name for anyone who cannot tell the hues apart. A source with no tint
          gets the bare tag: `dbmcp-src-` with nothing after it would name a
          colour that does not exist. */
       const sourceCell = (at) => {
         const id = String(sourceIds[at] || '')
         const tints = props.sourceTints && typeof props.sourceTints === 'object' ? props.sourceTints : {}
-        const tint = tints[id] ? ` dbmcp-src-${tints[id]}` : ''
-        return h('td', { key: 'source' }, h('span', { className: `dbmcp-src-tag${tint}` }, id))
+        const num = tints[id]
+        const tint = Number.isInteger(num) && num >= 1 && num <= 5 ? num : 1
+        return h(
+          'td',
+          { key: 'source' },
+          h('span', { className: `dbmcp-src-tag dbmcp-src-${tint}` }, h('span', { className: 'dbmcp-src-dot' }), id),
+        )
       }
       return h(
         'div',
@@ -6096,6 +6146,15 @@ window.__ModuleLoader__.load({
       }
       const answers = result && Array.isArray(result.sources) ? result.sources : []
       const merged = (result && result.merged) || null
+      /* Provenance rides beside the rows, never inside them: `columns` and
+         `rows` keep the shape the statement asked for. The column is drawn only
+         when it can distinguish something — two or more distinct ids — because
+         one id down every row says only what the single card above already
+         said. */
+      const rowSources = merged && Array.isArray(merged.rowSources) ? merged.rowSources : null
+      const contributing = rowSources ? new Set(rowSources).size : 0
+      const sourceIds = rowSources && contributing > 1 ? rowSources : null
+      const sourceTints = sqlSourceTints(result)
       const skipped = result && result.mergeSkipped ? String(result.mergeSkipped) : ''
       /* A change that landed on some sources and not on others. Each card then
          tells its own truth — one succeeded, one failed — and that is precisely
@@ -6279,6 +6338,9 @@ window.__ModuleLoader__.load({
                 className: 'dbmcp-sql-table',
                 columns: merged.columns,
                 rows: merged.rows,
+                sourceIds,
+                sourceLabel: t('sql.source'),
+                sourceTints,
                 sort,
                 filters,
                 onSort,
@@ -16263,6 +16325,8 @@ function groupTables(tables) {
            the rules are testable without a browser. */
         sqlCompare,
         sqlVisible,
+        /* The five tints a merged row can wear, by source id. */
+        sqlSourceTints,
         IdChip,
         kindBadge,
         probeFailed,

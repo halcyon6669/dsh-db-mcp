@@ -3848,7 +3848,7 @@ if (typeof SqlPanel !== 'function') {
     const markedNone = downHeads.filter((node) => node.props['aria-sort'] === 'none')
     check(
       'sql page: the descending header says so, and the other one says none',
-      markedDown.length === 1 && markedNone.length === 1,
+      markedDown.length === 1 && markedNone.length === downHeads.length - 1,
       `${markedDown.length} down / ${markedNone.length} none`,
     )
     const downArrows = collect(descendingTree, (node) => node.props.className === 'dbmcp-sql-arrow')
@@ -3893,6 +3893,114 @@ if (typeof SqlPanel !== 'function') {
     !texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(false) })).some((line) =>
       line.includes('in total'),
     ),
+  )
+
+  /* The question the reader asked the page: which row came from which library.
+     The provenance column is a real column — it sorts and filters — because
+     putting one shard's rows together is its whole use. */
+  const mergedTree = render('sql page provenance', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true, sql: 'select id, qty from customer', changed: false, partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 40], [2, 10]], rowCount: 2, truncated: false, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 5]], rowCount: 1, truncated: false, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: {
+          columns: ['id', 'qty'],
+          rowSources: ['shard-a', 'shard-a', 'shard-b'],
+          rows: [[1, 40], [2, 10], [1, 5]],
+          rowCount: 3, stackedTotal: 3, truncated: false, partial: false, order: [],
+        },
+        mergeSkipped: null, elapsedMs: 9,
+      },
+    }),
+  )
+  if (mergedTree) {
+    const heads = collect(mergedTree, (node) => node.type === 'th')
+    check('sql page: the provenance column has a header', heads.length === 3, `got ${heads.length}`)
+    check('sql page: the provenance header is named', texts(mergedTree).includes('sql.source'))
+    const tags = collect(mergedTree, (node) => /^dbmcp-src-tag /.test(String(node.props.className || '')))
+    check('sql page: every merged row carries its source', tags.length === 3, `got ${tags.length}`)
+    check(
+      'sql page: the source is printed, not only coloured',
+      tags.length === 3 && tags.every((node) => /shard-[ab]/.test(texts(node).join(''))),
+      tags.map((node) => texts(node).join('')).join('|'),
+    )
+    const tints = new Set(tags.map((node) => (String(node.props.className).match(/dbmcp-src-([1-5])/) || [])[1]))
+    check('sql page: two sources get two tints', tints.size === 2, [...tints].join(','))
+    /* The stylesheet region only. `client.js` is header + dict + style + app
+       concatenated, and the kind badges further down carry literal hexes
+       (`#336791`, `#00a3a3`, …), so a slice to the end of the bundle would fail
+       on correct code. The rule is: from the first tint to the first `.dbmcp-`
+       selector after the provenance rules — i.e. exactly the five tints and the
+       two tag/dot rules, and nothing else. */
+    const tintStart = source.indexOf('.dbmcp-src-1')
+    const tintEnd = source.indexOf(
+      '.dbmcp-',
+      source.indexOf('.dbmcp-src-dot') + '.dbmcp-src-dot'.length,
+    )
+    const tintCss = source.slice(tintStart, tintEnd)
+    check(
+      'sql page: a tint uses an alias, never a literal colour',
+      tintStart > 0 && tintEnd > tintStart && !/#[0-9a-f]{3,6}/i.test(tintCss),
+      JSON.stringify(tintCss),
+    )
+  }
+
+  /* Ticked two, answered one: a column of identical ids is noise, and the
+     reader can already see the single card above the table. */
+  const oneSourceMerged = SqlPanel({
+    t,
+    sources: shards,
+    ticked: ['shard-a', 'shard-b'],
+    result: {
+      ok: true, sql: 'select id from customer', changed: false, partial: true,
+      sources: [
+        { datasource: { id: 'shard-a', name: 'A' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, elapsedMs: 1 },
+        { datasource: { id: 'shard-b', name: 'B' }, ok: false, error: { code: 'db_error', message: 'connection refused' } },
+      ],
+      failed: ['shard-b'],
+      merged: { columns: ['id'], rowSources: ['shard-a', 'shard-a'], rows: [[1], [2]], rowCount: 2, stackedTotal: 2, truncated: false, partial: true, order: [] },
+      mergeSkipped: null, elapsedMs: 2,
+    },
+  })
+  check(
+    'sql page: one contributing source draws no provenance column',
+    collect(oneSourceMerged, (node) => node.type === 'th').length === 1,
+    String(collect(oneSourceMerged, (node) => node.type === 'th').length),
+  )
+
+  /* A result from before this change has no `rowSources`; the page must draw the
+     table it did before rather than falling over on a missing array. */
+  const oldMerged = SqlPanel({
+    t,
+    sources: shards,
+    result: {
+      ok: true, changed: false, partial: false, sources: [], failed: [],
+      merged: { columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, partial: false, order: [] },
+      mergeSkipped: null, elapsedMs: 1,
+    },
+  })
+  check('sql page: a merged table without provenance still draws', collect(oldMerged, (node) => node.props.className === 'dbmcp-sql-table').length === 1)
+
+  /* A real column named `source` must not be mistaken for the provenance key. */
+  const { sqlVisible: visible2 } = mod.__test
+  const namedSource = visible2(
+    ['id', 'source'],
+    [[1, 'ashard'], [2, 'bshard']],
+    null,
+    { 'c:source': 'bshard' },
+    { key: '', descending: false },
+  )
+  check(
+    'sql page: a column literally named source filters by its own values',
+    namedSource.shown === 1 && namedSource.order[0] === 1,
+    JSON.stringify(namedSource),
   )
 }
 

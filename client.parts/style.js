@@ -2628,6 +2628,27 @@
         font-size: 11px;
         font-weight: 400;
       }
+      /* Five tints, five aliases: the panel has no sixth hue, and a literal hex
+         would stop following the theme. The dot carries the colour and the id
+         carries the identity, so a repeated tint costs nothing. */
+      .dbmcp-src-1 { color: var(--dsw-alias-brand-primary); }
+      .dbmcp-src-2 { color: var(--dsw-alias-state-success-primary); }
+      .dbmcp-src-3 { color: var(--dsw-alias-state-warn-primary); }
+      .dbmcp-src-4 { color: var(--dsw-alias-state-error-primary); }
+      .dbmcp-src-5 { color: var(--dsw-alias-state-idle-primary); }
+      .dbmcp-src-tag {
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
+      }
+      .dbmcp-src-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        margin-right: 5px;
+        border-radius: 50%;
+        background: currentColor;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
