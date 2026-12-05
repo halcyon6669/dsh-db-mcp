@@ -987,40 +987,42 @@
       const cardIds = answers.map((entry, index) => String(((entry.datasource || {}).id) || index))
       const everyFolded = cardIds.length > 0 && cardIds.every((id) => foldedCards.includes(id))
       const noneFolded = cardIds.every((id) => !foldedCards.includes(id))
+      /* The switch is asked for twice: once beside the sources it picks, and once
+         beside the button it runs them with. On a page with five sources the run
+         button is far below the top, and after a run the reader is already at the
+         bottom — so both places need it, and both must be the same pair. */
+      const foldButtons = () =>
+        cardIds.length > 1
+          ? [
+              h(
+                'button',
+                {
+                  key: 'fold',
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  title: t('sql.foldCardsHint'),
+                  disabled: everyFolded,
+                  onClick: () => setEveryCardFolded(true),
+                },
+                t('sql.foldCards'),
+              ),
+              h(
+                'button',
+                {
+                  key: 'unfold',
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  title: t('sql.unfoldCardsHint'),
+                  disabled: noneFolded,
+                  onClick: () => setEveryCardFolded(false),
+                },
+                t('sql.unfoldCards'),
+              ),
+            ]
+          : []
       return h(
         Card,
-        {
-          title: t('sql.title'),
-          actions:
-            cardIds.length > 1
-              ? [
-                  h(
-                    'button',
-                    {
-                      key: 'fold',
-                      type: 'button',
-                      className: 'dbmcp-btn is-small is-plain',
-                      title: t('sql.foldCardsHint'),
-                      disabled: everyFolded,
-                      onClick: () => setEveryCardFolded(true),
-                    },
-                    t('sql.foldCards'),
-                  ),
-                  h(
-                    'button',
-                    {
-                      key: 'unfold',
-                      type: 'button',
-                      className: 'dbmcp-btn is-small is-plain',
-                      title: t('sql.unfoldCardsHint'),
-                      disabled: noneFolded,
-                      onClick: () => setEveryCardFolded(false),
-                    },
-                    t('sql.unfoldCards'),
-                  ),
-                ]
-              : null,
-        },
+        { title: t('sql.title') },
         h('p', { className: 'dbmcp-hint' }, t('sql.hint')),
         sources.length === 0
           ? h('p', { className: 'dbmcp-hint' }, t('sql.empty'))
@@ -1048,6 +1050,7 @@
                       t('sql.pickNone'),
                     )
                   : null,
+                ...foldButtons(),
               ),
               h(
                 'ul',
@@ -1145,6 +1148,7 @@
             },
             busy ? t('sql.running') : t('sql.run'),
           ),
+          ...foldButtons(),
         ),
         error ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, String(error)) : null,
         answers.length > 0

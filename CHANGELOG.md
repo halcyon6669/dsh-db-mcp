@@ -306,9 +306,11 @@ report of each version in more detail.
   change. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
 - **The SQL page folds its per-source answers.** Five answers — five failures, each with
   a paragraph from its driver — used to push the merged table off the screen, because
-  every card is drawn open. The card header now carries **Fold all** / **Unfold all**
-  (only when there is more than one answer to fold, so a single-source run keeps its
-  one-line header) and every block has an arrow of its own. A folded block keeps the row
+  every card is drawn open. **Fold all** / **Unfold all** are drawn twice, once beside the
+  source picks at the top and once beside **Run** at the bottom: a page with five sources
+  scrolls between them, and a reader who has just run a statement is already at the second
+  one. They appear only when there is more than one answer to fold, so a single-source run
+  keeps its one-line header, and every block has an arrow of its own. A folded block keeps the row
   that identifies it — id, elapsed time, and the headline count, so the numbers stay
   comparable — and drops the sentence and its table. Like the sort and the filters this
   is a reading of the answer on screen: a new run brings new cards, and those arrive

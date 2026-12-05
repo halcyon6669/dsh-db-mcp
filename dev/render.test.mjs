@@ -3242,18 +3242,44 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
-  /* The two buttons live in the card header, beside the title — the place the
-     Tools page puts its equivalent pair. */
-  const actionsOf = (tree) => {
-    const heads = collect(tree, (node) => String(node.props.className || '') === 'dbmcp-card-actions')
-    return heads.length === 1 ? collect(heads[0], (node) => node.type === 'button').map((node) => texts(node).join('')) : []
-  }
-  const openActions = fanTree ? actionsOf(fanTree) : []
+  /* The pair sits in the two rows the reader is working in — beside the sources
+     at the top, and beside Run after the long statement box — not in the card
+     header, where it was easy to miss once the page grew past one screen. */
+  const buttonsMatching = (tree, text) =>
+    collect(tree, (node) => node.type === 'button' && texts(node).join('') === text)
+  const foldButtonsIn = (tree) => buttonsMatching(tree, 'sql.foldCards')
+  const unfoldButtonsIn = (tree) => buttonsMatching(tree, 'sql.unfoldCards')
   check(
-    'sql page: two source answers offer fold all and unfold all',
-    openActions.includes('sql.foldCards') && openActions.includes('sql.unfoldCards'),
-    openActions.join(' | '),
+    'sql page: the fold pair is drawn twice, once by the sources and once by Run',
+    fanTree && foldButtonsIn(fanTree).length === 2 && unfoldButtonsIn(fanTree).length === 2,
+    fanTree ? `fold ${foldButtonsIn(fanTree).length}, unfold ${unfoldButtonsIn(fanTree).length}` : 'no tree',
   )
+  check(
+    'sql page: the fold pair is not in the card header',
+    fanTree && collect(fanTree, (node) => String(node.props.className || '') === 'dbmcp-card-actions').length === 0,
+    'the card header still carries actions',
+  )
+  {
+    /* Both copies must be the same pair, so that whichever one the reader finds
+       says the same thing and is disabled at the same moment. */
+    const rows = fanTree
+      ? collect(fanTree, (node) => node.type === 'div' && String(node.props.className || '') === 'dbmcp-inline')
+          .map((row) => collect(row, (node) => node.type === 'button').map((node) => texts(node).join('')))
+      : []
+    const carrying = rows.filter((labels) => labels.includes('sql.foldCards'))
+    check(
+      'sql page: the two copies sit in different rows, and each carries the whole pair',
+      carrying.length === 2 && carrying.every((labels) => labels.includes('sql.unfoldCards')),
+      carrying.map((labels) => labels.join('+')).join(' | '),
+    )
+    check(
+      'sql page: one copy follows the source picks and one follows Run',
+      carrying.length === 2 &&
+        carrying[0].includes('sql.pickAll') &&
+        carrying[1].includes('sql.run'),
+      carrying.map((labels) => labels.join('+')).join(' | '),
+    )
+  }
   /* One answer needs no switch: the button would fold a page that already fits. */
   const singleAnswer = render('sql page single answer', () =>
     SqlPanel({
@@ -3271,8 +3297,8 @@ if (typeof SqlPanel !== 'function') {
   if (singleAnswer) {
     check(
       'sql page: one answer gets no fold buttons',
-      actionsOf(singleAnswer).length === 0,
-      actionsOf(singleAnswer).join(' | '),
+      foldButtonsIn(singleAnswer).length === 0 && unfoldButtonsIn(singleAnswer).length === 0,
+      `${foldButtonsIn(singleAnswer).length}/${unfoldButtonsIn(singleAnswer).length}`,
     )
   }
 
