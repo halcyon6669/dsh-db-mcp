@@ -99,7 +99,7 @@ Python 服务每次调用都从 `settings.json` 重读全局开关，所以面�
 
 ## 审计日志
 
-每次 MCP 工具调用都会往 `<runtime>/logs/audit.jsonl`（0600）追加一行 JSON：时间、工具、调用方、数据源、耗时、行数、截断到 2000 字符的 SQL，以及失败时的错误。结果行本身从不记录。文件到 512 KiB 会轮转为 `audit.1.jsonl`，日志可用 `auditLog: false` 关闭。
+每次 MCP 工具调用都会往 `<runtime>/logs/audit.jsonl`（0600）追加一行 JSON：时间、工具、调用方、数据源、耗时、行数、截断到 2000 字符的 SQL，以及失败时的错误。多源调用写的是一份 `sources` 数组而不是单个 `datasource`，行数是合并后的那个（每个源都报了行数时就是它们的和）。结果行本身从不记录。文件到 512 KiB 会轮转为 `audit.1.jsonl`，日志可用 `auditLog: false` 关闭。
 
 写这一行的是真正执行调用的 Python 进程，不是 Host。这对直连 HTTP 端点的外部客户端很关键：VS Code、Cursor 之类的请求根本不经过 Host，而它们自己拉起的 stdio 进程同样不经过，Host 外面的包装层这两种都看不见。各记各的 —— Host 记自己那个 stdio 子进程的调用，HTTP 子进程和外部客户端拉起的 stdio 进程记自己的 —— 所以一次调用仍然只有一行。
 

@@ -952,7 +952,11 @@ find, and reporting zero is the correct answer for it, not a failure.
 
 ### The panel pages
 
-The panel has two pages that talk to the graph, and neither of them accepts SQL:
+The panel's graph pages take no statement of their own: **Relations** asks the fixed
+graph questions through fixed routes, and **Trace** takes a value rather than SQL — the
+statements behind both are built server-side from the graph and bound there. The one
+page in the panel where the statement is yours is the **SQL** tab;
+[Multi-source runs](#multi-source-runs) is its contract.
 
 - **Relations** (data source level) lists the edges of one data source with a
   status chip, the source (`fk` / `manual` / `inferred` / `audit_mined`) and the
@@ -1195,6 +1199,10 @@ walk is one click away.
 ```json
 {"at":"2026-11-08T06:20:28.000Z","tool":"mcp__db__execute_sql","datasource":"pg-demo","ok":true,"ms":41,"rows":3,"sql":"select id, name from customers order by id","client":"dsh-agent"}
 ```
+
+A multi-source call (`mcp__db__execute_sql_many`) writes the same line with `sources`
+— the list of ids it named — in place of the single `datasource`, and `rows` carries
+the merged count (the sum, when every source reported one).
 
 The writer is the Python process that ran the call. `DB_MCP_AUDIT=1` in the child's
 environment marks it as the one owning the file: the Host sets it for its HTTP child, and

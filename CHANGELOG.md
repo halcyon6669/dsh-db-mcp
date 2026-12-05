@@ -62,7 +62,8 @@ report of each version in more detail.
   names its sources (`datasources` ids, or a `group`, never "all of them" — a call that
   names nothing is refused, because the convenient default is the one that writes
   somewhere nobody meant), runs the statement on each in parallel with at most eight
-  connections open, and returns one card per source plus a merged table. A shard that
+  connections open, and returns one card per source, plus a merged table when the
+  statement returns rows. A shard that
   fails is reported next to that shard and does not fail the call. The merge stacks
   only sources whose columns agree by position, never deduplicates rows, and sorts on
   `"col"` / `"-col"` with NULLs last. The **SQL** tab is the page: tick the sources,
@@ -80,7 +81,8 @@ report of each version in more detail.
   caller. (`server/aggregate.py`, `server/main.py`, `src/host.js`, `src/tools.js`,
   `client.parts/app.js`, `client.parts/dict.js`, `client.parts/header.js`,
   `client.parts/style.js`, `README.md`, `README.zh.md`, `docs/reference.md`,
-  `docs/safety.md`, `docs/safety.zh.md`, `docs/guide.md`, `docs/guide.zh.md`.)
+  `docs/safety.md`, `docs/safety.zh.md`, `docs/guide.md`, `docs/guide.zh.md`,
+  `docs/development.md`.)
 - **A datasource bundle can carry the passwords — sealed under a passphrase.** The
   registry card used to travel credential-free and leave the receiver to retype every
   password, which made a share that was supposed to save work cost the person on the

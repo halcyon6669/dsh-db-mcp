@@ -185,7 +185,8 @@ than becoming a console: you tick the sources it may touch, the statement goes t
 route, and that route hands it to `execute_sql_many` — the same tool the agent calls.
 So the write switches, the row caps and the audit log apply unchanged, and a statement
 that changes data on more than one source is refused until you confirm you know those
-sources share no transaction.
+sources share no transaction — because there is none: if one shard commits and another
+refuses, the committed half stays, and the answer says `partial`.
 The **Tools** tab can hide the ones you never use — fewer distractions,
 smaller tool list in the model's context. The same tab picks how long text cells
 are rendered into the model: `Auto` keeps a head/tail fragment of cells longer than
@@ -276,7 +277,8 @@ that finds nothing is visible before the scene is saved.
   route ever returns a password, and the Python child receives a short environment
   allowlist rather than the whole DSH environment.
 - **Every tool call is audited** to `logs/audit.jsonl` — tool, source, duration, row
-  count, SQL. Result rows are never logged.
+  count, SQL — a multi-source call names its `sources` list and reports the merged row
+  count (or the sum, when every source reported one). Result rows are never logged.
 - **One page runs your statement, and it obeys every gate above.** The **SQL** tab is
   the exception to "the panel builds the statements for you": you paste one statement,
   tick the sources it may run on, and the single route behind the page hands it to

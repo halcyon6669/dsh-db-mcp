@@ -256,7 +256,9 @@ opt-in.
 
 Every MCP tool call appends one JSON line to `<runtime>/logs/audit.jsonl` (0600):
 time, tool, caller, source, duration, row count, the SQL truncated to 2000
-characters, and the error when it failed. Result rows are never logged. The file
+characters, and the error when it failed. A multi-source call carries a `sources`
+array rather than a single `datasource`, and its row count is the merged one (the
+sum, when every source reported one). Result rows are never logged. The file
 rotates to `audit.1.jsonl` at 512 KiB and logging can be switched off with
 `auditLog: false`.
 

@@ -97,7 +97,7 @@ If the sidebar entry disappears after a restart, see
 ## The panel
 
 Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, and
-the connection and version pills. Below the masthead, seven tabs:
+the connection and version pills. Below the masthead, twelve tabs:
 
 | Tab | What it does |
 | ---- | ------------ |
@@ -108,6 +108,11 @@ the connection and version pills. Below the masthead, seven tabs:
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit) |
 | Audit log | the last dozen tool calls, converted to your time zone |
+| Relations | the join graph: scan a project for the joins its code writes, propose one by hand, confirm, reject or withdraw one |
+| Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
+| Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
+| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, sort the merged result |
+| Share | move a graph — the joins and its scenes — or the data-source list itself to another machine, as a file with no passwords in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
 the masthead and tabs stay put, and every earlier step is still a tab away.
