@@ -389,6 +389,10 @@ def merge_rows(
     `run()`'s top-level flag: it means "this table is not the whole answer" — some
     source failed, or a source's own row list was cut at `max_rows`. The top-level
     flag only ever describes a half-applied write.
+
+    `rowSources` is a parallel array of source ids, one per row, because `rows` is
+    what every other consumer renders and a row must not grow a column of its own.
+    `stackedTotal` is how many rows were stacked before `limit` cut them.
     """
     answered = [item for item in sources if item.get("ok")]
     if not answered:
@@ -402,18 +406,35 @@ def merge_rows(
     if drift:
         return None, drift
 
-    rows = [list(row) for item in answered for row in item["rows"]]
+    rows: list[list] = []
+    row_sources: list[str] = []
+    for item in answered:
+        source_id = str(item["datasource"]["id"])
+        for row in item["rows"]:
+            rows.append(list(row))
+            row_sources.append(source_id)
     if compare is not None:
-        rows.sort(key=functools.cmp_to_key(compare))
+        # Sort by position, not by row: `rows` and `row_sources` are two views of
+        # one list, and sorting them separately is how they would come apart.
+        order = sorted(
+            range(len(rows)),
+            key=functools.cmp_to_key(lambda one, other: compare(rows[one], rows[other])),
+        )
+        rows = [rows[at] for at in order]
+        row_sources = [row_sources[at] for at in order]
 
-    truncated = len(rows) > limit
+    stacked_total = len(rows)
+    truncated = stacked_total > limit
     if truncated:
         rows = rows[:limit]
+        row_sources = row_sources[:limit]
 
     return {
         "columns": list(answered[0]["columns"]),
         "rows": rows,
+        "rowSources": row_sources,
         "rowCount": len(rows),
+        "stackedTotal": stacked_total,
         "truncated": truncated,
         "partial": truncated
         or any(item.get("truncated") for item in answered)
