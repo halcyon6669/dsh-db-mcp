@@ -2602,6 +2602,32 @@
       .dbmcp-sql-source.is-error {
         border-color: var(--dsw-alias-state-error-primary);
       }
+      /* A header that sorts says so with the cursor and with the arrow, and the
+         box under it narrows the rows already on screen. Neither is a query. */
+      .dbmcp-sql-table th.dbmcp-sql-sort {
+        cursor: pointer;
+        user-select: none;
+      }
+      .dbmcp-sql-sort .dbmcp-sql-arrow {
+        margin-left: 4px;
+        font-size: 10px;
+        color: var(--dsw-alias-brand-primary);
+      }
+      /* The box sits under its header, so it is sized to the column and reads as
+         a control of the table rather than a form field of the page. */
+      .dbmcp-sql-table th .dbmcp-sql-filter {
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 3px;
+        padding: 2px 6px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 6px;
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-primary);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 400;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;

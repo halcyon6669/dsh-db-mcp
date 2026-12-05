@@ -712,6 +712,9 @@ window.__ModuleLoader__.load({
         'sql.partial': 'partial',
         'sql.halfApplied': '{failed} of {total} source(s) did not apply the change',
         'sql.skipped': 'No merged table',
+        'sql.filter': 'Filter {column}',
+        'sql.filtered': 'showing {shown} / {total} row(s)',
+        'sql.totalRows': '{n} row(s) in total',
         'scene.saveAs': 'Save as a scene',
         'scene.save': 'Save scene',
         'scene.overwrite': 'Overwrite scene',
@@ -1568,6 +1571,9 @@ window.__ModuleLoader__.load({
         'sql.partial': '部分',
         'sql.halfApplied': '{failed}/{total} 个数据源没有应用这次改动',
         'sql.skipped': '没有合并表',
+        'sql.filter': '筛选{column}',
+        'sql.filtered': '显示 {shown} / {total} 行',
+        'sql.totalRows': '共 {n} 行',
         'scene.saveAs': '存为场景',
         'scene.save': '保存场景',
         'scene.overwrite': '覆盖同名场景',
@@ -4415,6 +4421,32 @@ window.__ModuleLoader__.load({
       .dbmcp-sql-source.is-error {
         border-color: var(--dsw-alias-state-error-primary);
       }
+      /* A header that sorts says so with the cursor and with the arrow, and the
+         box under it narrows the rows already on screen. Neither is a query. */
+      .dbmcp-sql-table th.dbmcp-sql-sort {
+        cursor: pointer;
+        user-select: none;
+      }
+      .dbmcp-sql-sort .dbmcp-sql-arrow {
+        margin-left: 4px;
+        font-size: 10px;
+        color: var(--dsw-alias-brand-primary);
+      }
+      /* The box sits under its header, so it is sized to the column and reads as
+         a control of the table rather than a form field of the page. */
+      .dbmcp-sql-table th .dbmcp-sql-filter {
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 3px;
+        padding: 2px 6px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 6px;
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-primary);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 400;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
@@ -5803,6 +5835,62 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * One comparison for the merged table's header sort.
+     *
+     * The server sorts with the same three rules (`_order_key`): a NULL is not
+     * the smallest value but the absence of one and sorts last either way;
+     * numbers compare as numbers; and a pair of different types compares as
+     * text so a shard that spelled a column differently cannot make the sort
+     * throw halfway through.
+     */
+    function sqlCompare(one, other, descending) {
+      const empty = (value) => value === null || value === undefined
+      if (empty(one) || empty(other)) return empty(one) === empty(other) ? 0 : empty(one) ? 1 : -1
+      if (one === other) return 0
+      let difference
+      if (typeof one === 'number' && typeof other === 'number') difference = one < other ? -1 : 1
+      else difference = String(one) < String(other) ? -1 : 1
+      return descending ? -difference : difference
+    }
+
+    /**
+     * Which rows to draw, in which order, and how many of the whole they are.
+     *
+     * `columns` are the real column names; the provenance column's key is
+     * `'source'` and a real column's key is `c:<name>`, so a statement that
+     * selects a column literally named `source` still filters by its own values.
+     * Filtering reads the cell as printed — `tableCell`, which says `NULL` — so
+     * what the reader typed matches what the reader sees.
+     */
+    function sqlVisible(columns, rows, sourceIds, filters, sort) {
+      const names = Array.isArray(columns) ? columns : []
+      const body = Array.isArray(rows) ? rows : []
+      const ids = Array.isArray(sourceIds) ? sourceIds : null
+      const picks = filters && typeof filters === 'object' ? filters : {}
+      const active = Object.keys(picks).filter((key) => String(picks[key] || '').trim() !== '')
+      const indexOfColumn = (key) => names.findIndex((name) => `c:${name}` === key)
+      const textAt = (at, key) => {
+        if (key === 'source') return ids && at < ids.length ? String(ids[at]) : ''
+        const column = indexOfColumn(key)
+        return column < 0 ? '' : tableCell(body[at] && body[at][column])
+      }
+      const valueAt = (at, key) => {
+        if (key === 'source') return ids ? ids[at] : null
+        const column = indexOfColumn(key)
+        return column < 0 ? null : body[at] && body[at][column]
+      }
+      const kept = body
+        .map((row, at) => at)
+        .filter((at) =>
+          active.every((key) => textAt(at, key).toLowerCase().includes(String(picks[key]).trim().toLowerCase())),
+        )
+      const order = sort && sort.key
+        ? kept.slice().sort((one, other) => sqlCompare(valueAt(one, sort.key), valueAt(other, sort.key), sort.descending === true) || one - other)
+        : kept
+      return { order, shown: order.length }
+    }
+
+    /**
      * A plain table of strings, for the tables the SQL page draws.
      *
      * Every cell goes through `tableCell` because a cell is whatever JSON
@@ -5818,21 +5906,96 @@ window.__ModuleLoader__.load({
     function DataTable(props) {
       const columns = Array.isArray(props.columns) ? props.columns : []
       const rows = Array.isArray(props.rows) ? props.rows : []
+      const sourceIds = Array.isArray(props.sourceIds) ? props.sourceIds : null
+      const sort = props.sort && typeof props.sort === 'object' ? props.sort : { key: '', descending: false }
+      const filters = props.filters && typeof props.filters === 'object' ? props.filters : {}
+      /* `DataTable` has two callers and only one of them sorts: the per-source
+         table below draws the same component with no `t`, no `onSort` and no
+         `onFilter`, and it must keep drawing a plain table. Defaulting these to
+         `ignoreSql` would hand that caller boxes it has no wording for. */
+      const t = typeof props.t === 'function' ? props.t : ignoreSql
+      const onSort = typeof props.onSort === 'function' ? props.onSort : null
+      const onFilter = typeof props.onFilter === 'function' ? props.onFilter : null
+      /* The provenance column, when the caller draws one: its key is the bare
+         word `source` and a real column's key is `c:<name>`, so a statement that
+         selects a column literally named `source` still filters by its own
+         values rather than by which shard the row came from. */
+      const keys = (sourceIds ? ['source'] : []).concat(columns.map((name) => `c:${name}`))
+      const label = (key) => (key === 'source' ? props.sourceLabel || '' : key.slice(2))
+      /* Three clicks per header, in this order: ascending, descending, and back
+         to the order the rows were stacked in. The third click is why the sort
+         is a key with a meaning rather than a flag: `key: ''` *is* the stacked
+         order, so there is no fourth state to remember. */
+      const cycle = (key) => {
+        if (sort.key !== key) return { key, descending: false }
+        if (sort.descending !== true) return { key, descending: true }
+        return { key: '', descending: false }
+      }
+      const view = sqlVisible(columns, rows, sourceIds, filters, sort)
+      /* `h` is `React.createElement`: extra children are extra arguments, never
+         an array, so the label, the arrow and the box are three more arguments
+         of the same call. */
+      const head = (key) =>
+        h(
+          'th',
+          {
+            key: `h-${key}`,
+            className: 'dbmcp-sql-sort',
+            'aria-sort': sort.key === key ? (sort.descending ? 'descending' : 'ascending') : 'none',
+            onClick: onSort ? () => onSort(cycle(key)) : undefined,
+          },
+          label(key),
+          sort.key === key ? h('span', { key: 'arrow', className: 'dbmcp-sql-arrow' }, sort.descending ? '▼' : '▲') : null,
+          /* The box lives in its own header cell so it scrolls with the table
+             and cannot drift from the column it narrows; stopping the click is
+             what keeps a click in the box from also cycling the sort. */
+          onFilter
+            ? h('input', {
+                key: 'filter',
+                className: 'dbmcp-sql-filter',
+                type: 'text',
+                spellCheck: false,
+                'aria-label': fmt(t('sql.filter'), { column: label(key) }),
+                value: String(filters[key] || ''),
+                onClick: (event) => event.stopPropagation(),
+                onChange: (event) => onFilter(key, event.target.value),
+              })
+            : null,
+        )
+      /* The provenance cell is drawn only when the caller handed over the ids —
+         no caller does yet — and its tint is the caller's own colour for that
+         source rather than something this file invents. */
+      const sourceCell = (at) => {
+        const id = String(sourceIds[at] || '')
+        const tints = props.sourceTints && typeof props.sourceTints === 'object' ? props.sourceTints : {}
+        return h(
+          'td',
+          { key: 'source' },
+          h('span', { className: `dbmcp-src-tag dbmcp-src-${String(tints[id] || '')}` }, id),
+        )
+      }
       return h(
         'div',
         { className: 'dbmcp-sql-tablewrap' },
+        /* A filter narrows what is on screen without touching what arrived, so
+           the line says how much of the answer is still showing — the rows were
+           not dropped, they are simply out of view. */
+        view.shown !== rows.length
+          ? h('p', { className: 'dbmcp-hint' }, fmt(t('sql.filtered'), { shown: view.shown, total: rows.length }))
+          : null,
         h(
           'table',
           { className: props.className },
-          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, tableCell(column))))),
+          h('thead', null, h('tr', null, keys.map((key) => head(key)))),
           h(
             'tbody',
             null,
-            rows.map((row, index) =>
+            view.order.map((at) =>
               h(
                 'tr',
-                { key: `r-${index}` },
-                columns.map((column, at) => h('td', { key: `c-${at}` }, tableCell(row && row[at]))),
+                { key: `r-${at}` },
+                sourceIds ? sourceCell(at) : null,
+                columns.map((column, cellAt) => h('td', { key: `c-${cellAt}` }, tableCell(rows[at] && rows[at][cellAt]))),
               ),
             ),
           ),
@@ -5916,6 +6079,15 @@ window.__ModuleLoader__.load({
       const onConsent = props.onConsent || ignoreSql
       const onTicked = props.onTicked || ignoreSql
       const onRun = props.onRun || ignoreSql
+      /* The merged table's view state: which column orders it and what each
+         filter box holds. Both are the reader's transient decision about an
+         answer already on screen, so they arrive as props like everything else
+         and the defaults keep a bare render (a dictionary and a source list)
+         drawing a sortable, filterable table. */
+      const sort = props.sort && typeof props.sort === 'object' ? props.sort : { key: '', descending: false }
+      const filters = props.filters && typeof props.filters === 'object' ? props.filters : {}
+      const onSort = props.onSort || ignoreSql
+      const onFilter = props.onFilter || ignoreSql
       const flip = (id) => {
         const next = ticked.includes(id) ? ticked.filter((item) => item !== id) : ticked.concat([id])
         onTicked(next)
@@ -6091,10 +6263,26 @@ window.__ModuleLoader__.load({
                 { className: 'dbmcp-inline' },
                 h('span', { className: 'dbmcp-label' }, t('sql.merged')),
                 h('span', { className: 'dbmcp-pill' }, fmt(t('audit.rows'), { n: merged.rowCount || 0 })),
+                /* The pill counts what is in the table; when the merge cut rows
+                   on the way in, the sentence beside it says how much of the
+                   answer the table is. Without it a reader sees a count that
+                   silently disagrees with the source cards above. */
+                merged.truncated
+                  ? h('span', { className: 'dbmcp-hint', key: 'total' }, fmt(t('sql.totalRows'), { n: merged.stackedTotal }))
+                  : null,
                 merged.order && merged.order.length > 0 ? h('span', { className: 'dbmcp-hint' }, merged.order.join(', ')) : null,
                 merged.partial ? h('span', { className: 'dbmcp-pill' }, t('sql.partial')) : null,
               ),
-              h(DataTable, { className: 'dbmcp-sql-table', columns: merged.columns, rows: merged.rows }),
+              h(DataTable, {
+                className: 'dbmcp-sql-table',
+                columns: merged.columns,
+                rows: merged.rows,
+                sort,
+                filters,
+                onSort,
+                onFilter,
+                t,
+              }),
             )
           : null,
         /* Where the merged table would be, the reason there is none: a change
@@ -8652,9 +8840,20 @@ function groupTables(tables) {
       const [sqlRows, setSqlRows] = React.useState(() => String(savedPanel.sqlRows || '2000'))
       const [sqlConsentOn, setSqlConsentOn] = React.useState(() => savedPanel.sqlConsentOn === true)
       const [sqlResult, setSqlResultState] = React.useState(() => readResult('sql'))
+      /* Which column orders the merged table and what each filter box holds.
+         Not persisted: they describe a reading of one answer, not a preference,
+         and the answer itself starts blank on a reload. */
+      const [sqlSort, setSqlSort] = React.useState({ key: '', descending: false })
+      const [sqlFilters, setSqlFilters] = React.useState({})
       const setSqlResult = (value) => {
         keepResult('sql', value)
         setSqlResultState(value)
+        /* A sort key and a filter belong to the columns that were on screen
+           when they were chosen; the next run brings different rows and
+           possibly different columns, and a filter left behind would hide rows
+           the reader never meant to hide. */
+        setSqlSort({ key: '', descending: false })
+        setSqlFilters({})
       }
       const [sqlBusy, setSqlBusy] = React.useState(false)
       const [sqlError, setSqlError] = React.useState(null)
@@ -15479,6 +15678,12 @@ function groupTables(tables) {
           onRows: remember('sqlRows', setSqlRows),
           onConsent: remember('sqlConsentOn', setSqlConsentOn),
           onTicked,
+          /* The view of the answer: a sort and a filter are the browser's own
+             reading of rows it already holds, so they never travel. */
+          sort: sqlSort,
+          filters: sqlFilters,
+          onSort: setSqlSort,
+          onFilter: (key, text) => setSqlFilters({ ...sqlFilters, [key]: text }),
           onRun: () => {
             void runSql()
           },
@@ -16052,6 +16257,10 @@ function groupTables(tables) {
         sqlTargetsFor,
         /* The typed row cap made safe for the wire. */
         sqlRowCap,
+        /* The merged table's ordering and its filtered view — pure functions, so
+           the rules are testable without a browser. */
+        sqlCompare,
+        sqlVisible,
         IdChip,
         kindBadge,
         probeFailed,

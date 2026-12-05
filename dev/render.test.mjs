@@ -3650,6 +3650,130 @@ if (typeof SqlPanel !== 'function') {
     collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length === 1,
     String(collect(fanTree, (node) => node.props.className === 'dbmcp-sql-tablewrap').length),
   )
+
+  /* Sorting and filtering are the browser's job: the rows are already here, and
+     asking the server again for a different order of the same 300 rows would be
+     a query for a view. The two helpers are pure, so the rules can be pinned
+     without a database. */
+  const { sqlCompare, sqlVisible } = mod.__test
+  if (typeof sqlCompare !== 'function' || typeof sqlVisible !== 'function') {
+    check('sql page: the sort and filter rules are testable', false, 'sqlCompare/sqlVisible missing')
+  } else {
+    const nums = [3, 1, null, 2]
+    const ascNums = [0, 1, 2, 3].sort((a, b) => sqlCompare(nums[a], nums[b], false)).map((at) => nums[at])
+    const descNums = [0, 1, 2, 3].sort((a, b) => sqlCompare(nums[a], nums[b], true)).map((at) => nums[at])
+    /* NULL is not the smallest value, it is the absence of one: it stays last
+       either way, which is the rule the server's `_order_key` already uses. */
+    check('sql page: a numeric column sorts ascending with NULL last', JSON.stringify(ascNums) === '[1,2,3,null]', JSON.stringify(ascNums))
+    check('sql page: a numeric column sorts descending with NULL last', JSON.stringify(descNums) === '[3,2,1,null]', JSON.stringify(descNums))
+    check('sql page: text sorts as text', sqlCompare('ann', 'bob', false) < 0)
+    /* One shard spells a column numeric, another spells it text. A total order
+       is the only answer that does not throw halfway through a sort. */
+    let mixedOkay = true
+    try {
+      ;[1, 'a', null, true].sort((one, other) => sqlCompare(one, other, false))
+    } catch (error) {
+      mixedOkay = false
+    }
+    check('sql page: mixed types do not throw the sort', mixedOkay)
+
+    const filterColumns = ['id', 'qty']
+    const filterRows = [
+      [1, 40],
+      [2, 10],
+      [3, 10],
+      [4, null],
+    ]
+    const none = sqlVisible(filterColumns, filterRows, null, {}, { key: '', descending: false })
+    check('sql page: no sort and no filter keeps the stacked order', JSON.stringify(none.order) === '[0,1,2,3]' && none.shown === 4, JSON.stringify(none))
+    const byQty = sqlVisible(filterColumns, filterRows, null, {}, { key: 'c:qty', descending: false })
+    /* 10, 10, 40, NULL — the two 10s keep the order they were stacked in, so the
+       sort is stable and a tie never looks like a lost row. */
+    check('sql page: a header sort reorders without a query', JSON.stringify(byQty.order) === '[1,2,0,3]' && byQty.shown === 4, JSON.stringify(byQty))
+    const filtered = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '4' }, { key: '', descending: false })
+    /* `40` matches `4` as a substring, and `NULL` does not: the filter reads the
+       same text the cell prints. */
+    check('sql page: a filter matches the printed cell text', JSON.stringify(filtered.order) === '[0]' && filtered.shown === 1, JSON.stringify(filtered))
+    const emptied = sqlVisible(filterColumns, filterRows, null, { 'c:qty': 'zzz' }, { key: '', descending: false })
+    check('sql page: a filter that matches nothing shows nothing', emptied.order.length === 0 && emptied.shown === 0, JSON.stringify(emptied))
+    const bothAtOnce = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '1' }, { key: 'c:qty', descending: false })
+    /* Two rows hold `10`; the filter leaves them and the sort orders them. */
+    check('sql page: filter applies before sort', JSON.stringify(bothAtOnce.order) === '[1,2]' && bothAtOnce.shown === 2, JSON.stringify(bothAtOnce))
+    const bySource = sqlVisible(filterColumns, [[1, 5], [2, 6], [3, 7]], ['b', 'a', 'b'], {}, { key: 'source', descending: false })
+    check('sql page: the provenance column sorts by source id', JSON.stringify(bySource.order) === '[1,0,2]', JSON.stringify(bySource))
+  }
+
+  const sortTree = render('sql page sorted', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'select id, qty from customer',
+        changed: false,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 40], [2, 10]], rowCount: 2, truncated: false, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 5]], rowCount: 1, truncated: false, elapsedMs: 5 },
+        ],
+        failed: [],
+        /* No `rowSources` here on purpose: this task's table is the two real
+           columns, and the provenance column arrives in Task 5 — whose test is
+           the one that counts three headers. */
+        merged: { columns: ['id', 'qty'], rows: [[1, 40], [2, 10], [1, 5]], rowCount: 3, stackedTotal: 3, truncated: false, partial: false, order: [] },
+        mergeSkipped: null,
+        elapsedMs: 9,
+      },
+      sort: { key: 'c:qty', descending: false },
+    }),
+  )
+  if (sortTree) {
+    const heads = collect(sortTree, (node) => node.type === 'th')
+    const markedHead = heads.filter((node) => node.props['aria-sort'] === 'ascending')
+    check('sql page: the sorted header says so to a screen reader', markedHead.length === 1, `${markedHead.length} of ${heads.length}`)
+    check('sql page: every header can be clicked', heads.length === 2 && heads.every((node) => typeof node.props.onClick === 'function'), `${heads.length}`)
+    const filterBoxes = collect(sortTree, (node) => node.type === 'input' && String(node.props.className || '').includes('dbmcp-sql-filter'))
+    check('sql page: every column has a filter box', filterBoxes.length === 2, `got ${filterBoxes.length}`)
+    /* The first row drawn is the one with the smallest `qty` (`1|5`), not the
+       one stacked first (`1|40`) — so this fails if the body is still drawn in
+       the order the rows arrived. */
+    const firstRowCells = collect(sortTree, (node) => node.type === 'td').slice(0, 2)
+    const drawn = firstRowCells.map((cell) => String((cell.children || []).join(''))).join('|')
+    check('sql page: the table is drawn in the sorted order', drawn === '1|5', drawn)
+  }
+  check(
+    'sql page: a filtered table says how much of it is showing',
+    (() => {
+      const tree = SqlPanel({
+        t: (key) => ({ 'sql.filtered': '{shown} / {total} row(s)' })[key] || key,
+        sources: shards,
+        result: {
+          ok: true, changed: false, partial: false,
+          sources: [
+            { datasource: { id: 'shard-a', name: 'A' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, elapsedMs: 1 },
+          ],
+          failed: [],
+          merged: { columns: ['id'], rowSources: ['shard-a', 'shard-a'], rows: [[1], [2]], rowCount: 2, stackedTotal: 2, truncated: false, partial: false, order: [] },
+          mergeSkipped: null, elapsedMs: 1,
+        },
+        filters: { 'c:id': '2' },
+      })
+      return texts(tree).some((line) => line.includes('1 / 2'))
+    })(),
+    'no shown/total line',
+  )
+
+  /* A sort or a filter belongs to the answer it was typed against: the next run
+     brings new rows and new columns. */
+  check(
+    'sql page: a new answer clears the sort and the filters',
+    (() => {
+      const setter = source.slice(source.indexOf('const setSqlResult'), source.indexOf('const [sqlBusy'))
+      return /setSqlSort\(/.test(setter) && /setSqlFilters\(/.test(setter)
+    })(),
+    'setSqlResult does not reset the view state',
+  )
 }
 
 // the component's own header still took a min-height plus a bottom margin when
