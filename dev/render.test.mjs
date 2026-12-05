@@ -1425,7 +1425,30 @@ const halfFailed = renderResult({
   mergeSkipped: null, elapsedMs: 9,
 })
 check('renderer: a refused source is named with its error', halfFailed.includes('shard-b — failed: connection_error: connection refused'), halfFailed)
-check('renderer: a merge built from an incomplete fan-out says so', halfFailed.includes('merged order is partial'), halfFailed)
+/* `merged.partial` means the table is not the whole answer — a source failed,
+   or one was cut at `max_rows`. It says nothing about ordering, and the old
+   wording ("merged order is partial") claimed it did. The panel shows the same
+   flag as a plain `partial` pill, so the text uses the panel's word. */
+check(
+  'renderer: a partial merge says what partial means',
+  halfFailed.includes('partial: not every source answered, or a source was cut short'),
+  halfFailed,
+)
+check('renderer: a partial merge no longer claims the order is partial', !halfFailed.includes('merged order is partial'), halfFailed)
+
+const cutShort = renderResult({
+  ok: true, sql: 'select id from ledger', changed: false, partial: true,
+  sources: [
+    { datasource: { id: 'shard-a' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: true, elapsedMs: 4 },
+  ],
+  failed: [], merged: { columns: ['id'], rows: [[1]], rowCount: 1, truncated: false, partial: true, order: ['id'] },
+  mergeSkipped: null, elapsedMs: 5,
+})
+check(
+  'renderer: a merge built from a cut-short source reads as partial too',
+  cutShort.includes('partial: not every source answered, or a source was cut short'),
+  cutShort,
+)
 
 const writeFanOut = renderResult({
   ok: true, sql: 'delete from ledger where id = 1', changed: true, partial: false,
@@ -3346,6 +3369,97 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* An all-fail fan-out is `ok: false` *with* a full `sources` array, so the
+     per-source detail exists and the panel is the only place it can be read.
+     Clearing the result on that shape left a reader with one flattened
+     sentence and no card saying which source said what. */
+  const allFailText = 'no source answered: shard-a: connection refused; shard-b: connection refused'
+  const allFail = {
+    ok: false,
+    error: { code: 'db_error', message: allFailText },
+    sql: 'select id from customer',
+    changed: false,
+    partial: true,
+    sources: [
+      { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+      { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: false, error: { code: 'connection_error', message: 'connection refused' } },
+    ],
+    failed: ['shard-a', 'shard-b'],
+    merged: null,
+    mergeSkipped: 'no source answered',
+    elapsedMs: 5,
+  }
+  const allFailTree = render('sql page all fail', () =>
+    SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], error: allFailText, result: allFail }),
+  )
+  if (allFailTree) {
+    const lines = texts(allFailTree)
+    const cards = collect(allFailTree, (node) => /^dbmcp-sql-source( |$)/.test(String(node.props.className || '')))
+    const failedCards = cards.filter((node) => / is-error/.test(String(node.props.className || '')))
+    check('sql page: an all-fail answer still draws its summary line', lines.includes(allFailText), lines.join('|'))
+    check('sql page: an all-fail answer keeps a card per source', cards.length === 2, String(cards.length))
+    check(
+      'sql page: every card of an all-fail answer is marked failed',
+      failedCards.length === 2,
+      cards.map((node) => String(node.props.className)).join(','),
+    )
+    check(
+      'sql page: an all-fail answer says no merge was built',
+      lines.includes('sql.skipped'),
+      lines.join('|'),
+    )
+  }
+  /* The panel can draw that shape; the run has to keep it. An all-fail answer
+     is `ok: false` *with* the per-source array, so clearing the result on the
+     flag threw away the only place its detail was readable. */
+  check(
+    'sql page: a failed run keeps the answer it was given',
+    (() => {
+      const body = source.slice(source.indexOf('const runSql = async'), source.indexOf('const renderSql = '))
+      return /if \(payload && payload\.ok === false\) \{[\s\S]{0,900}?setSqlResult\(payload\)/.test(body)
+    })(),
+    (source.slice(source.indexOf('const runSql = async'), source.indexOf('const renderSql = '))
+      .match(/if \(payload && payload\.ok === false\) \{[\s\S]{0,900}/) || [''])[0].slice(0, 300),
+  )
+
+  /* Both halves of the table go through one cell renderer, because the agent
+     already prints NULL for a cell the row did not fill (`src/tools.js`
+     `tableText`). `String(value)` printed `null` here and `undefined` for a
+     short row — the same table telling two stories. */
+  const nullTree = render('sql page null cells', () =>
+    SqlPanel({
+      t,
+      sources: shards,
+      ticked: ['shard-a'],
+      result: {
+        ok: true,
+        sql: 'select id, note from customer',
+        changed: false,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'note'], rows: [[1, null], [2]], rowCount: 2, truncated: false, elapsedMs: 3 },
+        ],
+        failed: [],
+        merged: { columns: ['id', 'note'], rows: [[1, null], [2]], rowCount: 2, truncated: false, partial: false, order: [] },
+        mergeSkipped: null,
+        elapsedMs: 3,
+      },
+    }),
+  )
+  if (nullTree) {
+    const lines = texts(nullTree)
+    check(
+      'sql page: a null cell prints NULL, like the agent-side table',
+      lines.filter((line) => line === 'NULL').length === 2,
+      JSON.stringify(lines),
+    )
+    check(
+      'sql page: no cell prints a bare null or undefined',
+      !lines.includes('null') && !lines.includes('undefined'),
+      JSON.stringify(lines),
+    )
+  }
+
   /* The route is the narrow end: the page posts named fields and nothing else,
      and a zero-tick run never reaches the wire. */
   const sqlLogic = source.slice(
@@ -3377,6 +3491,36 @@ if (typeof SqlPanel !== 'function') {
     /if \(!sqlTargets\.length\)/.test(sqlLogic) && /t\('sql\.noSource'\)/.test(sqlLogic),
     sqlLogic.slice(0, 120),
   )
+
+  /* A tick is persisted, and a source can be deleted in another tab while it
+     stands. Posting the stale id fails the whole run with `unknown
+     datasource`, which is a sentence about the page's own bookkeeping — the
+     right answer is to drop the id and run on what still exists. */
+  const { sqlTargetsFor } = mod.__test
+  if (typeof sqlTargetsFor !== 'function') {
+    check('sql page: the posted target list is a testable derivation', false, 'sqlTargetsFor missing')
+  } else {
+    check(
+      'sql page: a ticked source that is gone is dropped from the posted list',
+      JSON.stringify(sqlTargetsFor(['shard-a', 'gone'], [{ id: 'shard-a' }, { id: 'shard-b' }])) === '["shard-a"]',
+      JSON.stringify(sqlTargetsFor(['shard-a', 'gone'], [{ id: 'shard-a' }, { id: 'shard-b' }])),
+    )
+    check(
+      'sql page: the live order is the ticked order, not the source order',
+      JSON.stringify(sqlTargetsFor(['shard-b', 'shard-a'], [{ id: 'shard-a' }, { id: 'shard-b' }])) === '["shard-b","shard-a"]',
+      JSON.stringify(sqlTargetsFor(['shard-b', 'shard-a'], [{ id: 'shard-a' }, { id: 'shard-b' }])),
+    )
+    check(
+      'sql page: every tick stale is an empty list, so the run refuses',
+      sqlTargetsFor(['gone'], [{ id: 'shard-a' }]).length === 0,
+      JSON.stringify(sqlTargetsFor(['gone'], [{ id: 'shard-a' }])),
+    )
+    check(
+      'sql page: the run derives its targets through it',
+      /const sqlTargets = sqlTargetsFor\(sqlTicked, sources\)/.test(sqlLogic),
+      sqlLogic.slice(0, 200),
+    )
+  }
   check(
     'sql page: it is its own tab, between trace and share',
     mod.__test.TABS.map((tab) => tab.id).indexOf('sql') === 10 &&

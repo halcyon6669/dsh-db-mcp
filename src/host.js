@@ -6271,9 +6271,11 @@ export function createHost(options = {}) {
       if (route === "/sql") {
         /* The one route on this page that carries a statement, and the reason
            the other routes carry none: a single named place that runs SQL is a
-           page feature, several unnamed ones are a SQL console. It asks for
-           nothing but the statement — the source list may be empty, since a
-           group or the registry default can stand in for it. */
+           page feature, several unnamed ones are a SQL console. It asks for the
+           statement and the source list; an empty statement is a 400 here, and a
+           call that names no sources is refused by the tool itself — which is an
+           answer this route forwards and the panel renders, because naming the
+           sources is the rule that keeps a fan-out from running everywhere. */
         if (!trimmed(payload.sql))
           return sendJson(response, 400, {
             ok: false,

@@ -97,12 +97,39 @@ check(
   shown(fanOutOut),
 )
 
-const emptyFanOut = applyScope(ALLOWED, 'execute_sql_many', { sql: 'select 1' })
+/* Naming nothing is not "the conversation's default set". A fan-out that runs on
+   sources nobody named is the widest run this tool has, and a scope exists to
+   narrow — so the refusal is the answer, the same one the single-source path
+   gives and the same sentence a group gets. */
+const namelessFanOut = applyScope(ALLOWED, 'execute_sql_many', { sql: 'select 1' })
 check(
-  'scope: an empty fan-out gets the whole allowed list injected',
-  emptyFanOut.error === undefined && emptyFanOut.args.datasources.join(',') === 'shard-a,shard-b',
-  shown(emptyFanOut),
+  'scope: a fan-out that names no sources is refused',
+  refusal(namelessFanOut)?.code === 'user_error',
+  shown(namelessFanOut),
 )
+check(
+  'scope: the nameless refusal asks for datasources',
+  String(refusal(namelessFanOut)?.message).includes('name the sources explicitly with the `datasources` argument'),
+  shown(namelessFanOut),
+)
+
+// A dropped identifier is worse than a refused one: `[123, '']` used to filter
+// down to an empty list and then take the widening branch, so a call nobody
+// could read ran on every allowed source.
+const numberFanOut = applyScope(ALLOWED, 'execute_sql_many', { sql: 'select 1', datasources: [123] })
+check('scope: a non-string id in a datasources array is refused', refusal(numberFanOut)?.code === 'user_error', shown(numberFanOut))
+check(
+  'scope: the non-string refusal says the argument takes identifiers',
+  String(refusal(numberFanOut)?.message).includes('the `datasources` argument takes source identifiers'),
+  shown(numberFanOut),
+)
+const blankFanOut = applyScope(ALLOWED, 'execute_sql_many', { sql: 'select 1', datasources: [''] })
+check('scope: an empty-string id in a datasources array is refused', refusal(blankFanOut)?.code === 'user_error', shown(blankFanOut))
+
+/* The identifiers go out trimmed — the scope check decided on the trimmed value,
+   so sending the untrimmed one would be a different call than the one approved. */
+const spacedFanOut = applyScope(ALLOWED, 'execute_sql_many', { sql: 'select 1', datasources: [' shard-a'] })
+check('scope: an approved fan-out is sent trimmed', spacedFanOut.args?.datasources?.[0] === 'shard-a', shown(spacedFanOut))
 
 // A group is a panel-side concept the conversation was never granted, so it
 // cannot be resolved against the allowed list — the model must say which.

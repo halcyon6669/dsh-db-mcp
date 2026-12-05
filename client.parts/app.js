@@ -570,12 +570,31 @@
     }
 
     /**
+     * One table cell, as text.
+     *
+     * A cell is whatever JSON arrived: a number, a boolean, a null for a column
+     * the row did not fill — and a short row is simply missing the index. Those
+     * two absences are the empties a database calls NULL, and that is what the
+     * agent-side renderer prints (`tableText` in `src/tools.js`), so this is
+     * the same word here: one table must not tell two stories about an empty
+     * cell. `String(null)` printed `null` and `String(undefined)` printed
+     * `undefined`, which reads as data rather than as an absence.
+     *
+     * Headers go through it too: a column name cannot be null today, but one
+     * renderer for both is simpler than two rules that only differ by accident.
+     */
+    function tableCell(value) {
+      return value === null || value === undefined ? 'NULL' : String(value)
+    }
+
+    /**
      * A plain table of strings, for the tables the SQL page draws.
      *
-     * Every cell goes through `String` because a cell is whatever JSON arrived:
-     * a number, a boolean, a null for a column the row did not fill. Rendering
-     * the value itself would let a `null` cell vanish and shift the row left,
-     * which is the one way a result table can lie about its own columns.
+     * Every cell goes through `tableCell` because a cell is whatever JSON
+     * arrived: a number, a boolean, a null for a column the row did not fill.
+     * Rendering the value itself would let a `null` cell vanish and shift the
+     * row left, which is the one way a result table can lie about its own
+     * columns.
      *
      * The table sits in its own scrolling wrapper: a result is as wide as the
      * statement asked for, and a wide one would otherwise push its rightmost
@@ -590,7 +609,7 @@
         h(
           'table',
           { className: props.className },
-          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, String(column))))),
+          h('thead', null, h('tr', null, columns.map((column) => h('th', { key: `h-${column}` }, tableCell(column))))),
           h(
             'tbody',
             null,
@@ -598,12 +617,32 @@
               h(
                 'tr',
                 { key: `r-${index}` },
-                columns.map((column, at) => h('td', { key: `c-${at}` }, String(row && row[at]))),
+                columns.map((column, at) => h('td', { key: `c-${at}` }, tableCell(row && row[at]))),
               ),
             ),
           ),
         ),
       )
+    }
+
+    /**
+     * The ticked sources that still exist, in the order they were ticked.
+     *
+     * The tick list is persisted, so a source deleted in another tab outlives
+     * its own row and keeps being posted; the run then fails with `unknown
+     * datasource`, a sentence about the page's own bookkeeping rather than
+     * about anything the reader did. Dropping the stale id here lets the run
+     * proceed on what is left, and a list that empties out is still refused by
+     * the zero-target check — the right answer, since nothing was named.
+     *
+     * The stored list itself is never touched: only what travels is filtered,
+     * because the ticks are the reader's own record of what they meant to
+     * query. The ticked order is kept rather than the source order so the
+     * fan-out happens in the order the reader chose.
+     */
+    function sqlTargetsFor(ticked, sources) {
+      const live = new Set((Array.isArray(sources) ? sources : []).map((source) => String((source && source.id) || '')))
+      return (Array.isArray(ticked) ? ticked : []).filter((id) => live.has(String(id)))
     }
 
     /**
@@ -5310,10 +5349,12 @@ function groupTables(tables) {
        *
        * The statement is the only free text in the whole panel, so this is the
        * one place where what leaves the browser was typed rather than built.
-       * Everything else in the body is a field the page owns: the ticked ids,
-       * the sort list parsed from its own box, and the row cap the settings
-       * already define — which is why the route can whitelist them and nothing
-       * here has to invent a request shape.
+       * Everything else in the body is a field the page owns: the ticked ids
+       * (`sqlTargetsFor`, which drops a tick whose source has since been
+       * deleted rather than posting an id the server would refuse), the sort
+       * list parsed from its own box, and the row cap the settings already
+       * define — which is why the route can whitelist them and nothing here
+       * has to invent a request shape.
        *
        * The consent flag travels on EVERY request, not only when the box is
        * drawn. The server decides whether the statement changes data; the page
@@ -5321,7 +5362,7 @@ function groupTables(tables) {
        * wave through a write. `false` is the honest answer, and the server
        * ignores the flag for a statement that needs no confirmation. */
       const runSql = async () => {
-        const sqlTargets = sqlTicked.slice()
+        const sqlTargets = sqlTargetsFor(sqlTicked, sources)
         if (!sqlTargets.length) {
           setSqlError(t('sql.noSource'))
           return
@@ -5343,8 +5384,14 @@ function groupTables(tables) {
             confirm_no_transaction: sqlConsent,
           })
           if (payload && payload.ok === false) {
+            /* An all-fail fan-out is `ok: false` **with** a full `sources`
+               array, so the per-source detail is right there in the answer.
+               Dropping the result kept only the flattened summary sentence and
+               threw away the cards that say which source said what — the very
+               detail a reader needs when every source fails. The panel draws
+               them regardless of the flag; the run only has to keep them. */
             setSqlError(failureText(t, payload.error || {}, payload.message || 'execute_sql_many failed'))
-            setSqlResult(null)
+            setSqlResult(payload)
             return
           }
           setSqlResult(payload || null)
@@ -10777,6 +10824,8 @@ function groupTables(tables) {
         Breadcrumbs,
         MainPanel,
         SqlPanel,
+        /* The ticked list narrowed to the sources that still exist. */
+        sqlTargetsFor,
         IdChip,
         kindBadge,
         probeFailed,

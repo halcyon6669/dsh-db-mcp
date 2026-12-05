@@ -298,7 +298,11 @@ export function renderResult(value) {
       lines.push('', `merged rows: ${merged.rowCount}`);
       const order = Array.isArray(merged.order) ? merged.order : [];
       if (order.length) lines.push(`sorted by: ${order.join(', ')}`);
-      if (merged.partial) lines.push('merged order is partial');
+      /* `partial` means the table is not the whole answer — a source failed, or
+         one was cut at `max_rows`. It says nothing about ordering, and the
+         panel shows the same flag as a plain `partial` pill, so the text uses
+         the panel's word rather than inventing a second meaning for it. */
+      if (merged.partial) lines.push('partial: not every source answered, or a source was cut short');
       lines.push(tableText(merged.columns, merged.rows));
       if (merged.truncated) lines.push(`truncated at ${merged.rowCount} row(s)`);
     } else if (value.mergeSkipped) {
@@ -637,22 +641,32 @@ export function applyScope(allowed, toolName, call) {
      borrowed identifier is enough to refuse the whole call, and the message has
      to name it — the same sentence the single-source path produces below. */
   if (toolName === 'execute_sql_many') {
-    const named = Array.isArray(call.datasources)
-      ? call.datasources.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
-      : [];
+    /* An identifier that is not a string is refused, not dropped. Dropping it is
+       worse than refusing: `[123, '']` used to filter down to an empty list and
+       then take the nameless branch below, so a call nobody could read ran on
+       every allowed source. */
+    const raw = Array.isArray(call.datasources) ? call.datasources : [];
+    const outside = raw.find((id) => typeof id !== 'string');
+    if (outside !== undefined) {
+      return { error: scopeError(allowed, 'the `datasources` argument takes source identifiers') };
+    }
+    const named = raw.map((id) => id.trim()).filter(Boolean);
     const { group, ...rest } = call;
     if (!named.length) {
-      /* A group is a panel-side set the conversation was never granted, so it
-         cannot be resolved here; the caller has to say which sources it means. */
-      if (group) return { error: scopeError(allowed, 'name the sources explicitly with the `datasources` argument') };
-      return { args: { ...call, datasources: [...allowed] } };
+      /* Naming nothing is not "the conversation's default set": a fan-out that
+         runs on sources nobody named is the widest run this tool has, and a
+         scope exists to narrow. The sentence is the group branch's, because both
+         mean the same thing — the caller has to say which sources it means. A
+         group is a panel-side set the conversation was never granted either, so
+         it cannot be resolved here. */
+      return { error: scopeError(allowed, 'name the sources explicitly with the `datasources` argument') };
     }
-    const outside = named.find((id) => !allowed.includes(id));
-    if (outside) return { error: scopeError(allowed, `${outside} is out of scope`) };
+    const unwanted = named.find((id) => !allowed.includes(id));
+    if (unwanted) return { error: scopeError(allowed, `${unwanted} is out of scope`) };
     /* An approved list already says which sources to use, so a group riding
        along is dropped rather than sent on to resolve against sources nobody
        approved. The identifiers go out trimmed — they were validated that way. */
-    return { args: group === undefined ? call : { ...rest, datasources: named } };
+    return { args: { ...rest, datasources: named } };
   }
   const requested = typeof call.datasource === 'string' ? call.datasource.trim() : '';
   if (!requested) {
