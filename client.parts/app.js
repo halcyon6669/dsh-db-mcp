@@ -651,6 +651,20 @@
       const answers = result && Array.isArray(result.sources) ? result.sources : []
       const merged = (result && result.merged) || null
       const skipped = result && result.mergeSkipped ? String(result.mergeSkipped) : ''
+      /* A change that landed on some sources and not on others. Each card then
+         tells its own truth — one succeeded, one failed — and that is precisely
+         the state a reader is least able to reconstruct: the database is now
+         half-updated, and no merged table exists to carry the `partial` pill
+         that would say so. So it is said in one line, with both counts. Only
+         for a change: a *read* that lost a source has a merged table, and that
+         table's own pill already covers it. */
+      const halfApplied =
+        result && result.changed === true && result.partial === true
+          ? {
+              failed: Array.isArray(result.failed) ? result.failed.length : 0,
+              total: answers.length,
+            }
+          : null
       return h(
         Card,
         { title: t('sql.title') },
@@ -785,6 +799,13 @@
               answers.map((entry, index) =>
                 h(SqlSourceAnswer, { key: `${(entry.datasource || {}).id || index}`, t, entry, ownRows: !merged }),
               ),
+            )
+          : null,
+        halfApplied
+          ? h(
+              'p',
+              { className: 'dbmcp-hint dbmcp-edge-error' },
+              fmt(t('sql.halfApplied'), { failed: halfApplied.failed, total: halfApplied.total }),
             )
           : null,
         merged

@@ -3123,6 +3123,15 @@ if (typeof SqlPanel !== 'function') {
   const fanTree = render('sql page result', () =>
     SqlPanel({ t: slotT, sources: shards, ticked: ['shard-a', 'shard-b'], result: fanOut }),
   )
+  /* Node order as drawn: walk() visits a node before its children, so its index
+     in this list is the reading order on the page. Used below to hold the
+     half-applied line where it belongs — after the cards, before the block that
+     explains the missing merge. */
+  const preorder = (tree) => {
+    const seen = []
+    walk(tree, (node) => seen.push(node))
+    return seen
+  }
   if (fanTree) {
     const rows = collect(fanTree, (node) => /dbmcp-sql-source/.test(String(node.props.className)))
     check('sql page: one line per source answer', rows.length === 2, `got ${rows.length}`)
@@ -3189,6 +3198,113 @@ if (typeof SqlPanel !== 'function') {
       lines.join('|'),
     )
     check('sql page: no merged table is drawn when none was built', collect(changedTree, (node) => node.props.className === 'dbmcp-sql-table').length === 0)
+  }
+
+  /* The one outcome on this page nobody should have to reconstruct: a change
+     that landed on some sources and not on others. The server already says
+     `partial: true` for a change, but a change has no merged table — so the
+     merged pill can never appear where it matters, and each card on its own
+     reads as its own small success or failure. The counts are spelled out. */
+  const halfT = (key) =>
+    ({ 'sql.halfApplied': '{failed} of {total} source(s) did not apply the change' })[key] || key
+  const halfTree = render('sql page half applied', () =>
+    SqlPanel({
+      t: halfT,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'insert into ledger values (999, 0.00)',
+        changed: true,
+        partial: true,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 1, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: false, error: { code: 'db_error', message: 'duplicate key value' } },
+        ],
+        failed: ['shard-b'],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (halfTree) {
+    const hints = collect(
+      halfTree,
+      (node) =>
+        String(node.props.className || '') === 'dbmcp-hint dbmcp-edge-error' &&
+        (node.children || []).some((child) => String(child).includes('source(s) did not apply')),
+    )
+    check(
+      'sql page: a change that landed on some sources says so, with the counts',
+      hints.length === 1 && String(hints[0].children.join('')) === '1 of 2 source(s) did not apply the change',
+      `${hints.length} — ${hints.map((node) => String(node.children.join(''))).join(' | ')}`,
+    )
+    /* Where it sits matters as much as that it is drawn: it has to be read
+       after the two cards it summarises and before the line explaining the
+       missing merged table, or the reader meets the cards first and has to
+       reconcile them alone. */
+    const order = preorder(halfTree)
+    const isCard = order.map((node) => /dbmcp-sql-source/.test(String(node.props.className || '')))
+    const lastCard = isCard.lastIndexOf(true)
+    const firstCard = isCard.indexOf(true)
+    const hintAt = hints.length === 1 ? order.indexOf(hints[0]) : -1
+    const skippedAt = order.findIndex(
+      (node) =>
+        String(node.props.className || '') === 'dbmcp-hint' &&
+        (node.children || []).some((child) => String(child).includes('returns no rows to merge')),
+    )
+    check(
+      'sql page: the half-applied line sits after the cards and before the skipped-merge line',
+      hintAt > lastCard && skippedAt > hintAt && firstCard >= 0,
+      `cards ${firstCard}..${lastCard}, hint ${hintAt}, skipped ${skippedAt}`,
+    )
+  }
+
+  /* Not every change is a half one, and a read that lost a source is already
+     the merged table's `partial` pill — the line is for the change only. */
+  const wholeTree = render('sql page changed whole', () =>
+    SqlPanel({
+      t: halfT,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: {
+        ok: true,
+        sql: 'update customer set note = null',
+        changed: true,
+        partial: false,
+        sources: [
+          { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 3, elapsedMs: 4 },
+          { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: [], rows: [], rowCount: 0, truncated: false, affectedRows: 1, elapsedMs: 5 },
+        ],
+        failed: [],
+        merged: null,
+        mergeSkipped: 'a statement that changes data returns no rows to merge',
+        elapsedMs: 9,
+      },
+    }),
+  )
+  if (wholeTree) {
+    check(
+      'sql page: a change every source applied draws no half-applied line',
+      texts(wholeTree).every((line) => !line.includes('did not apply')),
+      texts(wholeTree).join('|'),
+    )
+  }
+  const readPartial = {
+    ...fanOut,
+    changed: false,
+    partial: true,
+  }
+  const readTree = render('sql page read partial', () =>
+    SqlPanel({ t: halfT, sources: shards, ticked: ['shard-a', 'shard-b'], result: readPartial }),
+  )
+  if (readTree) {
+    check(
+      'sql page: a partial read keeps its merged pill and draws no half-applied line',
+      texts(readTree).every((line) => !line.includes('did not apply')),
+      texts(readTree).join('|'),
+    )
   }
 
   /* The other reason a merge is skipped: the two sources answered with

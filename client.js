@@ -709,6 +709,7 @@ window.__ModuleLoader__.load({
         'sql.failed': 'failed',
         'sql.merged': 'Merged rows',
         'sql.partial': 'partial',
+        'sql.halfApplied': '{failed} of {total} source(s) did not apply the change',
         'sql.skipped': 'No merged table',
         'scene.saveAs': 'Save as a scene',
         'scene.save': 'Save scene',
@@ -1563,6 +1564,7 @@ window.__ModuleLoader__.load({
         'sql.failed': '失败',
         'sql.merged': '合并结果',
         'sql.partial': '部分',
+        'sql.halfApplied': '{failed}/{total} 个数据源没有应用这次改动',
         'sql.skipped': '没有合并表',
         'scene.saveAs': '存为场景',
         'scene.save': '保存场景',
@@ -5845,6 +5847,20 @@ window.__ModuleLoader__.load({
       const answers = result && Array.isArray(result.sources) ? result.sources : []
       const merged = (result && result.merged) || null
       const skipped = result && result.mergeSkipped ? String(result.mergeSkipped) : ''
+      /* A change that landed on some sources and not on others. Each card then
+         tells its own truth — one succeeded, one failed — and that is precisely
+         the state a reader is least able to reconstruct: the database is now
+         half-updated, and no merged table exists to carry the `partial` pill
+         that would say so. So it is said in one line, with both counts. Only
+         for a change: a *read* that lost a source has a merged table, and that
+         table's own pill already covers it. */
+      const halfApplied =
+        result && result.changed === true && result.partial === true
+          ? {
+              failed: Array.isArray(result.failed) ? result.failed.length : 0,
+              total: answers.length,
+            }
+          : null
       return h(
         Card,
         { title: t('sql.title') },
@@ -5979,6 +5995,13 @@ window.__ModuleLoader__.load({
               answers.map((entry, index) =>
                 h(SqlSourceAnswer, { key: `${(entry.datasource || {}).id || index}`, t, entry, ownRows: !merged }),
               ),
+            )
+          : null,
+        halfApplied
+          ? h(
+              'p',
+              { className: 'dbmcp-hint dbmcp-edge-error' },
+              fmt(t('sql.halfApplied'), { failed: halfApplied.failed, total: halfApplied.total }),
             )
           : null,
         merged
