@@ -224,6 +224,72 @@ class FanOut(unittest.TestCase):
                           merge=True, order_by=["total"])
         self.assertIn("unknown column", caught.exception.message)
 
+    def test_an_unknown_order_column_is_refused_even_when_the_columns_drift(self):
+        # Drift is the answer to "why is there no table", never to "which column
+        # did you mean": a typo in `order_by` has to be named whatever the shards
+        # returned, or the caller reads `mergeSkipped` and never learns the sort
+        # was refused.
+        connection = sqlite3.connect(Path(self.dir) / "b.db")
+        connection.execute("drop table ledger")
+        connection.execute("create table ledger (id integer, total real)")
+        connection.execute("insert into ledger values (1, 5.0)")
+        connection.commit()
+        connection.close()
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("select * from ledger", datasources=["shard-a", "shard-b"],
+                          merge=True, order_by=["nope"])
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("nope", caught.exception.message)
+
+    def test_a_write_refuses_order_by_before_opening_a_connection(self):
+        with self.assertRaises(engines.DbError) as caught:
+            aggregate.run("update ledger set amount = 99",
+                          datasources=["writable", "writable2"],
+                          order_by=["id"], confirm_no_transaction=True)
+        self.assertEqual(caught.exception.code, "user_error")
+        self.assertIn("order_by", caught.exception.message)
+        # Nothing opened: the rows are exactly as setUp left them.
+        for name, rows in (("w1", 4), ("w2", 2)):
+            connection = sqlite3.connect(Path(self.dir) / f"{name}.db")
+            amounts = [row[0] for row in connection.execute("select amount from ledger")]
+            connection.close()
+            self.assertEqual(amounts, [index * 10.0 for index in range(rows)])
+
+    def test_one_connection_per_source_rather_than_waves(self):
+        # A wave would make a 16-source call outlive the deadline the caller set,
+        # and the failure would look like a broken tool rather than a slow query.
+        recorded = {}
+
+        class InlinePool:
+            def __init__(self, max_workers=None):
+                recorded["max_workers"] = max_workers
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def submit(self, function, *arguments):
+                future = type("Done", (), {})()
+                future.result = lambda: function(*arguments)
+                return future
+
+        names = [f"shard-{index}" for index in range(10)]
+        self._registry["datasources"] = [
+            {"id": name, "name": name, "kind": "sqlite", "readOnly": True, "group": "",
+             "config": {"file": str(Path(self.dir) / "a.db")}}
+            for name in names
+        ]
+        # `aggregate` reaches the pool through `concurrent.futures`, so that is
+        # the name to stand in for (restored by the patcher on the way out).
+        real = aggregate.concurrent.futures.ThreadPoolExecutor
+        aggregate.concurrent.futures.ThreadPoolExecutor = InlinePool
+        self.addCleanup(setattr, aggregate.concurrent.futures, "ThreadPoolExecutor", real)
+        out = aggregate.run("select id from ledger", datasources=names)
+        self.assertTrue(out["ok"])
+        self.assertEqual(recorded["max_workers"], 10)
+
     def test_drifted_columns_are_not_zipped(self):
         connection = sqlite3.connect(Path(self.dir) / "b.db")
         connection.execute("drop table ledger")

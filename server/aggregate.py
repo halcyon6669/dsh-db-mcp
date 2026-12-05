@@ -145,11 +145,12 @@ def resolve_sources(datasources: list[str] | None = None, group: str | None = No
     return profiles
 
 
-# How many connections a fan-out holds open at once. A pool wider than this turns
-# one question into a load spike on every shard at the same moment, which is the
-# opposite of what a cross-shard read is for; eight is enough to hide the
-# round-trip latency of a handful of sources without becoming a benchmark.
-MAX_PARALLEL = 8
+# How many connections a fan-out holds open at once. A fan-out's whole point is
+# concurrency, and `MAX_FANOUT` is already the user's own declaration of how many
+# shards they meant to ask: one connection per source. Splitting into waves would
+# let a legitimate 16-source call run past the statement deadline the caller set,
+# so the failure would look like a broken tool rather than a slow statement.
+MAX_PARALLEL = MAX_FANOUT
 
 
 def _source_card(profile: dict) -> dict:
@@ -393,12 +394,15 @@ def merge_rows(
     if not answered:
         return None, "no source answered"
 
+    # `_order_key` runs before the drift check on purpose: drift explains why
+    # there is no table, and an unknown column explains what the caller got wrong.
+    # Returning the drift first would swallow the typo entirely.
+    compare = _order_key(order_by, answered[0]["columns"])
     drift = _column_lists_agree(answered)
     if drift:
         return None, drift
 
     rows = [list(row) for item in answered for row in item["rows"]]
-    compare = _order_key(order_by, answered[0]["columns"])
     if compare is not None:
         rows.sort(key=functools.cmp_to_key(compare))
 
@@ -446,6 +450,15 @@ def run(
     started = time.perf_counter()
     profiles = resolve_sources(datasources, group)
     statement, changed = _gate(sql, profiles, confirm_no_transaction)
+    # Refused here, beside the other admissions, so it costs no socket: a write
+    # answers with a count, so an `order_by` on one is a request nothing can
+    # honour — and silently ignoring it would look like a sort that happened.
+    if changed and any(str(item).strip() for item in (order_by or [])):
+        raise engines.DbError(
+            "user_error",
+            "order_by has nothing to sort: this statement changes data",
+            "drop order_by, or run a statement that returns rows",
+        )
     # One secrets read for the whole fan-out: a fan-out naming the same host twice
     # must not read the file twice, and a store error here is still one error.
     secrets = _store_call(store.load_secrets)

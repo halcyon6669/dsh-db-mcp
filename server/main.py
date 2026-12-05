@@ -1443,6 +1443,12 @@ def execute_sql_many(
     means it is not the whole answer: a source failed, or one was cut at
     `max_rows` — rows are stacked in source order and never deduplicated.
 
+    This is a fan-out, not a distributed query. Each source runs the whole
+    statement on its own, so a `LIMIT` inside it applies per source and
+    `count(*)` comes back as one count per source: a merged table of counts is a
+    table of counts, not a total. Aggregate in SQL where a single source can
+    answer, or add the numbers up yourself.
+
     One statement per call, exactly as execute_sql: no scripts, no batches.
     """
     try:

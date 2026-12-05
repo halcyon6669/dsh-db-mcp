@@ -133,7 +133,34 @@ def _rows_of(outcome) -> int | None:
     rows = outcome.get("rows")
     if isinstance(rows, list):
         return len(rows)
+    # A fan-out has none of the three at the top level: its counts live in the
+    # merged table or in each source's own answer.
+    merged = outcome.get("merged")
+    if isinstance(merged, dict):
+        count = merged.get("rowCount")
+        if isinstance(count, int) and not isinstance(count, bool):
+            return count
+    sources = outcome.get("sources")
+    if isinstance(sources, list):
+        counts = [item.get("affectedRows") for item in sources if isinstance(item, dict)]
+        # The sum only when *every* source reported one: a partial sum pretending
+        # to be a total is worse than no number at all.
+        if counts and all(isinstance(c, int) and not isinstance(c, bool) for c in counts):
+            return sum(counts)
     return None
+
+
+def _sources_of(call) -> list[str] | None:
+    """The sources a fan-out named, or `None` when the call named one at most."""
+    named = call.get("datasources") if isinstance(call, dict) else None
+    if not isinstance(named, list):
+        return None
+    # Only real strings: a number or a dict in the list is a malformed call, and
+    # the log should not paint it as a source name.
+    names = [item.strip() for item in named if isinstance(item, str) and item.strip()]
+    if not names:
+        return None
+    return names[:MAX_CONFIRM]
 
 
 def client_name() -> str | None:
@@ -176,6 +203,12 @@ def entry(name: str, args, started: float, outcome, error, now: float | None = N
         "ok": error is None and not (isinstance(outcome, dict) and outcome.get("ok") is False),
         "ms": max(0, int(((time.time() if now is None else now) - started) * 1000)),
     }
+    # A fan-out names `datasources`, not `datasource`, so its line would otherwise
+    # name no source at all — for the one call that can leave several databases in
+    # different states. Kept beside `datasource`: a reader compares the two.
+    sources = _sources_of(call)
+    if sources:
+        record["sources"] = sources
     if isinstance(client, str) and client.strip():
         record["client"] = client.strip()
     sql = call.get("sql")
