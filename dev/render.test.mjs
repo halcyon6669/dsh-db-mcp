@@ -3774,6 +3774,126 @@ if (typeof SqlPanel !== 'function') {
     })(),
     'setSqlResult does not reset the view state',
   )
+
+  /* One result, drawn under whatever sort the page holds — the fixture the
+     cycle and the descending assertions below both render from. */
+  const sortableAnswer = {
+    ok: true,
+    sql: 'select id, qty from customer',
+    changed: false,
+    partial: false,
+    sources: [
+      { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 40], [2, 10]], rowCount: 2, truncated: false, elapsedMs: 4 },
+      { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id', 'qty'], rows: [[1, 5]], rowCount: 1, truncated: false, elapsedMs: 5 },
+    ],
+    failed: [],
+    merged: { columns: ['id', 'qty'], rows: [[1, 40], [2, 10], [1, 5]], rowCount: 3, stackedTotal: 3, truncated: false, partial: false, order: [] },
+    mergeSkipped: null,
+    elapsedMs: 9,
+  }
+  /* What a click on a header *produces*: render the page under `startSort`,
+     press the header labelled `name`, and hand back the sort it asked its owner
+     to store. A cycle that never runs is a cycle nothing checks. */
+  const clickSort = (name, startSort) => {
+    let asked = null
+    const tree = SqlPanel({
+      t,
+      sources: shards,
+      result: sortableAnswer,
+      sort: startSort,
+      onSort: (next) => {
+        asked = next
+      },
+    })
+    const head = collect(tree, (node) => node.type === 'th').find(
+      (node) => String((node.children || [])[0] || '') === name,
+    )
+    if (!head || typeof head.props.onClick !== 'function') return null
+    head.props.onClick()
+    return asked
+  }
+  const ascClick = clickSort('qty', { key: '', descending: false })
+  const descClick = ascClick ? clickSort('qty', ascClick) : null
+  const backClick = descClick ? clickSort('qty', descClick) : null
+  const otherClick = descClick ? clickSort('id', descClick) : null
+  check(
+    'sql page: the first click on a header sorts it ascending',
+    ascClick && ascClick.key === 'c:qty' && ascClick.descending === false,
+    JSON.stringify(ascClick),
+  )
+  check(
+    'sql page: the second click on the same header turns it around',
+    descClick && descClick.key === 'c:qty' && descClick.descending === true,
+    JSON.stringify(descClick),
+  )
+  check(
+    'sql page: the third click goes back to the order the rows came in',
+    backClick && backClick.key === '' && backClick.descending === false,
+    JSON.stringify(backClick),
+  )
+  check(
+    'sql page: clicking a different header starts ascending again',
+    otherClick && otherClick.key === 'c:id' && otherClick.descending === false,
+    JSON.stringify(otherClick),
+  )
+
+  const descendingTree = render('sql page sorted down', () =>
+    SqlPanel({ t, sources: shards, result: sortableAnswer, sort: { key: 'c:qty', descending: true } }),
+  )
+  if (descendingTree) {
+    const downHeads = collect(descendingTree, (node) => node.type === 'th')
+    const markedDown = downHeads.filter((node) => node.props['aria-sort'] === 'descending')
+    /* The header that is not sorted still has to say so: `none` is what tells a
+       screen reader the arrow it cannot see is not pointing anywhere. */
+    const markedNone = downHeads.filter((node) => node.props['aria-sort'] === 'none')
+    check(
+      'sql page: the descending header says so, and the other one says none',
+      markedDown.length === 1 && markedNone.length === 1,
+      `${markedDown.length} down / ${markedNone.length} none`,
+    )
+    const downArrows = collect(descendingTree, (node) => node.props.className === 'dbmcp-sql-arrow')
+    check(
+      'sql page: the descending arrow points down',
+      downArrows.length === 1 && String((downArrows[0].children || [])[0] || '') === '▼',
+      String(downArrows.length),
+    )
+    const downCells = collect(descendingTree, (node) => node.type === 'td')
+      .slice(0, 2)
+      .map((cell) => String((cell.children || []).join('')))
+      .join('|')
+    check('sql page: the descending table is drawn in that order', downCells === '1|40', downCells)
+  }
+
+  /* The merged table's row count and the count of what arrived can disagree:
+     the merge cuts rows on the way in. The sentence beside the pill is the only
+     thing that says so, so it has to appear when the merge was cut and stay
+     silent when it was not. */
+  const countT = (key) => ({ 'sql.totalRows': '{n} row(s) in total', 'audit.rows': '{n} row(s)' })[key] || key
+  const cutAnswer = (truncated) => ({
+    ok: true,
+    changed: false,
+    partial: false,
+    sources: [
+      { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated, elapsedMs: 1 },
+    ],
+    failed: [],
+    merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, stackedTotal: 700, truncated, partial: false, order: [] },
+    mergeSkipped: null,
+    elapsedMs: 1,
+  })
+  check(
+    'sql page: a cut merged table says how many rows there were',
+    texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(true) })).some((line) =>
+      line.includes('700 row(s) in total'),
+    ),
+    texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(true) })).join(' / '),
+  )
+  check(
+    'sql page: a whole merged table claims no total it does not have',
+    !texts(SqlPanel({ t: countT, sources: shards, result: cutAnswer(false) })).some((line) =>
+      line.includes('in total'),
+    ),
+  )
 }
 
 // the component's own header still took a min-height plus a bottom margin when

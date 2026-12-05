@@ -5893,11 +5893,14 @@ window.__ModuleLoader__.load({
     /**
      * A plain table of strings, for the tables the SQL page draws.
      *
-     * Every cell goes through `tableCell` because a cell is whatever JSON
+     * Every body cell goes through `tableCell` because a cell is whatever JSON
      * arrived: a number, a boolean, a null for a column the row did not fill.
      * Rendering the value itself would let a `null` cell vanish and shift the
      * row left, which is the one way a result table can lie about its own
-     * columns.
+     * columns. A header is not a cell but a column name, which `columns`
+     * already holds as a string, so it prints through `label` — the key is
+     * `c:<name>` or `source`, and `label` is what turns a key back into the
+     * word over the column.
      *
      * The table sits in its own scrolling wrapper: a result is as wide as the
      * statement asked for, and a wide one would otherwise push its rightmost
@@ -5964,15 +5967,14 @@ window.__ModuleLoader__.load({
         )
       /* The provenance cell is drawn only when the caller handed over the ids —
          no caller does yet — and its tint is the caller's own colour for that
-         source rather than something this file invents. */
+         source rather than something this file invents. A source with no tint
+         gets the bare tag: `dbmcp-src-` with nothing after it would name a
+         colour that does not exist. */
       const sourceCell = (at) => {
         const id = String(sourceIds[at] || '')
         const tints = props.sourceTints && typeof props.sourceTints === 'object' ? props.sourceTints : {}
-        return h(
-          'td',
-          { key: 'source' },
-          h('span', { className: `dbmcp-src-tag dbmcp-src-${String(tints[id] || '')}` }, id),
-        )
+        const tint = tints[id] ? ` dbmcp-src-${tints[id]}` : ''
+        return h('td', { key: 'source' }, h('span', { className: `dbmcp-src-tag${tint}` }, id))
       }
       return h(
         'div',
