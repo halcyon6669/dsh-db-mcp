@@ -25,6 +25,8 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { REFUSED_PORTS, refusedByFetch } from './port.mjs'
+
 const run = promisify(execFile)
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)))
 
@@ -702,6 +704,153 @@ check(
   'workflows: every asserted string is one cli.js can print',
   unprintable.length === 0,
   unprintable.length ? `cli.js never prints: ${unprintable.map((t) => `'${t}'`).join(', ')}` : '',
+)
+
+/* ---- ports a test server may listen on ---- */
+
+/* `dev/port.mjs` exists because `fetch` refuses a fixed list of ports before it
+   opens a socket, and `server.listen(0)` on Windows hands out numbers from that
+   list. The module's list is measured, not quoted — Node accepts `991`–`993`,
+   which the spec text lists — so a constant there is only as good as the
+   evidence behind it.
+ *
+ *  This is the reference: the WHATWG "bad port" list as published, which is the
+ *  widest thing any of these lists ever claims. Candidates are probed from it and
+ *  from the module, so the guard fails in both directions — a port the OS hands
+ *  out and fetch refuses but the module omits, and a port the module refuses that
+ *  fetch would happily reach. Both are silent in a suite until someone's `npm
+ *  test` dies on `bad port` with nothing pointing here.
+ *
+ *  Scanning the whole dynamic range instead would be exact and take twenty
+ *  seconds; the candidate set costs a second and covers every number any of the
+ *  two lists names. That is the trade this guard makes deliberately.
+ */
+/* `0` is in the spec text but is a sentinel ("any port"), not a port, so it is
+   left out: binding it succeeds and then nothing is reachable. */
+const SPEC_PORTS = [
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540,
+  548, 554, 556, 563, 587, 601, 636, 989, 990, 991, 992, 993, 995, 1719, 1720,
+  1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668,
+  6669, 6679, 6697, 10080,
+]
+
+const portFacts = await (async () => {
+  const { createServer } = await import('node:http')
+  /* One port at a time, with the listener up while `fetch` asks. Closing first
+     would make every port look refused — an ECONNREFUSED and a bad port are
+     different answers, and this is the only place that can tell them apart. */
+  const probe = async (port) => {
+    const server = createServer((request, response) => {
+      response.writeHead(200, { 'content-type': 'text/plain' })
+      response.end('alive')
+    })
+    const bound = await new Promise((resolve) => {
+      server.once('error', () => resolve(false))
+      server.listen(port, '127.0.0.1', () => resolve(true))
+    })
+    if (!bound) return 'unbindable'
+    let outcome
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: 'close' } })
+      await response.text()
+      outcome = response.status === 200 ? 'reached' : `answered ${response.status}`
+    } catch (error) {
+      const cause = String((error && error.cause && error.cause.message) || (error && error.message) || '')
+      outcome = /bad port/i.test(cause) ? 'refused' : `failed: ${cause.slice(0, 60)}`
+    }
+    await new Promise((resolve) => server.close(resolve))
+    return outcome
+  }
+
+  const candidates = [...new Set([...SPEC_PORTS, ...REFUSED_PORTS])].sort((a, b) => a - b)
+  const missing = []
+  const bogus = []
+  const odd = []
+  let probed = 0
+  let unbindable = 0
+  for (const port of candidates) {
+    const outcome = await probe(port)
+    if (outcome === 'unbindable') {
+      unbindable += 1
+      continue
+    }
+    probed += 1
+    const refused = refusedByFetch(port)
+    if (outcome === 'refused' && !refused) missing.push(port)
+    else if (outcome !== 'refused' && refused) bogus.push(`${port} (${outcome})`)
+    else if (outcome !== 'refused' && outcome !== 'reached') odd.push(`${port} (${outcome})`)
+  }
+  return { missing, bogus, odd, probed, unbindable }
+})()
+
+check(
+  'ports: the refused list has no duplicates and every entry is a port number',
+  new Set(REFUSED_PORTS).size === REFUSED_PORTS.length &&
+    REFUSED_PORTS.every((port) => Number.isInteger(port) && port > 0 && port < 65536),
+  `${REFUSED_PORTS.length} entries, ${new Set(REFUSED_PORTS).size} distinct`,
+)
+check(
+  'ports: the probe bound enough candidates to mean something',
+  portFacts.probed >= 20,
+  `probed ${portFacts.probed}, unbindable ${portFacts.unbindable}`,
+)
+check(
+  'ports: every port fetch refuses that the OS hands out is on the list',
+  portFacts.missing.length === 0,
+  portFacts.missing.length ? `fetch refused but not listed: ${portFacts.missing.join(', ')}` : '',
+)
+check(
+  'ports: every port on the list is one fetch would really refuse',
+  portFacts.bogus.length === 0,
+  portFacts.bogus.length ? `listed but usable: ${portFacts.bogus.join(', ')}` : '',
+)
+check(
+  'ports: no candidate answers in a way the probe cannot classify',
+  portFacts.odd.length === 0,
+  portFacts.odd.length ? portFacts.odd.join(', ') : '',
+)
+
+/* A list cannot fail for a port nobody routed through it. That is the shape of
+   the bug this repairs: `dev/shims.test.mjs` bound an ephemeral port and fetched
+   it, and nothing said the two had to agree. So the suites are scanned. The rule
+   is the strict one — outside `dev/port.mjs` itself, no suite asks the OS for an
+   ephemeral port with a bare listen — because a weaker rule ("mentions
+   listenForFetch") passes while the call is still unmade; the import line alone
+   satisfies it. */
+const binders = []
+/* The probe reads the source with comments blanked, so a suite explaining this
+   rule in prose does not fail it. The pattern is assembled from escaped pieces
+   for the same reason: written literally, it would match its own line here. */
+const BARELY = new RegExp('\\.listen\\(0\\b')
+const unwired = (text) => BARELY.test(text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, ''))
+for (const name of await readdir(join(root, 'dev'))) {
+  if (!name.endsWith('.mjs') || name === 'port.mjs') continue
+  const text = await readFile(join(root, 'dev', name), 'utf8')
+  if (unwired(text)) binders.push(name)
+}
+/* Two suites bind a port and never hand it to `fetch`, which is the only client
+   that refuses ports. `manual-probe` binds a silent listener and talks to a
+   Python child on the port it printed (15000+); `ui-server` fetches through a
+   stubbed `window.fetch` inside a VM, so its socket is never the one fetched.
+   Both are reasons, not permissions: the second check below fails if one of them
+   stops binding, so an exemption cannot outlive what it excused. */
+const exemptFromPortGuard = {
+  'manual-probe.test.mjs': 'fetches the port the Python child printed (15000+), not one it bound',
+  'ui-server.test.mjs': 'fetches through a stubbed window.fetch in a VM; no socket reaches that port',
+}
+const unguarded = binders.filter((name) => !exemptFromPortGuard[name])
+const staleExemptions = Object.keys(exemptFromPortGuard).filter((name) => !binders.includes(name))
+check(
+  'ports: no suite binds an ephemeral port outside dev/port.mjs',
+  unguarded.length === 0,
+  unguarded.length ? `binding an ephemeral port directly: ${unguarded.join(', ')}` : '',
+)
+check(
+  'ports: no suite is exempted from that rule without still binding a port',
+  staleExemptions.length === 0,
+  staleExemptions.length ? `stale exemptions: ${staleExemptions.join(', ')}` : '',
 )
 
 console.log(`\n${pass}/${pass + fail} checks passed`)

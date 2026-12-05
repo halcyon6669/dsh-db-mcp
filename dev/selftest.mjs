@@ -13,6 +13,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHost } from '../src/host.js'
 
+import { listenForFetch } from './port.mjs'
+
 const keep = process.argv.includes('--keep')
 const explicit = process.argv.find((arg) => arg.startsWith('--dir='))
 const dir = explicit ? explicit.slice(6) : await mkdtemp(join(tmpdir(), 'dbmcp-selftest-'))
@@ -55,7 +57,7 @@ const sqliteFile = join(dbeaverHome, 'sample.db')
 
 const host = createHost({ dir, dbeaverRoots: [dbeaverHome], config: { probeTimeoutMs: 5000 } })
 const server = createServer((req, res) => host.handle(req, res))
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+await listenForFetch(server)
 const base = `http://127.0.0.1:${server.address().port}`
 
 const results = []
@@ -1033,7 +1035,7 @@ try {
   )
   const legacyHost = createHost({ dir: legacyDir, config: { probeTimeoutMs: 5000 } })
   const legacyServer = createServer((req, res) => legacyHost.handle(req, res))
-  await new Promise((resolve) => legacyServer.listen(0, '127.0.0.1', resolve))
+  await listenForFetch(legacyServer)
   const legacyBase = `http://127.0.0.1:${legacyServer.address().port}/plugins/db-mcp/api`
   try {
     // The migration is fired without being awaited, so give it a moment to land

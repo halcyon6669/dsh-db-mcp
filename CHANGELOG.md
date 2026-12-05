@@ -779,6 +779,24 @@ report of each version in more detail.
   the panel has a `code.*` line for every code it knows, and the English sentence stays
   in parentheses so a pasted report still has the driver's own words. An unknown code
   falls back to that sentence rather than to its own name.
+- **A test server no longer lands on a port `fetch` refuses.** `npm test` failed
+  occasionally at `dev/shims.test.mjs` with `TypeError: fetch failed` / `cause: bad
+  port`, naming no code and replicating on nothing. The cause was structural:
+  `server.listen(0, '127.0.0.1', …)` asks the OS for a port, Windows answers out of
+  its dynamic range (1024–15000 by default), and Node's `fetch` implements the
+  WHATWG URL spec, which refuses a fixed list *before* opening a socket. Seventeen
+  of those numbers sit inside that range — 1719, 1720, 1723, 2049, 3659, 5060, 5061,
+  6000, 6566, 6665–6669, 6679, 6697 and 10080 — so roughly one run in a thousand
+  died on a message that pointed at nothing. `dev/port.mjs` now owns the list and a
+  `listenForFetch(server)` that drops a refused port and asks for another; the five
+  suites that bind a port and then fetch it go through it. `dev/infra.test.mjs`
+  re-measures the list against the running Node in both directions, because a
+  constant is only as good as the evidence behind it and this one has already
+  drifted: the spec text lists 991–993 and Node accepts all three, while 989, 990,
+  993 and 995 really are refused. Suites that talk over `node:http` are untouched —
+  that client has no such list. (`dev/port.mjs`, `dev/port.test.mjs`,
+  `dev/infra.test.mjs`, `dev/shims.test.mjs`, `dev/selftest.mjs`, `dev/p5.test.mjs`,
+  `dev/password-target.test.mjs`, `dev/target-change-permissions.test.mjs`.)
 
 ## [3.0.0] - 2026-12-01
 

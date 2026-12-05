@@ -104,7 +104,8 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/writes.test.py` | the write guard: statement splitting, the DDL opt-in switch, reads and row writes always passing |
 | `dev/secretbox.test.py` | the envelope reader: key file, round trips, aad mismatch, plaintext fallback |
 | `dev/selftest.mjs` | mounts `src/host.js` on a throwaway port: registry, validation, groups, bulk, schema route, DBeaver scan against a DBeaver home the suite writes itself, probes |
-| `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, the shared limit file is the one both readers use, and every file in a shipped directory is matched by `files` (so a new `server/*.json` cannot be left out of the tarball) |
+| `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, the shared limit file is the one both readers use, every file in a shipped directory is matched by `files` (so a new `server/*.json` cannot be left out of the tarball), and the port list in `dev/port.mjs` is re-measured against the running Node in both directions |
+| `dev/port.test.mjs` | `dev/port.mjs`: the retry in `listenForFetch` drops a refused port and asks again, running out of rounds rejects instead of hanging or leaving a listener behind, and the seventeen refused ports inside the Windows dynamic range are on the list while the numbers Node accepts are not |
 | `dev/shims.test.mjs` | mounts `index.js`, checks both routes, `/reload`, tool publication, and that `package.json` has no BOM |
 | `dev/parse.test.mjs` | the connection-string parser (DSN, JDBC, TNS, SID, paths) |
 | `dev/render.test.mjs` | components rendered with a stub React: tab bar, form fields, list, bulk bar, breadcrumbs |
