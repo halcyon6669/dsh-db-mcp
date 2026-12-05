@@ -159,6 +159,47 @@ class FanOut(unittest.TestCase):
         out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"])
         self.assertFalse(out["ok"])
         self.assertIn("no source answered", out["error"]["message"])
+        # Both names, because a fan-out that named two sources and heard from
+        # neither has two things to say and one line to say them in.
+        self.assertIn("shard-a:", out["error"]["message"])
+        self.assertIn("shard-b:", out["error"]["message"])
+
+    def test_one_failing_source_answers_exactly_like_its_own_tool(self):
+        # A fan-out that named one source *is* that source's own call. Prefixing
+        # the failure with "no source answered: shard-a: " would make one broken
+        # table read differently depending on which tool ran the same statement.
+        out = aggregate.run("select id from no_such_table", datasources=["shard-a"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error"]["message"],
+                         "OperationalError: no such table: no_such_table")
+        self.assertEqual(out["error"]["code"], "db_error")
+        # The per-source card is still there: the panel renders it beside the error.
+        self.assertEqual(len(out["sources"]), 1)
+        self.assertEqual(out["failed"], ["shard-a"])
+        self.assertEqual(out["mergeSkipped"], "no source answered")
+
+    def test_one_failing_source_keeps_its_code_and_hint(self):
+        # `code` and `hint` are what the caller branches on and what the panel
+        # shows under the message; passing the body through must not flatten them.
+        def refuse(profile, connection, statement, max_rows, full_text):
+            raise engines.DbError("user_error", "this source said no", "ask another source")
+
+        saved_connection = aggregate._open
+        saved_execute = engines.execute_sql
+        aggregate._open = lambda profile, secrets: (None, None)
+        engines.execute_sql = refuse
+        self.addCleanup(setattr, aggregate, "_open", saved_connection)
+        self.addCleanup(setattr, engines, "execute_sql", saved_execute)
+        out = aggregate.run("select id from ledger", datasources=["shard-a"])
+        self.assertFalse(out["ok"])
+        self.assertEqual(out["error"]["code"], "user_error")
+        self.assertEqual(out["error"]["message"], "this source said no")
+        self.assertEqual(out["error"]["hint"], "ask another source")
+        # A copy, not the card's own dict: the card is rendered from this same
+        # answer, and one object shared by two fields is one edit away from the
+        # error quietly rewriting a source that did not change.
+        self.assertIsNot(out["error"], out["sources"][0]["error"])
+        self.assertEqual(out["error"], out["sources"][0]["error"])
 
     def test_two_statements_are_refused(self):
         with self.assertRaises(engines.DbError) as caught:

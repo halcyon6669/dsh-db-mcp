@@ -496,7 +496,14 @@ def run(
         "elapsedMs": int((time.perf_counter() - started) * 1000),
     }
     if len(failed) == len(sources):
-        # Nothing answered, so there is no fan-out to report — only why not.
+        # Nothing answered, so there is no fan-out to report — only why not. One
+        # named source is that source's own call, so its error body is the body:
+        # prefixing it would make the same failure read differently depending on
+        # which tool ran it. The copy, not the card's dict, because the card is
+        # rendered from this same answer and one object in two fields is one edit
+        # away from the error rewriting a source that did not change.
+        if len(sources) == 1:
+            return {**answer, "ok": False, "error": dict(sources[0]["error"])}
         first = sources[0]["error"]
         detail = "; ".join(
             f"{item['datasource']['id']}: {item['error']['message']}" for item in sources
