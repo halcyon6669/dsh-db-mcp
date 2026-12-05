@@ -5858,21 +5858,54 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * A value read as a number, or `null` when it is not one.
+     *
+     * A column's type is a fact about one source and the merged table keeps the
+     * shape the sources sent: `numeric(12,2)` arrives as the string `"9.00"`
+     * because the server stringifies a `Decimal`, while a sqlite shard sends
+     * numbers as numbers. So the same column can be TEXT on one shard and a
+     * number on the next, and sorting that column as text puts `"10"` before
+     * `"9"`. A string counts only when it is a finite decimal literal, which
+     * keeps `"0x10"`, `"inf"`, `"nan"`, `"1_0"` and `""` text: reading those as
+     * numbers would order a version column as a quantity. `true` is not a
+     * number here either — a flag column is not a quantity.
+     */
+    const NUMBER_TEXT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+    function sqlNumber(value) {
+      if (typeof value === 'number') return Number.isFinite(value) ? value : null
+      if (typeof value === 'string') {
+        const text = value.trim()
+        if (!NUMBER_TEXT.test(text)) return null
+        const parsed = Number(text)
+        return Number.isFinite(parsed) ? parsed : null
+      }
+      return null
+    }
+
+    /**
      * One comparison for the merged table's header sort.
      *
-     * The server sorts with the same three rules (`_order_key`): a NULL is not
+     * The server sorts with the same rules (`_order_key`): a NULL is not
      * the smallest value but the absence of one and sorts last either way;
-     * numbers compare as numbers; and a pair of different types compares as
-     * text so a shard that spelled a column differently cannot make the sort
-     * throw halfway through.
+     * numbers compare as numbers, including a number that arrived as text;
+     * and a pair of different types compares as text so a shard that spelled a
+     * column differently cannot make the sort throw halfway through.
      */
     function sqlCompare(one, other, descending) {
       const empty = (value) => value === null || value === undefined
       if (empty(one) || empty(other)) return empty(one) === empty(other) ? 0 : empty(one) ? 1 : -1
       if (one === other) return 0
+      /* A pair is compared as numbers only when both sides are numbers: a
+         number beside a word has no numeric order, so it stays text. */
+      const first = sqlNumber(one)
+      const second = sqlNumber(other)
       let difference
-      if (typeof one === 'number' && typeof other === 'number') difference = one < other ? -1 : 1
-      else difference = String(one) < String(other) ? -1 : 1
+      if (first !== null && second !== null) {
+        /* Numerically equal but differently spelled (`"1.5"` against `"1.50"`)
+           is a tie, so the rows keep the order they were stacked in. */
+        if (first === second) return 0
+        difference = first < second ? -1 : 1
+      } else difference = String(one) < String(other) ? -1 : 1
       return descending ? -difference : difference
     }
 

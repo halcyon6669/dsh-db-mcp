@@ -3659,14 +3659,29 @@ if (typeof SqlPanel !== 'function') {
   if (typeof sqlCompare !== 'function' || typeof sqlVisible !== 'function') {
     check('sql page: the sort and filter rules are testable', false, 'sqlCompare/sqlVisible missing')
   } else {
-    const nums = [3, 1, null, 2]
-    const ascNums = [0, 1, 2, 3].sort((a, b) => sqlCompare(nums[a], nums[b], false)).map((at) => nums[at])
-    const descNums = [0, 1, 2, 3].sort((a, b) => sqlCompare(nums[a], nums[b], true)).map((at) => nums[at])
+    /* Numeric fixture chosen so that text order and numeric order disagree:
+       as text the order is 10, 100, 2, 9 — every assertion below is a
+       numeric answer, and would flip to the text answer if the numeric
+       branch were removed. */
+    const nums = [10, 9, null, 100, 2]
+    const ascNums = [0, 1, 2, 3, 4].sort((a, b) => sqlCompare(nums[a], nums[b], false)).map((at) => nums[at])
+    const descNums = [0, 1, 2, 3, 4].sort((a, b) => sqlCompare(nums[a], nums[b], true)).map((at) => nums[at])
     /* NULL is not the smallest value, it is the absence of one: it stays last
        either way, which is the rule the server's `_order_key` already uses. */
-    check('sql page: a numeric column sorts ascending with NULL last', JSON.stringify(ascNums) === '[1,2,3,null]', JSON.stringify(ascNums))
-    check('sql page: a numeric column sorts descending with NULL last', JSON.stringify(descNums) === '[3,2,1,null]', JSON.stringify(descNums))
+    check('sql page: a numeric column sorts ascending with NULL last', JSON.stringify(ascNums) === '[2,9,10,100,null]', JSON.stringify(ascNums))
+    check('sql page: a numeric column sorts descending with NULL last', JSON.stringify(descNums) === '[100,10,9,2,null]', JSON.stringify(descNums))
     check('sql page: text sorts as text', sqlCompare('ann', 'bob', false) < 0)
+    /* `numeric(12,2)` reaches the panel as a string, so the column the reader
+       most wants ordered arrives as TEXT and must still sort as a number. */
+    const spelled = ['9', '10', '2']
+    const ascSpelled = [0, 1, 2].sort((a, b) => sqlCompare(spelled[a], spelled[b], false)).map((at) => spelled[at])
+    check('sql page: a number that arrived as text still sorts as a number', JSON.stringify(ascSpelled) === '["2","9","10"]', JSON.stringify(ascSpelled))
+    check('sql page: two spellings of one number compare equal', sqlCompare('1.5', '1.50', false) === 0 && sqlCompare('1.50', '1.5', true) === 0)
+    /* The guard, not the greed: these are words that merely look numeric, and
+       read as numbers they would order a version column as a quantity. */
+    const words = ['0x10', '0x9', 'inf', '1_0', ''].sort((a, b) => sqlCompare(a, b, false))
+    check('sql page: text that only looks numeric stays text', JSON.stringify(words) === '["","0x10","0x9","1_0","inf"]', JSON.stringify(words))
+    check('sql page: a number beside a word compares as text', sqlCompare('9', 'inf', false) < 0 && sqlCompare('zzz', '9', false) > 0)
     /* One shard spells a column numeric, another spells it text. A total order
        is the only answer that does not throw halfway through a sort. */
     let mixedOkay = true
@@ -3694,6 +3709,10 @@ if (typeof SqlPanel !== 'function') {
     /* `40` matches `4` as a substring, and `NULL` does not: the filter reads the
        same text the cell prints. */
     check('sql page: a filter matches the printed cell text', JSON.stringify(filtered.order) === '[0]' && filtered.shown === 1, JSON.stringify(filtered))
+    /* `0` is in the middle of `40`, not at its start: a filter that only looked
+       at the beginning of the cell would show nothing here. */
+    const inside = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '0' }, { key: '', descending: false })
+    check('sql page: a filter matches inside a cell, not just at its start', JSON.stringify(inside.order) === '[0,1,2]' && inside.shown === 3, JSON.stringify(inside))
     const emptied = sqlVisible(filterColumns, filterRows, null, { 'c:qty': 'zzz' }, { key: '', descending: false })
     check('sql page: a filter that matches nothing shows nothing', emptied.order.length === 0 && emptied.shown === 0, JSON.stringify(emptied))
     const bothAtOnce = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '1' }, { key: 'c:qty', descending: false })
@@ -3701,6 +3720,10 @@ if (typeof SqlPanel !== 'function') {
     check('sql page: filter applies before sort', JSON.stringify(bothAtOnce.order) === '[1,2]' && bothAtOnce.shown === 2, JSON.stringify(bothAtOnce))
     const bySource = sqlVisible(filterColumns, [[1, 5], [2, 6], [3, 7]], ['b', 'a', 'b'], {}, { key: 'source', descending: false })
     check('sql page: the provenance column sorts by source id', JSON.stringify(bySource.order) === '[1,0,2]', JSON.stringify(bySource))
+    /* A filter is a reader looking for a row, not a case-matching exercise: the
+       shard named in lower case has to be found by an upper-case search. */
+    const shouty = sqlVisible(filterColumns, [[1, 5], [2, 6]], ['shard-a', 'shard-b'], { source: 'SHARD-B' }, { key: '', descending: false })
+    check('sql page: a filter ignores case', JSON.stringify(shouty.order) === '[1]' && shouty.shown === 1, JSON.stringify(shouty))
   }
 
   const sortTree = render('sql page sorted', () =>
