@@ -61,8 +61,8 @@ report of each version in more detail.
   per shard and produced no table. `execute_sql_many` is the twenty-second MCP tool: it
   names its sources (`datasources` ids, or a `group`, never "all of them" — a call that
   names nothing is refused, because the convenient default is the one that writes
-  somewhere nobody meant), runs the statement on each in parallel with at most eight
-  connections open, and returns one card per source, plus a merged table when the
+  somewhere nobody meant), runs the statement on each in parallel with one connection
+  per source, and returns one card per source, plus a merged table when the
   statement returns rows. A shard that
   fails is reported next to that shard and does not fail the call. The merge stacks
   only sources whose columns agree by position, never deduplicates rows, and sorts on
@@ -219,6 +219,33 @@ report of each version in more detail.
   catalogue cannot itself describe.
 
 ### Changed
+- **The SQL page reads like a result grid.** The merged table arrived as a finished
+  picture: to read it in another order you typed keys into a *Sort the merged rows*
+  box and ran the whole fan-out again, and nothing on the page said which shard a row
+  had come from. The headers are buttons now — click once for ascending, again for
+  descending, a third time for the order the sources were stacked — and every column
+  has a filter box under its header that narrows the rows already on screen. Both
+  happen in the browser over rows the page holds, so neither costs a second query,
+  and a new result clears both rather than leaving a filter behind that hides rows.
+  When the merged rows came from more than one source, the first column names each
+  row's source: `merged.rowSources` is a parallel list of source ids, in row order
+  after any sort, and `merged.stackedTotal` reports how many rows were stacked before
+  the merged table's own cap, so a cut table shows `40 row(s) in total` beside its
+  count instead of a number that silently reads as the whole answer. Each source's
+  answer is drawn as its own bordered block, and one whose list was cut at the row cap
+  says `(truncated)` after its count instead of looking complete. The row count box
+  under the statement is the page's own *rows per source* (1 to 2000, default 2000)
+  rather than the Tools-page setting, so a fan-out can be made cheap without changing
+  the cap every other query uses.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `server/aggregate.py`, `docs/guide.md`, `docs/guide.zh.md`, `docs/reference.md`.)
+- **A fan-out opens one connection per source, in one wave.** `MAX_FANOUT` capped a
+  call at 16 sources but `MAX_PARALLEL` was 8, so a legitimate 16-source call ran in
+  two rounds: extra wall time for a call the caller had already been allowed to make,
+  and enough dead time to push a slow statement past the deadline it set — the failure
+  then arrived looking like a broken tool rather than a slow statement. `MAX_PARALLEL`
+  is `MAX_FANOUT` now, so the pool opens exactly one connection per named source and
+  `docs/reference.md` no longer claims eight.
 - **The datasource export can carry only what you tick.** *Export the list* wrote the
   whole registry every time, so moving one connection to another machine meant
   exporting five and pruning them by hand. The sources are now a checklist under the

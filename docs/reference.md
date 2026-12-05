@@ -261,7 +261,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `preview_aliases` | `scene_id`, `value`, `datasource?`, `limit=10` | `{ value, keys: [{ alias, table, column, type, hits, samples, ms, truncated, warning }] }` — trial-runs a saved scene's business keys against the live catalog without saving anything; `hits` is a bounded equality count for `value`, `samples` a few real column values, and `warning` covers a stale column, disagreeing type families, a value the column cannot hold and 0 hits; samples and hit counts never reach the audit log. A draft preview passes `aliases` and `tables` together — aliases without `tables` is refused, because the columns cannot be checked without knowing which tables are on screen |
 | `sample_rows` | `table`, `datasource?`, `limit=20`, `schema?` | `{ columns, rows, rowCount, truncated }`; `limit` defaults to the panel's `limits.sampleRows` |
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
-| `execute_sql_many` | `sql`, `datasources?`, `group?`, `max_rows?`, `full_text?`, `merge?`, `order_by?`, `confirm_no_transaction?` | `{ ok, sql, sources: [{ datasource: { id, name, kind, readOnly, target }, ok, columns, rows, rowCount, truncated, elapsedMs, affectedRows? } \| { datasource, ok: false, error: { code, message, hint? } }], failed, changed, partial, merged, mergeSkipped, elapsedMs }` — one statement on each named source, in parallel; every source answers for itself and one failure does not fail the call; `merged` is `{ columns, rows, rowCount, truncated, partial, order }` or `null`; see below |
+| `execute_sql_many` | `sql`, `datasources?`, `group?`, `max_rows?`, `full_text?`, `merge?`, `order_by?`, `confirm_no_transaction?` | `{ ok, sql, sources: [{ datasource: { id, name, kind, readOnly, target }, ok, columns, rows, rowCount, truncated, elapsedMs, affectedRows? } \| { datasource, ok: false, error: { code, message, hint? } }], failed, changed, partial, merged, mergeSkipped, elapsedMs }` — one statement on each named source, in parallel; every source answers for itself and one failure does not fail the call; `merged` is `{ columns, rows, rowSources, rowCount, stackedTotal, truncated, partial, order }` or `null`; see below |
 | `explain_query` | `sql`, `datasource?` | `{ sql, plan }` (engine-specific text) |
 | `get_ddl` | `table`, `datasource?`, `schema?` | `{ ddl, source: 'sqlite_master' \| 'columns' }` |
 | `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
@@ -287,8 +287,11 @@ must name its sources`, because the convenient default is the one that writes to
 database nobody meant to touch. A group no source carries is refused with the labels
 that do exist, a declared but empty group is refused too, and repeated ids collapse to
 one. The cap is 16 sources per call (`MAX_FANOUT`); past that it is a batch job
-wearing a query's clothes. At most eight connections are open at a time
-(`MAX_PARALLEL`), so a wide fan-out does not reach every shard as a load spike.
+wearing a query's clothes. A call opens one connection per named source in a single
+wave — `MAX_PARALLEL` is `MAX_FANOUT` — so a 16-source call is 16 sockets at once
+rather than two rounds of eight. Splitting it into waves would add a second round to a
+wide fan-out for no gain, and could push a legitimate call past the statement deadline,
+which would make a slow statement arrive looking like a broken tool.
 
 The statement is admitted once, before any connection opens, so a refusal costs no
 sockets: one statement per call, exactly as `execute_sql`, with the same wording for
@@ -313,22 +316,31 @@ only when nothing answered at all — then `mergeSkipped` is `no source answered
 top-level `partial` is true only for a half-applied write: `changed` and at least one
 source failed.
 
-`max_rows` caps each source's list, not the total — it falls back to the panel's
-`maxRows` setting and is bounded by the hard limit (`DB_MCP_MAX_ROWS_HARD`, 2000) the
-way `execute_sql` is. The merged table has its own cap of that same hard limit, applied
-after stacking, and reports it as `merged.truncated`.
+`max_rows` caps each source's list, not the total — an unnamed call falls back to the
+panel's `maxRows` setting and every value is bounded by the hard limit
+(`DB_MCP_MAX_ROWS_HARD`, 2000) the way `execute_sql` is. The panel's SQL page does not
+rely on that fallback: it always sends its own *rows per source* number, taken from the
+box under the statement rather than from the Tools-page setting, so the same fan-out can
+be run at different list sizes without touching a setting that other pages share. The
+merged table has its own cap of that same hard limit, applied after stacking,
+and reports it as `merged.truncated`.
 
 With `merge` on — the default, and `merge: false` leaves `merged` and `mergeSkipped`
 both null because nothing was skipped, the caller said not to — `merged` is one table
-from every source that answered: `{ columns, rows, rowCount, truncated, partial,
-order }`. Rows are stacked in source order and **never deduplicated**: two shards of
-one schema legitimately hold different rows, and a merge that dropped them would answer
-a different question. Only sources whose column lists agree are stacked, compared by
-position and case-insensitively (`Amount` and `amount` are one schema with different
-handwriting, a second column that means something else is drift); drift yields no
-table and a `mergeSkipped` naming both sides. A statement that changes data returns
-counts rather than rows, so `mergeSkipped` says `a statement that changes data
-returns no rows to merge` instead of leaving the silence to be inferred.
+from every source that answered: `{ columns, rows, rowSources, rowCount, stackedTotal,
+truncated, partial, order }`. `columns` and `rows` keep the shape a single source's
+answer has, and a row is never widened with a source field; `rowSources` is a parallel
+list of source ids, one per row, in the same order — after any sort and after the cap —
+so the same index names the source in both. `rowCount` is how many rows the table holds
+and `stackedTotal` how many were stacked before the merged cap was applied, so the two
+are equal unless `truncated` is true. Rows are stacked in source order and **never
+deduplicated**: two shards of one schema legitimately hold different rows, and a merge
+that dropped them would answer a different question. Only sources whose column lists
+agree are stacked, compared by position and case-insensitively (`Amount` and `amount`
+are one schema with different handwriting, a second column that means something else is
+drift); drift yields no table and a `mergeSkipped` naming both sides. A statement that
+changes data returns counts rather than rows, so `mergeSkipped` says `a statement that
+changes data returns no rows to merge` instead of leaving the silence to be inferred.
 
 `order_by` sorts the merged table and only the merged table: a list of column names,
 `"col"` ascending and `"-col"` descending, matched case-insensitively, with NULLs
@@ -336,7 +348,10 @@ last in both directions. A name the merged table does not hold is a `user_error`
 listing the ones it does. `merged.order` echoes the keys actually applied, and
 `merged.partial` is the table's own flag, deliberately wider than the top-level one:
 it means *this is not the whole answer* — some source failed, one source's list was cut
-at `max_rows`, or the merged table itself hit its own cap.
+at `max_rows`, or the merged table itself hit its own cap. The SQL page never sends
+`order_by`: it sorts and filters in the browser over the rows it already holds, by
+clicking a column header or typing in a column's filter box, so neither costs a second
+query. The parameter stays on the tool for callers that want the server to do it.
 
 One thing this is not: **a distributed query.** Each statement runs independently on
 its shard, so a `limit` written inside the SQL applies per shard, not to the merged

@@ -111,7 +111,7 @@ the connection and version pills. Below the masthead, twelve tabs:
 | Relations | the join graph: scan a project for the joins its code writes, propose one by hand, confirm, reject or withdraw one |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
-| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, sort the merged result |
+| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort and type under one to filter |
 | Share | move a graph — the joins and its scenes — or the data-source list itself to another machine, as a file with no passwords in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
@@ -367,17 +367,25 @@ question that spans shards: the same schema on several databases, one query each
 the sources in the list — **Tick all** and **Tick none** are there for the wide case,
 and the button stays disabled until at least one is ticked, because there is no "all
 sources" default that could run somewhere you did not mean. Type the statement in the
-box and, if you want the merged rows sorted, a key or two in *Sort the merged rows*
-(`col` ascending, `-col` descending, NULLs last either way). Press **Run on the
-ticked sources**.
+box, set **rows per source** below it if 2000 is not what you want — that number caps
+each source's list, it is not a cap on the merged table — and press **Run on the ticked
+sources**.
 
-Read the answer in two passes. First the cards, one per source: its id, how many rows
-came back or how many it changed, how long it took, and on a failure the error where
-that source is — a shard that refused does not turn the others into an error. Then the
-merged table, which stacks every source whose columns line up and is labelled `partial`
-when it is not the whole answer (a source failed, one list was cut at the row cap, or
-the merged rows themselves hit their cap). When there is no table at all the page says
-**No merged table** and gives the reason, which is usually drift: the shards did not
+Read the answer in two passes. First the blocks, one per source, each in its own frame:
+its id, how many rows came back or how many it changed, how long it took, and on a
+failure the error where that source is — a shard that refused does not turn the others
+into an error. A list that was cut at the row cap says `(truncated)` after its count, so
+a short answer does not read as the whole one. Then the merged table, which stacks every
+source whose columns line up and is labelled `partial` when it is not the whole answer (a
+source failed, one list was cut at the row cap, or the merged rows themselves hit their
+cap — and when the merge cut rows of its own, the count it was cut from is printed beside
+the number left). Click a column header to sort by that column — once for ascending, again
+for descending, a third time to go back to the order the sources were stacked — and type
+in the box under a header to narrow the table to the rows that match. Both are done in
+the browser over rows already on screen, so neither asks the sources again, and a new
+result starts with neither. When the merged rows came from more than one source, the
+first column names the source each row came from. When there is no table at all the page
+says **No merged table** and gives the reason, which is usually drift: the shards did not
 return the same columns. If you ticked more than one source and the statement changes
 data, a checkbox appears first — *I know these sources share no transaction* — and the
 run is refused until it is ticked, because each shard commits on its own and a failure
