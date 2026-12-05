@@ -3235,6 +3235,46 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* The page used to borrow the Tools page's 200 — a number chosen for what the
+     agent may read back, applied here as if it were the size of the database.
+     It is the page's own number now, and it says so in a box. */
+  const capInputs = collect(plain, (node) => node.type === 'input' && node.props.type === 'number')
+  check('sql page: the row cap is a number box', capInputs.length === 1, `got ${capInputs.length}`)
+  check(
+    'sql page: the row cap box is bounded like the server is',
+    String((capInputs[0] || { props: {} }).props.min) === '1' && String((capInputs[0] || { props: {} }).props.max) === '2000',
+    `${(capInputs[0] || { props: {} }).props.min}..${(capInputs[0] || { props: {} }).props.max}`,
+  )
+  check(
+    'sql page: the row cap defaults to the hard limit',
+    Number((capInputs[0] || { props: {} }).props.value) === 2000,
+    String((capInputs[0] || { props: {} }).props.value),
+  )
+  const { sqlRowCap } = mod.__test
+  if (typeof sqlRowCap !== 'function') {
+    check('sql page: the row cap is a testable derivation', false, 'sqlRowCap missing')
+  } else {
+    const cases = [
+      ['', 2000],
+      ['0', 1],
+      ['-5', 1],
+      ['12.7', 12],
+      ['abc', 2000],
+      ['999999', 2000],
+      ['50', 50],
+    ]
+    const wrong = cases.filter(([typed, want]) => sqlRowCap(typed) !== want)
+    check('sql page: a typed row cap lands inside 1..2000', wrong.length === 0, JSON.stringify(wrong))
+  }
+  check(
+    'sql page: the request sends the clamped cap, not the raw text',
+    (() => {
+      const body = source.slice(source.indexOf('const runSql = async'), source.indexOf('const renderSql = '))
+      return /max_rows: sqlRowCap\(sqlRows\)/.test(body) && !/sqlMaxRows/.test(source)
+    })(),
+    source.slice(source.indexOf('const runSql = async')).slice(0, 200),
+  )
+
   /* A changing statement answers with a count, not a result set, so the merge is
      skipped on purpose — and saying why is the difference between "nothing to
      show" and "it worked". */
@@ -3528,9 +3568,12 @@ if (typeof SqlPanel !== 'function') {
     /datasources: sqlTargets/.test(sqlLogic),
     sqlLogic.slice(0, 160),
   )
+  /* Ruling 1 in the plan ledger: the page no longer sorts on the server, so the
+     sort list stops travelling — the merge still does, and a browser-side sort
+     is a later task. */
   check(
-    'sql page: the merge and its order travel with the request',
-    /merge: true/.test(sqlLogic) && /order_by: sqlOrderBy/.test(sqlLogic),
+    'sql page: the merge travels with the request, and no server-side sort does',
+    /merge: true/.test(sqlLogic) && !/order_by/.test(sqlLogic),
     sqlLogic.slice(0, 200),
   )
   check(

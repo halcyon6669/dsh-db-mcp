@@ -698,8 +698,8 @@ window.__ModuleLoader__.load({
         'sql.pickNone': 'Tick none',
         'sql.statement': 'Statement',
         'sql.placeholder': 'select id, name from customer where id > 100',
-        'sql.orderBy': 'Sort the merged rows',
-        'sql.orderHint': 'Comma separated; "col" ascending, "-col" descending. The sort happens after the merge, on the merged table only.',
+        'sql.maxRows': 'Rows per source',
+        'sql.maxRowsHint': 'Each source is cut at this many rows; it is not a cap on the merged table.',
         'sql.run': 'Run on the ticked sources',
         'sql.running': 'running…',
         'sql.confirmNoTx': 'I know these sources share no transaction',
@@ -1554,8 +1554,8 @@ window.__ModuleLoader__.load({
         'sql.pickNone': '取消全选',
         'sql.statement': '语句',
         'sql.placeholder': 'select id, name from customer where id > 100',
-        'sql.orderBy': '合并结果排序',
-        'sql.orderHint': '逗号分隔；「col」升序，「-col」降序。排序在合并之后进行，只作用于合并表。',
+        'sql.maxRows': '每源行数',
+        'sql.maxRowsHint': '每个源最多取这么多行；这不是合并表的行数上限。',
         'sql.run': '在勾选的数据源上执行',
         'sql.running': '执行中…',
         'sql.confirmNoTx': '我知道这些数据源之间没有事务',
@@ -5861,6 +5861,24 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * A row count the reader typed, made safe for the wire.
+     *
+     * The box is bounded in the markup, but a number input still hands back
+     * `''` for an empty box and whatever a paste put there, and `NaN` in the
+     * request would be sent as `null` and mean "no cap" to the server. The
+     * ceiling is the server's hard limit spelled out as a constant here: it is
+     * not exposed to any client, and an install that lowered it will clamp
+     * again on its side — the per-source row counts then show the difference.
+     */
+    function sqlRowCap(value) {
+      const text = String(value === null || value === undefined ? '' : value).trim()
+      if (text === '') return 2000
+      const typed = Number(text)
+      if (!Number.isFinite(typed)) return 2000
+      return Math.min(2000, Math.max(1, Math.floor(typed)))
+    }
+
+    /**
      * The one page in the panel that takes a written statement.
      *
      * Every other page here is a set of actions whose statements the server
@@ -5888,13 +5906,13 @@ window.__ModuleLoader__.load({
       const sources = Array.isArray(props.sources) ? props.sources : []
       const statement = typeof props.statement === 'string' ? props.statement : ''
       const ticked = Array.isArray(props.ticked) ? props.ticked : []
-      const orderBy = typeof props.orderBy === 'string' ? props.orderBy : ''
+      const rowsText = String(props.rows === undefined || props.rows === null ? '2000' : props.rows)
       const consent = props.consent === true
       const busy = props.busy === true
       const result = props.result || null
       const error = props.error || null
       const onChange = props.onChange || ignoreSql
-      const onOrderBy = props.onOrderBy || ignoreSql
+      const onRows = props.onRows || ignoreSql
       const onConsent = props.onConsent || ignoreSql
       const onTicked = props.onTicked || ignoreSql
       const onRun = props.onRun || ignoreSql
@@ -5998,16 +6016,18 @@ window.__ModuleLoader__.load({
         h(
           'label',
           { className: 'dbmcp-cell' },
-          h('span', { className: 'dbmcp-label' }, t('sql.orderBy')),
+          h('span', { className: 'dbmcp-label' }, t('sql.maxRows')),
           h('input', {
             className: 'dbmcp-input',
-            type: 'text',
-            value: orderBy,
-            spellCheck: false,
+            type: 'number',
+            min: 1,
+            max: 2000,
+            step: 1,
+            value: rowsText,
             disabled: busy,
-            onChange: (event) => onOrderBy(event.target.value),
+            onChange: (event) => onRows(event.target.value),
           }),
-          h('span', { className: 'dbmcp-hint' }, t('sql.orderHint')),
+          h('span', { className: 'dbmcp-hint' }, t('sql.maxRowsHint')),
         ),
         /* Two sources means two statements and no transaction to hold them
            together, so the tick is asked for exactly then — from the count,
@@ -8609,11 +8629,11 @@ function groupTables(tables) {
         setTraceZoomState(value)
       }
       /* The SQL page keeps four things, and they are kept differently on purpose.
-         The statement, the ticked ids, the order-by text and the consent flag
-         come back from the browser store, because they are what a reader
-         re-types and they describe no data. The answer does not: it carries rows
-         from every source it touched, so it lives in module memory like a walk
-         does and a page reload starts blank.
+         The statement, the ticked ids, the row cap and the consent flag come back
+         from the browser store, because they are what a reader re-types and they
+         describe no data. The answer does not: it carries rows from every source
+         it touched, so it lives in module memory like a walk does and a page
+         reload starts blank.
 
          Nothing is ticked on a first visit. A page whose opening click fans a
          statement out over every registered source is the accident the tool's
@@ -8625,7 +8645,11 @@ function groupTables(tables) {
         const saved = savedPanel.sqlTicked
         return Array.isArray(saved) ? saved.filter((id) => typeof id === 'string' && id) : []
       })
-      const [sqlOrderByText, setSqlOrderByText] = React.useState(() => String(savedPanel.sqlOrderByText || ''))
+      /* Kept as the text that was typed, never as the clamped number: a
+         controlled `value={sqlRowCap(text)}` would rewrite the box on every
+         keystroke, so clearing it to type a new number would snap back to 2000
+         and the reader could never type `8`. The clamp runs once per send. */
+      const [sqlRows, setSqlRows] = React.useState(() => String(savedPanel.sqlRows || '2000'))
       const [sqlConsentOn, setSqlConsentOn] = React.useState(() => savedPanel.sqlConsentOn === true)
       const [sqlResult, setSqlResultState] = React.useState(() => readResult('sql'))
       const setSqlResult = (value) => {
@@ -10551,25 +10575,15 @@ function groupTables(tables) {
         }
       }
 
-      /* The row cap is the one already set on the Tools page, not a second number
-       * this page invents: a reader who lowered it to 50 meant it everywhere, and
-       * the server applies it per source, not to the merged total. Left undefined
-       * when the settings have not arrived, so the server's own default decides. */
-      const sqlMaxRows = (() => {
-        const limits = (tools && tools.limits) || {}
-        const cap = Number(limits.maxRows)
-        return Number.isFinite(cap) && cap > 0 ? cap : undefined
-      })()
       /* The SQL page's one action.
        *
        * The statement is the only free text in the whole panel, so this is the
        * one place where what leaves the browser was typed rather than built.
        * Everything else in the body is a field the page owns: the ticked ids
        * (`sqlTargetsFor`, which drops a tick whose source has since been
-       * deleted rather than posting an id the server would refuse), the sort
-       * list parsed from its own box, and the row cap the settings already
-       * define — which is why the route can whitelist them and nothing here
-       * has to invent a request shape.
+       * deleted rather than posting an id the server would refuse), and the row
+       * cap its own box states — clamped by `sqlRowCap`, which is why the route
+       * can whitelist them and nothing here has to invent a request shape.
        *
        * The consent flag travels on EVERY request, not only when the box is
        * drawn. The server decides whether the statement changes data; the page
@@ -10582,10 +10596,6 @@ function groupTables(tables) {
           setSqlError(t('sql.noSource'))
           return
         }
-        const sqlOrderBy = sqlOrderByText
-          .split(',')
-          .map((name) => name.trim())
-          .filter(Boolean)
         const sqlConsent = sqlConsentOn
         setSqlBusy(true)
         setSqlError(null)
@@ -10593,9 +10603,8 @@ function groupTables(tables) {
           const payload = await apiPost('/sql', {
             sql: sqlStatement,
             datasources: sqlTargets,
-            max_rows: sqlMaxRows,
+            max_rows: sqlRowCap(sqlRows),
             merge: true,
-            order_by: sqlOrderBy,
             confirm_no_transaction: sqlConsent,
           })
           if (payload && payload.ok === false) {
@@ -15461,13 +15470,13 @@ function groupTables(tables) {
           sources,
           statement: sqlStatement,
           ticked: sqlTicked,
-          orderBy: sqlOrderByText,
+          rows: sqlRows,
           consent: sqlConsentOn,
           busy: sqlBusy,
           result: sqlResult,
           error: sqlError,
           onChange: remember('sqlStatement', setSqlStatement),
-          onOrderBy: remember('sqlOrderByText', setSqlOrderByText),
+          onRows: remember('sqlRows', setSqlRows),
           onConsent: remember('sqlConsentOn', setSqlConsentOn),
           onTicked,
           onRun: () => {
@@ -16041,6 +16050,8 @@ function groupTables(tables) {
         SqlPanel,
         /* The ticked list narrowed to the sources that still exist. */
         sqlTargetsFor,
+        /* The typed row cap made safe for the wire. */
+        sqlRowCap,
         IdChip,
         kindBadge,
         probeFailed,
