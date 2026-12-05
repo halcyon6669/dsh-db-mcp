@@ -22,6 +22,8 @@ import { join } from 'node:path'
 
 import { createHost } from '../src/host.js'
 
+import { listenForFetch } from './port.mjs'
+
 const root = await mkdtemp(join(tmpdir(), 'dbmcp-target-perms-'))
 
 const results = []
@@ -47,7 +49,7 @@ async function mount(options = {}) {
     probeRemote: async () => ({ ok: true, message: 'connected', latencyMs: 1 }),
   })
   const server = createServer((request, response) => host.handle(request, response))
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  await listenForFetch(server)
   const base = `http://127.0.0.1:${server.address().port}`
   const call = async (method, path, body) => {
     const response = await fetch(`${base}/plugins/db-mcp/api${path}`, {

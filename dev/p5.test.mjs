@@ -10,6 +10,8 @@ import { join, dirname } from 'node:path'
 import { createHost } from '../src/host.js'
 import { auditOk, withoutManualPress } from '../src/tools.js'
 
+import { listenForFetch } from './port.mjs'
+
 let passed = 0
 let failed = 0
 
@@ -46,7 +48,7 @@ const host = await createHost({
   legacyVscodeFiles: () => [clientFiles.legacy],
 })
 const server = createServer((request, response) => host.handle(request, response))
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+await listenForFetch(server)
 const base = `http://127.0.0.1:${server.address().port}`
 
 const PREFIX = '/plugins/db-mcp/api'
@@ -73,7 +75,7 @@ const post = async (path, body) => {
  */
 async function freePort() {
   const probe = createServer()
-  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  await listenForFetch(probe)
   const { port } = probe.address()
   await new Promise((resolve) => probe.close(resolve))
   return port

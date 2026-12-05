@@ -12,6 +12,8 @@ import { readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { listenForFetch } from './port.mjs'
+
 // The host reads package.json with JSON.parse, which rejects a UTF-8 BOM. A BOM
 // written by an editor shows up as "availability: missing" in the plugin card, so
 // the manifest is checked here.
@@ -75,7 +77,7 @@ const dispatch = (req, res) => {
   route.handler(req, res)
 }
 const server = createServer(dispatch)
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+await listenForFetch(server)
 const base = `http://127.0.0.1:${server.address().port}/plugins/db-mcp/api`
 
 const health = await (await fetch(`${base}/health`)).json()

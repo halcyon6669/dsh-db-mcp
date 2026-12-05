@@ -30,7 +30,9 @@ else — and a mistake is reported with the wording a single-source call uses.
 from __future__ import annotations
 
 import concurrent.futures
+import decimal
 import functools
+import re
 import time
 from collections.abc import Callable
 
@@ -43,6 +45,36 @@ import writes
 # caller should split it rather than have one call hold a thread pool open against
 # a list whose results nobody could read in one answer.
 MAX_FANOUT = 16
+
+# A column's type is a fact about one source, and the merged table keeps the
+# shape the sources sent: `numeric(12,2)` arrives as the string `"9.00"` because
+# `engines._cell` stringifies `Decimal`, and sqlite sends numbers as numbers. So
+# a numeric column can be TEXT on one shard and a number on the next, and sorting
+# that column as text puts `"10"` before `"9"`. This recognises a value that is a
+# number even though it arrived as text; anything that is not matched stays text,
+# including `"0x10"`, `"inf"`, `"nan"`, `"1_0"` and the empty string.
+_NUMBER_TEXT = re.compile(r"^[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$")
+
+
+def _as_number(value):
+    """`value` as a `decimal.Decimal`, or `None` when it is not a number as text.
+
+    `bool` is excluded on purpose: it is an `int` in Python, and `True` sorting
+    between 0 and 2 would order a flag column as though it were a quantity.
+    """
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float, decimal.Decimal)):
+        return decimal.Decimal(str(value))
+    if isinstance(value, str):
+        text = value.strip()
+        if _NUMBER_TEXT.match(text):
+            try:
+                return decimal.Decimal(text)
+            except decimal.InvalidOperation:
+                return None
+    return None
+
 
 
 def _store_call(function, *arguments):
@@ -362,6 +394,17 @@ def _order_key(order_by: list[str] | None, columns: list[str]) -> Callable[[list
                 return 1 if one is None else -1
             if one == other:
                 continue
+            # A pair is compared as numbers only when both sides are numbers:
+            # a number beside a word has no numeric order, so it stays text.
+            first, second = _as_number(one), _as_number(other)
+            if first is not None and second is not None:
+                # Numerically equal but differently spelled (`"1.5"` against
+                # `"1.50"`) is a tie: it keeps the order the rows were stacked
+                # in instead of inventing an order between equal values.
+                if first == second:
+                    continue
+                difference = -1 if first < second else 1
+                return -difference if descending else difference
             try:
                 difference = -1 if one < other else 1
             except TypeError:
@@ -389,6 +432,10 @@ def merge_rows(
     `run()`'s top-level flag: it means "this table is not the whole answer" — some
     source failed, or a source's own row list was cut at `max_rows`. The top-level
     flag only ever describes a half-applied write.
+
+    `rowSources` is a parallel array of source ids, one per row, because `rows` is
+    what every other consumer renders and a row must not grow a column of its own.
+    `stackedTotal` is how many rows were stacked before `limit` cut them.
     """
     answered = [item for item in sources if item.get("ok")]
     if not answered:
@@ -402,18 +449,35 @@ def merge_rows(
     if drift:
         return None, drift
 
-    rows = [list(row) for item in answered for row in item["rows"]]
+    rows: list[list] = []
+    row_sources: list[str] = []
+    for item in answered:
+        source_id = str(item["datasource"]["id"])
+        for row in item["rows"]:
+            rows.append(list(row))
+            row_sources.append(source_id)
     if compare is not None:
-        rows.sort(key=functools.cmp_to_key(compare))
+        # Sort by position, not by row: `rows` and `row_sources` are two views of
+        # one list, and sorting them separately is how they would come apart.
+        order = sorted(
+            range(len(rows)),
+            key=functools.cmp_to_key(lambda one, other: compare(rows[one], rows[other])),
+        )
+        rows = [rows[at] for at in order]
+        row_sources = [row_sources[at] for at in order]
 
-    truncated = len(rows) > limit
+    stacked_total = len(rows)
+    truncated = stacked_total > limit
     if truncated:
         rows = rows[:limit]
+        row_sources = row_sources[:limit]
 
     return {
         "columns": list(answered[0]["columns"]),
         "rows": rows,
+        "rowSources": row_sources,
         "rowCount": len(rows),
+        "stackedTotal": stacked_total,
         "truncated": truncated,
         "partial": truncated
         or any(item.get("truncated") for item in answered)

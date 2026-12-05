@@ -364,6 +364,97 @@ class FanOut(unittest.TestCase):
         self.assertIsNone(out["merged"])
         self.assertIn("no rows to merge", out["mergeSkipped"])
 
+    def test_every_row_knows_which_source_it_came_from(self):
+        out = aggregate.run("select id, amount from ledger order by id",
+                            datasources=["shard-a", "shard-b"])
+        merged = out["merged"]
+        self.assertEqual(len(merged["rowSources"]), merged["rowCount"])
+        self.assertEqual(merged["rowSources"], ["shard-a"] * 3 + ["shard-b"] * 5)
+
+    def test_a_sorted_merge_keeps_each_row_with_its_source(self):
+        out = aggregate.run("select id, amount from ledger",
+                            datasources=["shard-a", "shard-b"],
+                            order_by=["-amount", "id"])
+        merged = out["merged"]
+        # The fixture: shard-a holds amounts 0/10/20 (ids 0/1/2), shard-b holds
+        # 0/10/20/30/40 (ids 0/1/2/3/4). Descending by amount, then ascending by
+        # id. The 20s and the 10s and the 0s each tie on both keys, and a tie keeps
+        # the order they were stacked in — shard-a's row first.
+        self.assertEqual(merged["rowSources"], ["shard-b", "shard-b", "shard-a",
+                                                "shard-b", "shard-a", "shard-b",
+                                                "shard-a", "shard-b"])
+        self.assertEqual([row[1] for row in merged["rows"]],
+                         [40.0, 30.0, 20.0, 20.0, 10.0, 10.0, 0.0, 0.0])
+
+    def test_a_capped_merge_keeps_the_total_it_was_cut_from(self):
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"],
+                            merge_limit=3)
+        merged = out["merged"]
+        self.assertEqual(merged["rowCount"], 3)
+        self.assertTrue(merged["truncated"])
+        self.assertEqual(merged["stackedTotal"], 8)
+        self.assertEqual(len(merged["rowSources"]), 3)
+
+    def test_an_uncapped_merge_reports_the_same_total_twice(self):
+        out = aggregate.run("select id from ledger", datasources=["shard-a", "shard-b"])
+        merged = out["merged"]
+        self.assertFalse(merged["truncated"])
+        self.assertEqual(merged["stackedTotal"], merged["rowCount"])
+
+    def test_ordering_and_a_cap_compose(self):
+        # Ordering chooses which rows survive the cap, so the two are not
+        # independent: the cap must cut the sorted order, not the stacked one.
+        out = aggregate.run("select id, amount from ledger",
+                            datasources=["shard-a", "shard-b"],
+                            order_by=["-amount", "id"], merge_limit=3)
+        merged = out["merged"]
+        self.assertEqual([row[0] for row in merged["rows"]], [4, 3, 2])
+        self.assertEqual([row[1] for row in merged["rows"]], [40.0, 30.0, 20.0])
+        self.assertEqual(merged["rowSources"], ["shard-b", "shard-b", "shard-a"])
+        self.assertEqual(merged["rowCount"], 3)
+        self.assertEqual(merged["stackedTotal"], 8)
+        self.assertTrue(merged["truncated"])
+
+    def test_a_numeric_column_compares_as_a_number_not_as_text(self):
+        # numeric(12,2) reaches the merged table as a JSON string, so the
+        # comparator sees TEXT: sorting it as text puts "10" before "9".
+        out = aggregate.run("select '9' as n union all select '10' union all select '2'",
+                            datasources=["shard-a", "shard-b"], order_by=["n"])
+        self.assertEqual([row[0] for row in out["merged"]["rows"]],
+                         ["2", "2", "9", "9", "10", "10"])
+
+    def test_two_spellings_of_one_number_compare_equal(self):
+        # "2.0" and "2" are the same value, so neither may sort before the
+        # other: they tie, and a tie keeps the order they were stacked in —
+        # shard-a's two rows first, each spelling in the order the query wrote
+        # it. As text "2" would come first and the result would be 2,2,2.0,2.0.
+        out = aggregate.run("select '2.0' as n union all select '2'",
+                            datasources=["shard-a", "shard-b"], order_by=["n"])
+        self.assertEqual([row[0] for row in out["merged"]["rows"]],
+                         ["2.0", "2", "2.0", "2"])
+
+    def test_text_that_only_looks_numeric_stays_text(self):
+        # Hex, an infinity, the empty string and an underscore separator are not
+        # numbers. Reading them as numbers would order a version column as a
+        # quantity, so the guard has to be visible: as text "0x10" sorts before
+        # "0x9", while read as hex 16 against 9 it would come last.
+        out = aggregate.run(
+            "select '0x10' as n union all select '0x9' union all select 'inf'"
+            " union all select '1_0' union all select ''",
+            datasources=["shard-a"], order_by=["n"])
+        self.assertEqual([row[0] for row in out["merged"]["rows"]],
+                         ["", "0x10", "0x9", "1_0", "inf"])
+
+    def test_an_infinity_and_a_nan_are_words_not_numbers(self):
+        # Only a FINITE decimal counts as a number read from text. `inf` and
+        # `nan` parse as `Decimal` but have no order among themselves, so a
+        # comparator that trusted `Decimal` alone would raise here and take the
+        # whole merge down; as text they order normally.
+        out = aggregate.run("select 'nan' as n union all select 'inf'",
+                            datasources=["shard-a"], order_by=["n"])
+        self.assertEqual([row[0] for row in out["merged"]["rows"]], ["inf", "nan"])
+
+
 
 if __name__ == "__main__":
     sys.exit(unittest.main(verbosity=2))

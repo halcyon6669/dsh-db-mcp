@@ -2586,6 +2586,76 @@
         overflow-x: auto;
         border-radius: 10px;
       }
+      /* One source, one answer, one block. The cards used to sit flush against
+         each other with no edge of their own, so the second source's id read as
+         a continuation of the first source's row count. A reader comparing two
+         shards needs to see where one ends. */
+      .dbmcp-sql-source {
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 8px;
+        padding: 8px 10px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .dbmcp-sql-source + .dbmcp-sql-source {
+        margin-top: 6px;
+      }
+      .dbmcp-sql-source.is-error {
+        border-color: var(--dsw-alias-state-error-primary);
+      }
+      /* A header that sorts says so with the cursor and with the arrow, and the
+         box under it narrows the rows already on screen. Neither is a query. */
+      .dbmcp-sql-table th.dbmcp-sql-sort {
+        cursor: pointer;
+        user-select: none;
+      }
+      .dbmcp-sql-sort .dbmcp-sql-arrow {
+        margin-left: 4px;
+        font-size: 10px;
+        color: var(--dsw-alias-brand-primary);
+      }
+      /* A header takes focus because it answers Enter and Space, so it has to
+         show where the focus is: the arrow moves with a sort, not with a tab. */
+      .dbmcp-sql-sort:focus-visible,
+      .dbmcp-sql-table th .dbmcp-sql-filter:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary);
+        outline-offset: 1px;
+      }
+      /* The box sits under its header, so it is sized to the column and reads as
+         a control of the table rather than a form field of the page. */
+      .dbmcp-sql-table th .dbmcp-sql-filter {
+        width: 100%;
+        box-sizing: border-box;
+        margin-top: 3px;
+        padding: 2px 6px;
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 6px;
+        background: var(--dsw-alias-bg-base);
+        color: var(--dsw-alias-label-primary);
+        font: inherit;
+        font-size: 11px;
+        font-weight: 400;
+      }
+      /* Five tints, five aliases: the panel has no sixth hue, and a literal hex
+         would stop following the theme. The dot carries the colour and the id
+         carries the identity, so a repeated tint costs nothing. */
+      .dbmcp-src-1 { color: var(--dsw-alias-brand-primary); }
+      .dbmcp-src-2 { color: var(--dsw-alias-state-success-primary); }
+      .dbmcp-src-3 { color: var(--dsw-alias-state-warn-primary); }
+      .dbmcp-src-4 { color: var(--dsw-alias-state-error-primary); }
+      .dbmcp-src-5 { color: var(--dsw-alias-state-idle-primary); }
+      .dbmcp-src-tag {
+        display: inline-flex;
+        align-items: center;
+        white-space: nowrap;
+      }
+      .dbmcp-src-dot {
+        display: inline-block;
+        width: 7px;
+        height: 7px;
+        margin-right: 5px;
+        border-radius: 50%;
+        background: currentColor;
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
