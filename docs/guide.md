@@ -375,7 +375,12 @@ Read the answer in two passes. First the blocks, one per source, each in its own
 its id, how many rows came back or how many it changed, how long it took, and on a
 failure the error where that source is — a shard that refused does not turn the others
 into an error. A list that was cut at the row cap says `(truncated)` after its count, so
-a short answer does not read as the whole one. Then the merged table, which stacks every
+a short answer does not read as the whole one. With several answers the blocks can get
+long — five failures, each with a paragraph from its driver, push the merged table off
+the screen — so the card header carries **Fold all** and **Unfold all**, and each block
+has an arrow of its own. A folded block keeps the line that tells it apart (the id, the
+time, and the headline count) and drops the sentence and the table under it. Then the
+merged table, which stacks every
 source whose columns line up and is labelled `partial` when it is not the whole answer (a
 source failed, one list was cut at the row cap, or the merged rows themselves hit their
 cap — and when the merge cut rows of its own, the count it was cut from is printed beside

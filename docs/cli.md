@@ -306,12 +306,14 @@ dsh-db-mcp ui: http://127.0.0.1:7788/#t=eyJ…
 runtime: C:\Users\you\.dsh\db-mcp
 ```
 
-Open that link. **It is good for one page load.** The token after `#` never reaches
-the server in a URL — a fragment is not sent — so the page trades it for a session
-token over `POST /ui/session`, wipes it from the address bar, and keeps the session
-token in `localStorage` and in an `x-db-mcp-token` header on every request. Reloading
-the same tab works; opening the link in a second tab, or pasting it tomorrow, does
-not: restart `ui` and open the new link.
+Open that link. **It is good for ten minutes, and it can be opened more than once
+while it lasts** — a second tab, or a reload whose stored token was lost, trades the
+same ticket again and gets the same session. The token after `#` never reaches the
+server in a URL — a fragment is not sent — so the page trades it for a session token
+over `POST /ui/session`, wipes it from the address bar, and keeps the session token
+in `localStorage` and in an `x-db-mcp-token` header on every request. After ten
+minutes the link stops working, whether or not it was used: restart `ui` and open the
+new one.
 
 Everything the server answers is checked against that token, GETs included, and the
 `Host` header must be exactly `127.0.0.1:<port>`. Requests that change anything also

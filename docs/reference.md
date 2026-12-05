@@ -91,12 +91,14 @@ without DSH, on `127.0.0.1` and its own port. Three things differ, all of them o
 purpose:
 
 - **A session token is required on every route, reads included.** The page obtains it
-  by trading the one-time fragment token over `POST /ui/session` (`{ ticket }` →
+  by trading the fragment ticket over `POST /ui/session` (`{ ticket }` →
   `{ ok, token }`), and sends it back in `x-db-mcp-token`. A request without it is
-  `401` with `code: "bad_token"`; a spent or forged ticket is `403 bad_ticket`.
-  Unlike the plugin's check, a request here must carry an `Origin` equal to the page's
-  own origin for anything that is not `GET`/`HEAD` — a missing `Origin` is `403
-  bad_origin`, not a pass.
+  `401` with `code: "bad_token"`; an expired or forged ticket is `403 bad_ticket`.
+  The ticket is good for ten minutes from the moment the server starts and can be
+  traded any number of times in that window — it is the clock that ends a start link,
+  not a use count. Unlike the plugin's check, a request here must carry an `Origin`
+  equal to the page's own origin for anything that is not `GET`/`HEAD` — a missing
+  `Origin` is `403 bad_origin`, not a pass.
 - **`Host` must match exactly.** Anything other than `127.0.0.1:<port>` is `421`.
 - **The routes that exist only because DSH has agents answer `404` with
   `code: "dsh_only"`:** `GET`/`POST` on `/scopes`, `/scopes/delete`, `/scopes/clear`,

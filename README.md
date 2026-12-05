@@ -102,8 +102,8 @@ them like any other unknown word. What is left is `setup`, `ui`, `mcp`, `client-
 either or both and nothing needs converting. Passwords are typed into the page, never
 onto a command line, and every widening of permission there asks for a word to be typed
 back. `ui` is that same panel served from the package with no DSH behind it: it prints a
-one-time link, and the parts of the page that only make sense with a DSH agent are
-absent from it and refused by the server.
+start link that lasts ten minutes, and the parts of the page that only make sense with a
+DSH agent are absent from it and refused by the server.
 [cli.md](docs/cli.md) is the full page, including where the launcher looks for the
 package after an upgrade or an uninstall.
 

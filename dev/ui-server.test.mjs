@@ -489,7 +489,7 @@ async function main() {
     const plain = await runProcess([], { DB_MCP_RUNTIME: '' })
     check('no --dir exits non-zero', plain.code !== 0, `code=${plain.code} signal=${plain.signal}`)
     check(
-      'no --dir needs a terminal, because the start link is one-time',
+      'no --dir needs a terminal, because the start link is printed once and expires',
       /interactive terminal/.test(plain.stderr),
       plain.stderr.trim().split('\n')[0],
     )
@@ -563,9 +563,12 @@ async function main() {
         headers: { origin: app.origin },
         body: { ticket: app.ticket },
       })
-      check('the ticket exchanges for a token once', exchange.status === 200 && exchange.json.token === app.token, `status=${exchange.status}`)
+      check('the ticket exchanges for a token', exchange.status === 200 && exchange.json.token === app.token, `status=${exchange.status}`)
       check('the exchange reports it happened', app.exchanged === true)
 
+      /* The start link is good until it expires, not until it is first used: a
+         second tab, or a reload whose token was lost, trades the same ticket
+         again and gets the same session. */
       const replay = await raw(app.port, {
         method: 'POST',
         path: '/ui/session',
@@ -573,8 +576,8 @@ async function main() {
         body: { ticket: app.ticket },
       })
       check(
-        'the same start link cannot be used twice',
-        replay.status === 403 && replay.json.code === 'bad_ticket',
+        'the same start link still works a second time',
+        replay.status === 200 && replay.json.token === app.token,
         `status=${replay.status} body=${replay.text.slice(0, 120)}`,
       )
 
@@ -588,6 +591,47 @@ async function main() {
 
       const served = await api(app, '/datasources', { headers: page(app) })
       check('the token lets the page read', served.status === 200 && Array.isArray(served.json.datasources), `status=${served.status}`)
+    } finally {
+      if (app) await app.close()
+      box.remove()
+    }
+  }
+
+  /* --- 2b. the start link ends by the clock, not by being used ---------- */
+  {
+    const box = sandbox()
+    let app
+    try {
+      /* Ten minutes is the rule; a test cannot wait ten minutes, so the TTL is
+         passed in. What this proves is that the deadline is enforced at all —
+         the same code path that ends the real link. */
+      app = await start({ dir: box.runtime, ticketTtlMs: 120 })
+      const early = await raw(app.port, {
+        method: 'POST',
+        path: '/ui/session',
+        headers: { origin: app.origin },
+        body: { ticket: app.ticket },
+      })
+      check('a start link inside its window is accepted', early.status === 200 && early.json.token === app.token, `status=${early.status}`)
+
+      await new Promise((done) => setTimeout(done, 260))
+
+      const late = await raw(app.port, {
+        method: 'POST',
+        path: '/ui/session',
+        headers: { origin: app.origin },
+        body: { ticket: app.ticket },
+      })
+      check(
+        'the same start link is refused once its window has passed',
+        late.status === 403 && late.json.code === 'bad_ticket',
+        `status=${late.status} body=${late.text.slice(0, 160)}`,
+      )
+      check(
+        'the refusal names expiry, not misuse',
+        typeof late.json.error === 'string' && /expired/.test(late.json.error),
+        String(late.json && late.json.error),
+      )
     } finally {
       if (app) await app.close()
       box.remove()
@@ -1475,12 +1519,15 @@ async function main() {
       expect: { header: 'token-from-good-ticket', refused: false, expired: false, exchanges: 1 },
     },
     {
-      name: 'a spent start link says so and does not start the panel',
-      hash: '#t=spent-ticket',
+      name: 'an expired start link says so and does not start the panel',
+      hash: '#t=expired-ticket',
       stored: null,
       answer: {
         status: 403,
-        body: { ok: false, error: 'this start link is no longer valid; restart `dsh-db-mcp ui` and open the address it prints' },
+        body: {
+          ok: false,
+          error: 'this start link has expired or was never issued; restart `dsh-db-mcp ui` and open the address it prints',
+        },
       },
       expect: { header: null, refused: true, expired: false, exchanges: 1 },
     },

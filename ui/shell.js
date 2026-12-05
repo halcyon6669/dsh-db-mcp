@@ -22,10 +22,12 @@
   var ELEMENT_ID = 'root'
 
   /** ------------------------------------------------------------- the session
-   * The address printed by `dsh-db-mcp ui` carries a one-time ticket in the URL
-   * fragment. A fragment never leaves the browser, so it is not in any server or
-   * proxy log — but it IS in the address bar, so it is exchanged for a session
-   * token (kept in memory, one per origin) and then wiped from the address bar.
+   * The address printed by `dsh-db-mcp ui` carries a ticket in the URL fragment.
+   * A fragment never leaves the browser, so it is not in any server or proxy log
+   * — but it IS in the address bar, so it is exchanged for a session token (kept
+   * in memory, one per origin) and then wiped from the address bar. The ticket
+   * itself stays good until it expires, so the same printed address can be opened
+   * again in another tab while it lasts.
    *
    * The token goes on every API request as a header, never as a cookie: cookies
    * for 127.0.0.1 are not separated by port, so another localhost service would
@@ -95,8 +97,10 @@
     session.ready = new Promise(function (resolve, reject) {
       var ticket = ticketFromHash()
       if (ticket) {
-        /* One-time: wipe it before the network round trip, so a failure does not
-           leave the ticket sitting in the address bar for a screenshot to keep. */
+        /* Wipe it before the network round trip, so a failure does not leave the
+           ticket sitting in the address bar for a screenshot to keep. The server
+           still accepts the same ticket from another tab; this copy is just gone
+           from this one. */
         clearHash()
         exchange(ticket).then(
           function (token) {

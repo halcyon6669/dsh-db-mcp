@@ -3202,6 +3202,80 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* Five answers — five driver paragraphs, when they failed — push the merged
+     table off the screen. The fold buttons are the way back to a readable page,
+     and they only exist when there are at least two cards to fold. */
+  /* The dictionary stub turns `{n}` into nothing, so the count on a folded card
+     is asserted through a stub that spells its slot out — the same trick
+     `slotT` uses for the failure sentence. */
+  const foldT = (key) => ({ 'audit.rows': '{n} row(s)', 'code.detail': '{text} — {detail}' })[key] || key
+  const foldedTree = render('sql page folded cards', () =>
+    SqlPanel({
+      t: foldT,
+      sources: shards,
+      ticked: ['shard-a', 'shard-b'],
+      result: fanOut,
+      foldedCards: ['shard-a', 'shard-b'],
+    }),
+  )
+  if (foldedTree) {
+    const cards = collect(foldedTree, (node) => /^dbmcp-sql-source( |$)/.test(String(node.props.className || '')))
+    check('sql page: a folded card is marked folded', cards.every((card) => / is-folded/.test(String(card.props.className))), cards.map((c) => c.props.className).join(' | '))
+    const foldedLines = texts(foldedTree)
+    check(
+      'sql page: a folded card drops the explanation it was handing over',
+      !foldedLines.some((line) => line.includes('connection refused')),
+      foldedLines.join('|'),
+    )
+    check(
+      'sql page: a folded card still names its source and its count',
+      foldedLines.includes('shard-a') && foldedLines.includes('2 row(s)') && foldedLines.includes('shard-b'),
+      foldedLines.join('|'),
+    )    /* The fold control is a button with `aria-expanded`, not a div with a
+       cursor: the same contract the Tools page groups keep. */
+    const folds = collect(foldedTree, (node) => /dbmcp-fold/.test(String(node.props.className || '')))
+    check('sql page: every card carries a fold control', folds.length === 2, `got ${folds.length}`)
+    check(
+      'sql page: a folded card says it is collapsed, without the open arrow',
+      folds.every((node) => node.props['aria-expanded'] === false && !/ is-open/.test(String(node.props.className))),
+      folds.map((node) => `${node.props['aria-expanded']}/${node.props.className}`).join(' | '),
+    )
+  }
+
+  /* The two buttons live in the card header, beside the title — the place the
+     Tools page puts its equivalent pair. */
+  const actionsOf = (tree) => {
+    const heads = collect(tree, (node) => String(node.props.className || '') === 'dbmcp-card-actions')
+    return heads.length === 1 ? collect(heads[0], (node) => node.type === 'button').map((node) => texts(node).join('')) : []
+  }
+  const openActions = fanTree ? actionsOf(fanTree) : []
+  check(
+    'sql page: two source answers offer fold all and unfold all',
+    openActions.includes('sql.foldCards') && openActions.includes('sql.unfoldCards'),
+    openActions.join(' | '),
+  )
+  /* One answer needs no switch: the button would fold a page that already fits. */
+  const singleAnswer = render('sql page single answer', () =>
+    SqlPanel({
+      t: slotT,
+      sources: shards,
+      ticked: ['shard-a'],
+      result: {
+        ok: true, sql: 'select id from customer', changed: false, partial: false,
+        sources: [fanOut.sources[0]],
+        failed: [], merged: { columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, partial: false, order: [] },
+        mergeSkipped: null, elapsedMs: 4,
+      },
+    }),
+  )
+  if (singleAnswer) {
+    check(
+      'sql page: one answer gets no fold buttons',
+      actionsOf(singleAnswer).length === 0,
+      actionsOf(singleAnswer).join(' | '),
+    )
+  }
+
   /* Two sources answered the same question and their answers sit on the page
      one after another. Without a boundary the second card's id reads as a
      continuation of the first card's numbers. */
@@ -3665,6 +3739,26 @@ if (typeof SqlPanel !== 'function') {
     mod.__test.TABS.map((tab) => tab.id).join(','),
   )
   check('sql page: the page renders on its own tab', /tab !== 'sql' \? null : renderSql\(\)/.test(source))
+  /* The fold state is the page's own, like the sort: a new answer replaces the
+     cards, so the folded set starts empty with every other view setting. */
+  check(
+    'sql page: a new answer unfolds the cards again',
+    /setSqlFoldedCards\(\[\]\)/.test(
+      source.slice(source.indexOf('const setSqlResult'), source.indexOf('const [sqlBusy')),
+    ),
+    'setSqlResult leaves the folded cards folded',
+  )
+  /* The two buttons must store a whole list, not toggle one card: pressing
+     "Fold all" has to reach every card the answer has, including the ones the
+     reader never touched. */
+  check(
+    'sql page: fold all folds every card on screen',
+    /onFoldAll: \(folded\) => \{/.test(source) &&
+      /answers\.map\(\(entry, index\) => String\(\(\(entry\.datasource \|\| \{\}\)\.id\) \|\| index\)\)/.test(source) &&
+      /folded \? answers\.map/.test(source),
+    'the fold-all handler does not derive the card ids from the answer',
+  )
+
   /* A textarea with only `.dbmcp-input` inherits the base box rule and nothing
      else: no height, and a proportional font. */
   const sqlRule = (source.match(/\.dbmcp-sql-text \{([^}]*)\}/) || [])[1] || ''

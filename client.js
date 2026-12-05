@@ -716,6 +716,12 @@ window.__ModuleLoader__.load({
         'sql.filter': 'Filter {column}',
         'sql.filtered': 'showing {shown} / {total} row(s)',
         'sql.totalRows': '{n} row(s) in total',
+        'sql.foldCards': 'Fold all',
+        'sql.foldCardsHint': 'Fold the answer from every source',
+        'sql.foldCard': 'Fold this answer',
+        'sql.unfoldCard': 'Unfold this answer',
+        'sql.unfoldCards': 'Unfold all',
+        'sql.unfoldCardsHint': 'Show the answer from every source',
         'scene.saveAs': 'Save as a scene',
         'scene.save': 'Save scene',
         'scene.overwrite': 'Overwrite scene',
@@ -1576,6 +1582,12 @@ window.__ModuleLoader__.load({
         'sql.filter': '筛选{column}',
         'sql.filtered': '显示 {shown} / {total} 行',
         'sql.totalRows': '共 {n} 行',
+        'sql.foldCards': '折叠全部',
+        'sql.foldCardsHint': '把每个数据源的结果都收起',
+        'sql.foldCard': '收起这个数据源的结果',
+        'sql.unfoldCard': '展开这个数据源的结果',
+        'sql.unfoldCards': '展开全部',
+        'sql.unfoldCardsHint': '把每个数据源的结果都展开',
         'scene.saveAs': '存为场景',
         'scene.save': '保存场景',
         'scene.overwrite': '覆盖同名场景',
@@ -4423,6 +4435,19 @@ window.__ModuleLoader__.load({
       .dbmcp-sql-source.is-error {
         border-color: var(--dsw-alias-state-error-primary);
       }
+      /* A folded card is a single line: the fold arrow, the id and the headline
+         count. It keeps the border, so a list of folded answers still reads as a
+         list of separate sources rather than a single block of text. */
+      .dbmcp-sql-source.is-folded {
+        padding-top: 5px;
+        padding-bottom: 5px;
+      }
+      .dbmcp-sql-source.is-folded .dbmcp-inline {
+        align-items: center;
+      }
+      .dbmcp-sql-source > .dbmcp-inline > .dbmcp-fold {
+        margin-right: 2px;
+      }
       /* A header that sorts says so with the cursor and with the arrow, and the
          box under it narrows the rows already on screen. Neither is a query. */
       .dbmcp-sql-table th.dbmcp-sql-sort {
@@ -5829,20 +5854,40 @@ window.__ModuleLoader__.load({
         ? String(entry.affectedRows)
         : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 }) + cut
       const ownTable = props.ownRows === true && columns.length > 0 && rows.length > 0
+      /* Five answers — especially five failures, each with a paragraph from the
+         driver — push the merged table off the screen. A folded card keeps the
+         line that identifies the source and how long it took, and drops the
+         sentence and the table underneath it. */
+      const folded = props.folded === true
       return h(
         'div',
-        { className: 'dbmcp-sql-source' + (entry.ok ? '' : ' is-error') },
+        { className: 'dbmcp-sql-source' + (entry.ok ? '' : ' is-error') + (folded ? ' is-folded' : '') },
         h(
           'div',
           { className: 'dbmcp-inline' },
+          h('button', {
+            className: 'dbmcp-fold' + (folded ? '' : ' is-open'),
+            type: 'button',
+            'aria-expanded': !folded,
+            'aria-label': folded ? props.t('sql.unfoldCard') : props.t('sql.foldCard'),
+            title: folded ? props.t('sql.unfoldCard') : props.t('sql.foldCard'),
+            onClick: () => {
+              if (props.onToggle) props.onToggle(id)
+            },
+          }),
           h('span', { className: 'dbmcp-label' }, id),
           entry.ok ? null : h('span', { className: 'dbmcp-pill' }, props.t('sql.failed')),
           Number.isFinite(elapsed) ? h('span', { className: 'dbmcp-hint' }, `${elapsed}ms`) : null,
+          /* The headline count stays visible while folded: it is the one number
+             that tells two answers apart without opening either. */
+          folded && entry.ok ? h('span', { className: 'dbmcp-hint' }, detail) : null,
         ),
-        entry.ok
-          ? h('div', { className: 'dbmcp-hint' }, detail)
-          : h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, failureText(props.t, entry.error || {}, '')),
-        ownTable ? h(DataTable, { className: 'dbmcp-sql-own-table', columns, rows }) : null,
+        folded
+          ? null
+          : entry.ok
+            ? h('div', { className: 'dbmcp-hint' }, detail)
+            : h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, failureText(props.t, entry.error || {}, '')),
+        folded || !ownTable ? null : h(DataTable, { className: 'dbmcp-sql-own-table', columns, rows }),
       )
     }
 
@@ -6201,6 +6246,12 @@ window.__ModuleLoader__.load({
       const filters = props.filters && typeof props.filters === 'object' ? props.filters : {}
       const onSort = props.onSort || ignoreSql
       const onFilter = props.onFilter || ignoreSql
+      /* Which source cards are folded shut. Like the sort and the filters this
+         is a reading of the answer on screen, not a preference to remember: a
+         new run brings new cards, and those arrive open. */
+      const foldedCards = Array.isArray(props.foldedCards) ? props.foldedCards.map((id) => String(id)) : []
+      const onToggleCard = props.onToggleCard || ignoreSql
+      const setEveryCardFolded = props.onFoldAll || ignoreSql
       const flip = (id) => {
         const next = ticked.includes(id) ? ticked.filter((item) => item !== id) : ticked.concat([id])
         onTicked(next)
@@ -6231,9 +6282,46 @@ window.__ModuleLoader__.load({
               total: answers.length,
             }
           : null
+      /* One fold button per answer only when there is more than one card to
+         fold: with a single answer the button would be a switch for a page that
+         already fits. Same rule the Tools page uses for its groups. */
+      const cardIds = answers.map((entry, index) => String(((entry.datasource || {}).id) || index))
+      const everyFolded = cardIds.length > 0 && cardIds.every((id) => foldedCards.includes(id))
+      const noneFolded = cardIds.every((id) => !foldedCards.includes(id))
       return h(
         Card,
-        { title: t('sql.title') },
+        {
+          title: t('sql.title'),
+          actions:
+            cardIds.length > 1
+              ? [
+                  h(
+                    'button',
+                    {
+                      key: 'fold',
+                      type: 'button',
+                      className: 'dbmcp-btn is-small is-plain',
+                      title: t('sql.foldCardsHint'),
+                      disabled: everyFolded,
+                      onClick: () => setEveryCardFolded(true),
+                    },
+                    t('sql.foldCards'),
+                  ),
+                  h(
+                    'button',
+                    {
+                      key: 'unfold',
+                      type: 'button',
+                      className: 'dbmcp-btn is-small is-plain',
+                      title: t('sql.unfoldCardsHint'),
+                      disabled: noneFolded,
+                      onClick: () => setEveryCardFolded(false),
+                    },
+                    t('sql.unfoldCards'),
+                  ),
+                ]
+              : null,
+        },
         h('p', { className: 'dbmcp-hint' }, t('sql.hint')),
         sources.length === 0
           ? h('p', { className: 'dbmcp-hint' }, t('sql.empty'))
@@ -6364,9 +6452,17 @@ window.__ModuleLoader__.load({
           ? h(
               'div',
               { className: 'dbmcp-cell' },
-              answers.map((entry, index) =>
-                h(SqlSourceAnswer, { key: `${(entry.datasource || {}).id || index}`, t, entry, ownRows: !merged }),
-              ),
+              answers.map((entry, index) => {
+                const cardId = String(((entry.datasource || {}).id) || index)
+                return h(SqlSourceAnswer, {
+                  key: cardId,
+                  t,
+                  entry,
+                  ownRows: !merged,
+                  folded: foldedCards.includes(cardId),
+                  onToggle: onToggleCard,
+                })
+              }),
             )
           : null,
         halfApplied
@@ -8969,6 +9065,9 @@ function groupTables(tables) {
          and the answer itself starts blank on a reload. */
       const [sqlSort, setSqlSort] = React.useState({ key: '', descending: false })
       const [sqlFilters, setSqlFilters] = React.useState({})
+      /* Which source cards are folded shut. Like the sort, this describes the
+         answer on screen; the next run replaces the cards, so it starts empty. */
+      const [sqlFoldedCards, setSqlFoldedCards] = React.useState([])
       const setSqlResult = (value) => {
         keepResult('sql', value)
         setSqlResultState(value)
@@ -8978,6 +9077,7 @@ function groupTables(tables) {
            the reader never meant to hide. */
         setSqlSort({ key: '', descending: false })
         setSqlFilters({})
+        setSqlFoldedCards([])
       }
       const [sqlBusy, setSqlBusy] = React.useState(false)
       const [sqlError, setSqlError] = React.useState(null)
@@ -15808,6 +15908,19 @@ function groupTables(tables) {
           filters: sqlFilters,
           onSort: setSqlSort,
           onFilter: (key, text) => setSqlFilters({ ...sqlFilters, [key]: text }),
+          foldedCards: sqlFoldedCards,
+          onToggleCard: (id) => {
+            const key = String(id)
+            setSqlFoldedCards((current) =>
+              current.includes(key) ? current.filter((item) => item !== key) : current.concat([key]),
+            )
+          },
+          onFoldAll: (folded) => {
+            const answers = sqlResult && Array.isArray(sqlResult.sources) ? sqlResult.sources : []
+            setSqlFoldedCards(
+              folded ? answers.map((entry, index) => String(((entry.datasource || {}).id) || index)) : [],
+            )
+          },
           onRun: () => {
             void runSql()
           },

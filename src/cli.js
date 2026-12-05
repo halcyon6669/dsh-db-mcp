@@ -390,8 +390,9 @@ Turning write access ON, taking a read-only lock off, or allowing DDL happens on
 that page too, and each of those asks for a confirmation word typed back. No
 flag, option or subcommand here can do it without that word.
 
-"ui" needs no flags: it prints a one-time start link that is good for one page
-load, and stays in the foreground until Ctrl+C or 30 idle minutes.`;
+"ui" needs no flags: it prints a start link that is good for ten minutes and
+can be opened more than once in that window, and stays in the foreground until
+Ctrl+C or 30 idle minutes.`;
 
 /* How many positional words each command actually reads. A surplus one used to
    be ignored outright: `client-config cursor extra-junk` exited 0 and `setup a

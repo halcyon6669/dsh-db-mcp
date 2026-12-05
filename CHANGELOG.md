@@ -304,8 +304,28 @@ report of each version in more detail.
   and a selection that a refresh made stale falls back to "all" rather than an
   empty list. Still a pure in-memory filter: no extra round trip, no data-layer
   change. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`.)
+- **The SQL page folds its per-source answers.** Five answers — five failures, each with
+  a paragraph from its driver — used to push the merged table off the screen, because
+  every card is drawn open. The card header now carries **Fold all** / **Unfold all**
+  (only when there is more than one answer to fold, so a single-source run keeps its
+  one-line header) and every block has an arrow of its own. A folded block keeps the row
+  that identifies it — id, elapsed time, and the headline count, so the numbers stay
+  comparable — and drops the sentence and its table. Like the sort and the filters this
+  is a reading of the answer on screen: a new run brings new cards, and those arrive
+  open. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
+  `dev/render.test.mjs`.)
 
 ### Fixed
+- **A `ui` start link is good for ten minutes and can be opened more than once.** It was
+  single-use: the ticket was deleted from the server on the first `POST /ui/session`, so
+  opening the printed address in a second tab — or reloading a tab whose `localStorage`
+  token was gone — answered `403 bad_ticket` "no longer valid", and there was no way to
+  tell "already used" from "expired". What ends the link is now the clock alone: the
+  ticket stays acceptable until its deadline, and the agent's ten minutes of exposure
+  through a terminal scrollback is unchanged. The refusal message names expiry rather
+  than misuse, and the wire name `bad_ticket` is kept. (`ui/server.mjs`, `ui/shell.js`,
+  `src/cli.js`, `dev/ui-server.test.mjs`, `docs/cli.md`, `docs/cli.zh.md`,
+  `docs/reference.md`, `README.md`, `README.zh.md`.)
 - **The statement time limit is a panel setting, not only an environment variable.**
   `DB_MCP_STATEMENT_TIMEOUT_MS` was the only way to change the thirty-second deadline,
   and it is read from the environment of the Python child — which a panel user cannot

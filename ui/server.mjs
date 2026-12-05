@@ -13,7 +13,9 @@
  * can reach 127.0.0.1. So:
  *
  *   - the ticket lives in the URL fragment, which is never sent to a server, and
- *     is exchanged exactly once for a session token kept in memory;
+ *     is exchanged for a session token kept in memory — reusable for as long as
+ *     it is unexpired, so the same printed address opens more than one tab and
+ *     survives a reload that lost the token;
  *   - the session token travels in a request header, never a cookie, because
  *     cookies on 127.0.0.1 are not separated by port and another localhost
  *     service would receive them;
@@ -256,7 +258,11 @@ export async function start(options = {}) {
      Both are random per process: a ticket from an earlier run is worthless. */
   const ticket = options.ticket || randomBytes(32).toString('base64url')
   const token = options.token || randomBytes(32).toString('base64url')
-  const tickets = [{ digest: digest(ticket), expiresAt: Date.now() + TICKET_TTL_MS }]
+  /* Only a test passes `ticketTtlMs`, and only so that ten minutes can be reached
+     without waiting ten minutes: expiry is now the one thing that ends a start
+     link, so it has to be observed rather than assumed. */
+  const ttlMs = Number.isFinite(options.ticketTtlMs) && options.ticketTtlMs >= 0 ? options.ticketTtlMs : TICKET_TTL_MS
+  const tickets = [{ digest: digest(ticket), expiresAt: Date.now() + ttlMs }]
   let exchanged = false
 
   const host = await createHost({
@@ -302,11 +308,12 @@ export async function start(options = {}) {
   function takeTicket(value) {
     if (typeof value !== 'string' || !value) return false
     const now = Date.now()
-    const index = tickets.findIndex((entry) => entry.expiresAt > now && timingSafeEqual(entry.digest, digest(value)))
-    if (index < 0) return false
-    /* Single use: the entry is gone whether or not the rest succeeds. */
-    tickets.splice(index, 1)
-    return true
+    /* The entry stays: the start link is good for as long as it has not expired,
+       however many times it is opened. What limits it is the clock, not a count —
+       so opening the same printed address in a second tab, or reloading a tab
+       whose token was lost, still works, and the link dies on its own ten
+       minutes after the server started. */
+    return tickets.some((entry) => entry.expiresAt > now && timingSafeEqual(entry.digest, digest(value)))
   }
 
   /**
@@ -389,9 +396,11 @@ export async function start(options = {}) {
             return
           }
           if (!takeTicket(body.ticket)) {
+            /* Reachable in two ways now, and neither is "you already used it":
+               the link aged out, or it was never ours. */
             sendJson(response, 403, {
               ok: false,
-              error: 'this start link is no longer valid; restart `dsh-db-mcp ui` and open the address it prints',
+              error: 'this start link has expired or was never issued; restart `dsh-db-mcp ui` and open the address it prints',
               code: 'bad_ticket',
             })
             return
@@ -578,7 +587,7 @@ async function main() {
 
   if (!process.stdin.isTTY) {
     process.stderr.write(
-      'dsh-db-mcp ui needs an interactive terminal: it prints a one-time start link, ' +
+      'dsh-db-mcp ui needs an interactive terminal: it prints a start link that is good for ten minutes, ' +
         'stays in the foreground, and closes on Ctrl+C or after 30 idle minutes.\n',
     )
     process.exit(2)

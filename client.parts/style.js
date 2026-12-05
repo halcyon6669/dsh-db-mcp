@@ -2602,6 +2602,19 @@
       .dbmcp-sql-source.is-error {
         border-color: var(--dsw-alias-state-error-primary);
       }
+      /* A folded card is a single line: the fold arrow, the id and the headline
+         count. It keeps the border, so a list of folded answers still reads as a
+         list of separate sources rather than a single block of text. */
+      .dbmcp-sql-source.is-folded {
+        padding-top: 5px;
+        padding-bottom: 5px;
+      }
+      .dbmcp-sql-source.is-folded .dbmcp-inline {
+        align-items: center;
+      }
+      .dbmcp-sql-source > .dbmcp-inline > .dbmcp-fold {
+        margin-right: 2px;
+      }
       /* A header that sorts says so with the cursor and with the arrow, and the
          box under it narrows the rows already on screen. Neither is a query. */
       .dbmcp-sql-table th.dbmcp-sql-sort {
