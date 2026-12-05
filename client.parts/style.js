@@ -2586,6 +2586,22 @@
         overflow-x: auto;
         border-radius: 10px;
       }
+      /* One source, one answer, one block. The cards used to sit flush against
+         each other with no edge of their own, so the second source's id read as
+         a continuation of the first source's row count. A reader comparing two
+         shards needs to see where one ends. */
+      .dbmcp-sql-source {
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 8px;
+        padding: 8px 10px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .dbmcp-sql-source + .dbmcp-sql-source {
+        margin-top: 6px;
+      }
+      .dbmcp-sql-source.is-error {
+        border-color: var(--dsw-alias-state-error-primary);
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;

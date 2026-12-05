@@ -3183,6 +3183,58 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* Two sources answered the same question and their answers sit on the page
+     one after another. Without a boundary the second card's id reads as a
+     continuation of the first card's numbers. */
+  const sourceRule = (source.match(/\.dbmcp-sql-source \{([^}]*)\}/) || [])[1] || ''
+  check('sql page: a source answer is drawn as a block', sourceRule !== '', 'no .dbmcp-sql-source rule')
+  check('sql page: the block has a visible edge', /border: 1px solid/.test(sourceRule), sourceRule)
+  check('sql page: the block has padding of its own', /padding: /.test(sourceRule), sourceRule)
+  const errorRule = (source.match(/\.dbmcp-sql-source\.is-error \{([^}]*)\}/) || [])[1] || ''
+  check(
+    'sql page: a failed block is edged in the error colour',
+    /border-color: var\(--dsw-alias-state-error-primary\)/.test(errorRule),
+    errorRule,
+  )
+  check(
+    'sql page: two blocks do not touch',
+    /\.dbmcp-sql-source \+ \.dbmcp-sql-source \{([^}]*)\}/.test(source) &&
+      /margin-top: /.test((source.match(/\.dbmcp-sql-source \+ \.dbmcp-sql-source \{([^}]*)\}/) || [])[1] || ''),
+    'no stacking rule',
+  )
+
+  /* A cut list read as a total is the bug the reader reported: `count(*)` said
+     304 and the card said 200. The card now says which number is a cut. */
+  const cutOut = {
+    ok: true,
+    sql: 'select id from customer',
+    changed: false,
+    partial: true,
+    sources: [
+      { datasource: { id: 'shard-a', name: 'A', kind: 'gauss' }, ok: true, columns: ['id'], rows: [[1]], rowCount: 1, truncated: true, elapsedMs: 4 },
+      { datasource: { id: 'shard-b', name: 'B', kind: 'gauss' }, ok: true, columns: ['id'], rows: [[1], [2]], rowCount: 2, truncated: false, elapsedMs: 5 },
+    ],
+    failed: [],
+    merged: null,
+    mergeSkipped: 'a statement that changes data returns no rows to merge',
+    elapsedMs: 9,
+  }
+  const cutTree = render('sql page cut source', () => SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'], result: cutOut }))
+  if (cutTree) {
+    const cutLines = texts(cutTree)
+    /* The note is appended to the card's own readout line — `200 row(s)
+       (truncated)` — so it arrives as part of that line's text rather than as a
+       node of its own; a substring is the honest reading of the same fact. */
+    check('sql page: a cut source says it was cut', cutLines.some((line) => line.includes('sql.truncated')), cutLines.join('|'))
+    const blocks = collect(cutTree, (node) => /^dbmcp-sql-source( |$)/.test(String(node.props.className || '')))
+    const marked = blocks.filter((node) => texts(node).some((line) => line.includes('sql.truncated')))
+    check(
+      'sql page: only the cut card is marked, not the whole page',
+      marked.length === 1 && texts(marked[0]).includes('shard-a'),
+      `${marked.length} — ${marked.map((node) => texts(node).join('/')).join(' | ')}`,
+    )
+  }
+
   /* A changing statement answers with a count, not a result set, so the merge is
      skipped on purpose — and saying why is the difference between "nothing to
      show" and "it worked". */

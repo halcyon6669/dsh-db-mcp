@@ -707,6 +707,7 @@ window.__ModuleLoader__.load({
         'sql.noSource': 'Tick at least one data source to run on.',
         'sql.empty': 'No data source is registered yet, so there is nothing to run on.',
         'sql.failed': 'failed',
+        'sql.truncated': '(truncated)',
         'sql.merged': 'Merged rows',
         'sql.partial': 'partial',
         'sql.halfApplied': '{failed} of {total} source(s) did not apply the change',
@@ -1562,6 +1563,7 @@ window.__ModuleLoader__.load({
         'sql.noSource': '至少勾选一个数据源才能执行。',
         'sql.empty': '还没有注册任何数据源，没有可执行的对象。',
         'sql.failed': '失败',
+        'sql.truncated': '（已截断）',
         'sql.merged': '合并结果',
         'sql.partial': '部分',
         'sql.halfApplied': '{failed}/{total} 个数据源没有应用这次改动',
@@ -4397,6 +4399,22 @@ window.__ModuleLoader__.load({
         overflow-x: auto;
         border-radius: 10px;
       }
+      /* One source, one answer, one block. The cards used to sit flush against
+         each other with no edge of their own, so the second source's id read as
+         a continuation of the first source's row count. A reader comparing two
+         shards needs to see where one ends. */
+      .dbmcp-sql-source {
+        border: 1px solid var(--dsw-alias-border-l1);
+        border-radius: 8px;
+        padding: 8px 10px;
+        background: var(--dsw-alias-bg-layer-1);
+      }
+      .dbmcp-sql-source + .dbmcp-sql-source {
+        margin-top: 6px;
+      }
+      .dbmcp-sql-source.is-error {
+        border-color: var(--dsw-alias-state-error-primary);
+      }
       .dbmcp-share-preview {
         margin-top: 12px;
         padding: 10px 12px;
@@ -5744,9 +5762,10 @@ window.__ModuleLoader__.load({
          statement says how many rows it touched, a read says how many came back.
          `audit.rows` is the panel's existing "{n} row(s)" — reused rather than
          given a second wording that would say the same thing differently. */
+      const cut = entry.ok === true && entry.truncated === true ? ' ' + props.t('sql.truncated') : ''
       const detail = changed
         ? String(entry.affectedRows)
-        : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 })
+        : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 }) + cut
       const ownTable = props.ownRows === true && columns.length > 0 && rows.length > 0
       return h(
         'div',

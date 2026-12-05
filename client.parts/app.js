@@ -548,9 +548,10 @@
          statement says how many rows it touched, a read says how many came back.
          `audit.rows` is the panel's existing "{n} row(s)" — reused rather than
          given a second wording that would say the same thing differently. */
+      const cut = entry.ok === true && entry.truncated === true ? ' ' + props.t('sql.truncated') : ''
       const detail = changed
         ? String(entry.affectedRows)
-        : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 })
+        : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 }) + cut
       const ownTable = props.ownRows === true && columns.length > 0 && rows.length > 0
       return h(
         'div',
