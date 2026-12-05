@@ -19,6 +19,11 @@ const { McpClient, McpError, childEnvironment } = await import(new URL(`./mcp.js
 
 export const TOOL_PREFIX = 'mcp__db__';
 
+/* How many source names an audit line keeps. A fan-out over a large registry
+   would otherwise paste every identifier into one line; the Python writer caps
+   at the same number (`MAX_CONFIRM` in `server/audit.py`). */
+const MAX_AUDIT_SOURCES = 20;
+
 /**
  * How the panel groups the tools it lists: the order here is the order the page
  * shows, and each entry is one switch.
@@ -593,6 +598,95 @@ export function auditOk(outcome, error) {
 }
 
 /**
+ * The sources a fan-out named, or `null` when the call named one at most.
+ *
+ * A fan-out names `datasources`, not `datasource`, so its line would otherwise
+ * name no source at all — for the one call that can leave several databases in
+ * different states. The Python writer (`server/audit.py`, `_sources_of`) reads
+ * it the same way: real strings only, trimmed, in the given order, capped, and
+ * an empty result omits the key rather than writing `[]` — `sources: []` would
+ * claim the call ran nowhere.
+ */
+function auditSources(call) {
+  const named = call && typeof call === 'object' && Array.isArray(call.datasources) ? call.datasources : null;
+  if (!named) return null;
+  // Only real strings: a number or a dict in the list is a malformed call, and
+  // the log should not paint it as a source name.
+  const names = named.filter((item) => typeof item === 'string').map((item) => item.trim()).filter(Boolean);
+  if (!names.length) return null;
+  return names.slice(0, MAX_AUDIT_SOURCES);
+}
+
+/**
+ * How many rows a fan-out moved, for the audit line — or `undefined` when the
+ * answer does not say.
+ *
+ * A fan-out has none of `affectedRows`, `rowCount` or `rows` at the top level:
+ * its counts live in the merged table or in each source's own answer. Kept
+ * beside the single-source computation rather than folded into it, because the
+ * fallbacks are in a different place rather than merely later in the same one.
+ */
+function fanOutRows(parsed) {
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const merged = parsed.merged;
+  if (merged && typeof merged === 'object' && typeof merged.rowCount === 'number') return merged.rowCount;
+  const sources = parsed.sources;
+  if (!Array.isArray(sources) || !sources.length) return undefined;
+  let total = 0;
+  for (const item of sources) {
+    const affected = item && typeof item === 'object' ? item.affectedRows : undefined;
+    // The sum only when *every* source reported one: a partial sum pretending to
+    // be a total is worse than no number at all.
+    if (typeof affected !== 'number') return undefined;
+    total += affected;
+  }
+  return total;
+}
+
+/**
+ * Build one audit line. Pure: no I/O, so a test can check the shape without a
+ * server — the same split `server/audit.py` makes, so the two writers can be
+ * read side by side.
+ */
+export function auditRecord(name, args, startedAt, outcome, error, client) {
+  const call = args && typeof args === 'object' ? args : {};
+  const entry = {
+    at: new Date().toISOString(),
+    tool: `${TOOL_PREFIX}${name}`,
+    datasource: typeof call.datasource === 'string' ? call.datasource : null,
+    ok: auditOk(outcome, error),
+    ms: Date.now() - startedAt,
+    // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
+    // An outside client never reaches the Host — the Python child logs it and
+    // names the client from the MCP handshake.
+    client: client || 'dsh-agent',
+  };
+  // Beside `datasource`, where the Python writer keeps it: a reader compares the
+  // two, and a fan-out's line `datasource: null` is only honest next to the list
+  // of sources the call actually named.
+  const sources = auditSources(call);
+  if (sources) entry.sources = sources;
+  if (typeof call.sql === 'string') entry.sql = call.sql.slice(0, 2000);
+  if (typeof call.table === 'string') entry.table = call.table;
+  if (error) entry.error = String((error && error.message) || error);
+  else {
+    const parsed = outcome && outcome.parsed;
+    // A write reports how many rows it touched; a read reports how many came back.
+    let rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
+    if (typeof rows !== 'number') rows = fanOutRows(parsed);
+    if (typeof rows === 'number') entry.rows = rows;
+    // A refusal travels as data, so the code and the sentence live in the
+    // payload — the same fields the Python writer lifts out of it.
+    const failure = parsed && parsed.error;
+    if (failure && typeof failure === 'object') {
+      if (failure.code) entry.code = failure.code;
+      if (failure.message) entry.error = String(failure.message);
+    }
+  }
+  return entry;
+}
+
+/**
  * Drop `manual` from a call an agent made.
  *
  * The same stdio child serves two callers: the panel's Test button, meaning "a
@@ -753,34 +847,10 @@ export function createBridge({
 
   function auditEntry(name, args, startedAt, outcome, error, client) {
     if (!audit) return;
-    const call = args && typeof args === 'object' ? args : {};
-    const entry = {
-      at: new Date().toISOString(),
-      tool: `${TOOL_PREFIX}${name}`,
-      datasource: typeof call.datasource === 'string' ? call.datasource : null,
-      ok: auditOk(outcome, error),
-      ms: Date.now() - startedAt,
-      // Who ran this: the agent over stdio, or the panel's own `/mcp/call` route.
-      // An outside client never reaches the Host — the Python child logs it and
-      // names the client from the MCP handshake.
-      client: client || 'dsh-agent',
-    };
-    if (typeof call.sql === 'string') entry.sql = call.sql.slice(0, 2000);
-    if (typeof call.table === 'string') entry.table = call.table;
-    if (error) entry.error = String((error && error.message) || error);
-    else {
-      const parsed = outcome && outcome.parsed;
-      // A write reports how many rows it touched; a read reports how many came back.
-      const rows = parsed && (parsed.affectedRows ?? parsed.rowCount ?? (Array.isArray(parsed.rows) ? parsed.rows.length : undefined));
-      if (typeof rows === 'number') entry.rows = rows;
-      // A refusal travels as data, so the code and the sentence live in the
-      // payload — the same fields the Python writer lifts out of it.
-      const failure = parsed && parsed.error;
-      if (failure && typeof failure === 'object') {
-        if (failure.code) entry.code = failure.code;
-        if (failure.message) entry.error = String(failure.message);
-      }
-    }
+    // The line itself is built by `auditRecord`, which is pure and therefore
+    // testable without a server; this closure only owns the `audit` dependency
+    // and the rule that auditing never breaks a call.
+    const entry = auditRecord(name, args, startedAt, outcome, error, client);
     try {
       void audit(entry);
     } catch {

@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 import { McpClient } from '../src/mcp.js'
 import { childEnvironment } from '../src/mcp.js'
-import { createBridge } from '../src/tools.js'
+import { createBridge, auditRecord } from '../src/tools.js'
 import { requireTestPython } from './python.mjs'
 
 const packageDir = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -48,6 +48,81 @@ function readLines(dir) {
 }
 
 async function main() {
+  // 0) The pure builder, before any interpreter is needed. A fan-out is the one
+  // call that can leave several databases in different states, and its line used
+  // to name no source and no row count at all — `datasource` is null for it, and
+  // it carries none of `affectedRows`/`rowCount`/`rows` at the top level. The
+  // Python writer (`server/audit.py`, `_sources_of` / `_rows_of`) already reads
+  // both out of the payload; these checks hold the JS writer to the same answer.
+  const fan = ['shard-a', 'shard-b'];
+  const readFanOut = auditRecord(
+    'execute_sql_many',
+    { sql: 'select id from ledger', datasources: fan },
+    Date.now() - 54,
+    { parsed: { ok: true, sources: [], merged: { rowCount: 8 } } },
+    null,
+    'panel',
+  );
+  check(
+    'audit line: a fan-out names its sources',
+    JSON.stringify(readFanOut.sources) === JSON.stringify(fan),
+    JSON.stringify(readFanOut),
+  );
+  check('audit line: a fan-out has no single datasource', readFanOut.datasource === null, String(readFanOut.datasource))
+  check(
+    'audit line: a fan-out records the merged row count',
+    readFanOut.rows === 8,
+    JSON.stringify({ rows: readFanOut.rows }),
+  )
+
+  const writeFanOut = auditRecord(
+    'execute_sql_many',
+    { sql: 'update ledger set note = 1', datasources: fan },
+    Date.now() - 12,
+    {
+      parsed: {
+        ok: true,
+        sources: [
+          { id: 'shard-a', ok: true, affectedRows: 1 },
+          { id: 'shard-b', ok: true, affectedRows: 1 },
+        ],
+        merged: null,
+      },
+    },
+    null,
+    'panel',
+  )
+  check('audit line: a write fan-out sums the sources it changed', writeFanOut.rows === 2, JSON.stringify({ rows: writeFanOut.rows }))
+
+  const halfWrite = auditRecord(
+    'execute_sql_many',
+    { sql: 'update ledger set note = 1', datasources: fan },
+    Date.now() - 9,
+    {
+      parsed: {
+        ok: false,
+        sources: [{ id: 'shard-a', ok: true, affectedRows: 1 }, { id: 'shard-b', ok: false }],
+        merged: null,
+      },
+    },
+    null,
+    'panel',
+  )
+  // A partial sum pretending to be a total is worse than no number at all.
+  check('audit line: a half-failed write records no total', !('rows' in halfWrite), JSON.stringify(halfWrite))
+
+  const single = auditRecord(
+    'execute_sql',
+    { datasource: 'shard-a', sql: 'select 1' },
+    Date.now() - 3,
+    { parsed: { ok: true, rows: [{ a: 1 }] } },
+    null,
+    'dsh-agent',
+  )
+  // Absent, not `[]`: `sources: []` would claim the call ran nowhere at all.
+  check('audit line: a single-source call has no sources key', !('sources' in single), JSON.stringify(single))
+  check('audit line: a single-source read still counts rows', single.rows === 1, JSON.stringify({ rows: single.rows }))
+
   // Strict mode already exited inside requireTestPython; without an
   // interpreter outside CI there is nothing to drive, so report the skip the
   // resolver printed and stop.
