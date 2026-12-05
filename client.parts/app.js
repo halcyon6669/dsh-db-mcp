@@ -548,7 +548,7 @@
          statement says how many rows it touched, a read says how many came back.
          `audit.rows` is the panel's existing "{n} row(s)" — reused rather than
          given a second wording that would say the same thing differently. */
-      const cut = entry.ok === true && entry.truncated === true ? ' ' + props.t('sql.truncated') : ''
+      const cut = entry.truncated === true ? ' ' + props.t('sql.truncated') : ''
       const detail = changed
         ? String(entry.affectedRows)
         : fmt(props.t('audit.rows'), { n: entry.rowCount || 0 }) + cut
@@ -742,6 +742,25 @@
         return { key: '', descending: false }
       }
       const view = sqlVisible(columns, rows, sourceIds, filters, sort)
+      /* A mouse is not the only way to press a header. Keyboard readers reach the
+         cell only when it is focusable and says it is a button, so those two
+         props are conditional on the same thing the click is: a caller that
+         passes no `onSort` still draws a plain, unfocusable table. */
+      const headKeys = (key) => {
+        if (!onSort) return {}
+        return {
+          tabIndex: 0,
+          role: 'button',
+          onKeyDown: (event) => {
+            /* Enter and Space are what a button answers to; anything else is a
+               key handler stealing an arrow from the reader. */
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault()
+              onSort(cycle(key))
+            }
+          },
+        }
+      }
       /* `h` is `React.createElement`: extra children are extra arguments, never
          an array, so the label, the arrow and the box are three more arguments
          of the same call. */
@@ -753,6 +772,7 @@
             className: 'dbmcp-sql-sort',
             'aria-sort': sort.key === key ? (sort.descending ? 'descending' : 'ascending') : 'none',
             onClick: onSort ? () => onSort(cycle(key)) : undefined,
+            ...headKeys(key),
           },
           label(key),
           sort.key === key ? h('span', { key: 'arrow', className: 'dbmcp-sql-arrow' }, sort.descending ? '▼' : '▲') : null,
@@ -776,9 +796,10 @@
          only the merged table does — and its tint is the caller's own colour for
          that source rather than something this file invents. The dot is what
          carries the colour and the id sits beside it, so the cell still reads as
-         a name for anyone who cannot tell the hues apart. A source with no tint
-         gets the bare tag: `dbmcp-src-` with nothing after it would name a
-         colour that does not exist. */
+         a name for anyone who cannot tell the hues apart. A source the caller
+         gave no usable tint for — missing, or not one of the five — falls back to
+         the first colour rather than emitting a class naming a colour that does
+         not exist. */
       const sourceCell = (at) => {
         const id = String(sourceIds[at] || '')
         const tints = props.sourceTints && typeof props.sourceTints === 'object' ? props.sourceTints : {}
@@ -1095,7 +1116,6 @@
                 merged.truncated
                   ? h('span', { className: 'dbmcp-hint', key: 'total' }, fmt(t('sql.totalRows'), { n: merged.stackedTotal }))
                   : null,
-                merged.order && merged.order.length > 0 ? h('span', { className: 'dbmcp-hint' }, merged.order.join(', ')) : null,
                 merged.partial ? h('span', { className: 'dbmcp-pill' }, t('sql.partial')) : null,
               ),
               h(DataTable, {

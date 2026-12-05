@@ -2613,6 +2613,13 @@
         font-size: 10px;
         color: var(--dsw-alias-brand-primary);
       }
+      /* A header takes focus because it answers Enter and Space, so it has to
+         show where the focus is: the arrow moves with a sort, not with a tab. */
+      .dbmcp-sql-sort:focus-visible,
+      .dbmcp-sql-table th .dbmcp-sql-filter:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary);
+        outline-offset: 1px;
+      }
       /* The box sits under its header, so it is sized to the column and reads as
          a control of the table rather than a form field of the page. */
       .dbmcp-sql-table th .dbmcp-sql-filter {
