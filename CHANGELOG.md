@@ -792,8 +792,11 @@ report of each version in more detail.
   suites that bind a port and then fetch it go through it. `dev/infra.test.mjs`
   re-measures the list against the running Node in both directions, because a
   constant is only as good as the evidence behind it and this one has already
-  drifted: the spec text lists 991–993 and Node accepts all three, while 989, 990,
-  993 and 995 really are refused. Suites that talk over `node:http` are untouched —
+  drifted twice: the spec text lists 991–993 and Node accepts all three, while 989,
+  990, 993 and 995 really are refused; and 135, 4045 and 4190 cannot be bound on
+  Windows but are refused everywhere, so a list built by binding them would be
+  right on one machine and wrong on the next. Suites that talk over `node:http`
+  are untouched —
   that client has no such list. (`dev/port.mjs`, `dev/port.test.mjs`,
   `dev/infra.test.mjs`, `dev/shims.test.mjs`, `dev/selftest.mjs`, `dev/p5.test.mjs`,
   `dev/password-target.test.mjs`, `dev/target-change-permissions.test.mjs`.)

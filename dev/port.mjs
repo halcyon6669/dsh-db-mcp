@@ -18,20 +18,27 @@
 
 /** The WHATWG "bad port" list as Node 22 enforces it, measured, not quoted.
  *
- *  `0` is in the spec text but is a sentinel ("any port") rather than a port, and
- *  `991`, `992` and `994` are in it but Node accepts all three — the neighbouring
- *  `989`, `990`, `993` and `995` really are refused, so this is not a range. `135`,
- *  `4045` and `4190` cannot be bound here. What is left is every number that both
- *  Node refuses and a test here could actually get. `dev/infra.test.mjs`
- *  re-measures this list against the running Node in both directions, so a drift
- *  fails there instead of in somebody's `npm test`.
+ *  `0` is in the spec text but is a sentinel ("any port") rather than a port, so
+ *  it is left out. `991`, `992` and `994` are in the text but Node accepts all
+ *  three — the neighbouring `989`, `990`, `993` and `995` really are refused, so
+ *  this is a set of points, not a range.
+ *
+ *  Everything left is a number Node refuses, with no regard for whether a given
+ *  OS would hand it out. `135`, `4045` and `4190` are only unbindable on Windows;
+ *  on a runner that binds them they are refused exactly like the rest, and the
+ *  first draft dropped them because "cannot be bound here" was mistaken for
+ *  "cannot be reached" — which is what CI caught.
+ *
+ *  `dev/infra.test.mjs` re-measures this list against the running Node in both
+ *  directions, so a drift fails there instead of in somebody's `npm test`.
  */
 export const REFUSED_PORTS = Object.freeze([
   1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
-  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 137, 139,
-  143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540,
-  548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
-  3659, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6679, 6697, 10080,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532,
+  540, 548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723,
+  2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669,
+  6679, 6697, 10080,
 ])
 
 const REFUSED = new Set(REFUSED_PORTS)

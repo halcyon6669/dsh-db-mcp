@@ -721,12 +721,19 @@ check(
  *  fetch would happily reach. Both are silent in a suite until someone's `npm
  *  test` dies on `bad port` with nothing pointing here.
  *
+ *  The probe binds nothing: the refusal happens before a socket is opened, so an
+ *  allowed port answers `ECONNREFUSED` and a refused one answers `bad port`. That
+ *  is what makes the list a property of Node rather than of the machine — the
+ *  first version bound each port and treated "this OS cannot bind it" as "not a
+ *  candidate", which quietly dropped `135`, `4045` and `4190`; CI on Linux, where
+ *  those bind fine and are refused fine, is what surfaced it.
+ *
  *  Scanning the whole dynamic range instead would be exact and take twenty
  *  seconds; the candidate set costs a second and covers every number any of the
  *  two lists names. That is the trade this guard makes deliberately.
  */
 /* `0` is in the spec text but is a sentinel ("any port"), not a port, so it is
-   left out: binding it succeeds and then nothing is reachable. */
+   left out. */
 const SPEC_PORTS = [
   1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
   87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
@@ -737,31 +744,28 @@ const SPEC_PORTS = [
 ]
 
 const portFacts = await (async () => {
-  const { createServer } = await import('node:http')
-  /* One port at a time, with the listener up while `fetch` asks. Closing first
-     would make every port look refused — an ECONNREFUSED and a bad port are
-     different answers, and this is the only place that can tell them apart. */
+  /* No listener, on purpose. The refusal this guard is about happens *before*
+     `fetch` opens a socket, so it needs nothing to be listening: a refused port
+     answers `bad port` whether or not something is there, and an allowed one
+     answers `ECONNREFUSED`. Binding first would only add a second way to be
+     wrong — on Windows `135`, `4045` and `4190` cannot be bound at all, which the
+     first version of this guard read as "not a candidate" and skipped. */
   const probe = async (port) => {
-    const server = createServer((request, response) => {
-      response.writeHead(200, { 'content-type': 'text/plain' })
-      response.end('alive')
-    })
-    const bound = await new Promise((resolve) => {
-      server.once('error', () => resolve(false))
-      server.listen(port, '127.0.0.1', () => resolve(true))
-    })
-    if (!bound) return 'unbindable'
-    let outcome
     try {
-      const response = await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: 'close' } })
+      const response = await fetch(`http://127.0.0.1:${port}/`, {
+        headers: { connection: 'close' },
+        signal: AbortSignal.timeout(2500),
+      })
       await response.text()
-      outcome = response.status === 200 ? 'reached' : `answered ${response.status}`
+      return response.status === 200 ? 'reached' : `answered ${response.status}`
     } catch (error) {
       const cause = String((error && error.cause && error.cause.message) || (error && error.message) || '')
-      outcome = /bad port/i.test(cause) ? 'refused' : `failed: ${cause.slice(0, 60)}`
+      if (/bad port/i.test(cause)) return 'refused'
+      /* Nothing listens on these, so this is the expected answer for an allowed
+         port; it proves the port got past the refusal list. */
+      if (/ECONNREFUSED|EHOSTUNREACH|EADDRNOTAVAIL/i.test(cause)) return 'reached'
+      return `failed: ${cause.slice(0, 60)}`
     }
-    await new Promise((resolve) => server.close(resolve))
-    return outcome
   }
 
   const candidates = [...new Set([...SPEC_PORTS, ...REFUSED_PORTS])].sort((a, b) => a - b)
@@ -769,20 +773,15 @@ const portFacts = await (async () => {
   const bogus = []
   const odd = []
   let probed = 0
-  let unbindable = 0
   for (const port of candidates) {
     const outcome = await probe(port)
-    if (outcome === 'unbindable') {
-      unbindable += 1
-      continue
-    }
     probed += 1
     const refused = refusedByFetch(port)
     if (outcome === 'refused' && !refused) missing.push(port)
     else if (outcome !== 'refused' && refused) bogus.push(`${port} (${outcome})`)
     else if (outcome !== 'refused' && outcome !== 'reached') odd.push(`${port} (${outcome})`)
   }
-  return { missing, bogus, odd, probed, unbindable }
+  return { missing, bogus, odd, probed }
 })()
 
 check(
@@ -792,9 +791,9 @@ check(
   `${REFUSED_PORTS.length} entries, ${new Set(REFUSED_PORTS).size} distinct`,
 )
 check(
-  'ports: the probe bound enough candidates to mean something',
-  portFacts.probed >= 20,
-  `probed ${portFacts.probed}, unbindable ${portFacts.unbindable}`,
+  'ports: the probe covered every candidate, on the terms Node enforces rather than this OS',
+  portFacts.probed === new Set([...SPEC_PORTS, ...REFUSED_PORTS]).size,
+  `probed ${portFacts.probed}`,
 )
 check(
   'ports: every port fetch refuses that the OS hands out is on the list',

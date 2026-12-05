@@ -95,6 +95,14 @@ check(
     (port) => refusedByFetch(port),
   ),
 )
+/* The list is a property of Node, not of the machine measuring it. These three
+   cannot be bound on Windows, and the first draft of the list left them out on
+   that ground — "this OS will not hand it out" is not "fetch will accept it", and
+   CI caught the difference the moment a runner that can bind them ran. */
+check(
+  'refusedByFetch: a port this OS cannot bind is still on the list if Node refuses it',
+  [135, 4045, 4190].every((port) => refusedByFetch(port)),
+)
 check(
   'refusedByFetch: ports Node accepts are not on the list',
   [991, 992, 994, 3001, 8080, 15000].every((port) => !refusedByFetch(port)),
