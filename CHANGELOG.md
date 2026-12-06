@@ -840,6 +840,10 @@ report of each version in more detail.
 
 ## [3.0.0] - 2026-12-01
 
+*(Never published to npm: the registry went from 2.0.1 straight to 3.1.0. The tag was
+placed on this commit afterwards, once 3.1.0 had shipped, so the section keeps the
+2026-12-01 date it was written with.)*
+
 ### Breaking
 - **Ten command-line commands are gone, and no flag can bring them back.** If a script,
   a Makefile or a shell history still calls `add`, `list`, `edit`, `remove`, `test`,
