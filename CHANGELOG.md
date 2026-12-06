@@ -319,6 +319,15 @@ report of each version in more detail.
   is a reading of the answer on screen: a new run brings new cards, and those arrive
   open. (`client.parts/app.js`, `client.parts/dict.js`, `client.parts/style.js`,
   `dev/render.test.mjs`.)
+- **The SQL page's source list can be searched, and Tick all follows the search.** A
+  registry of two dozen sources made the list the longest thing on the page and Tick all
+  a guess at what it would reach. A box under the two buttons narrows it to the sources
+  whose name, identifier, group or type contains what you type — the same matcher the
+  Data sources page uses — and **Tick all** / **Tick none** then act on the rows you can
+  see: Tick all adds every shown source without touching the rest, Tick none drops every
+  shown source and leaves a hidden tick alone. An empty result says so instead of
+  showing a blank list. (`client.parts/app.js`, `client.parts/dict.js`,
+  `client.parts/style.js`, `docs/guide.md`, `docs/guide.zh.md`, `dev/render.test.mjs`.)
 
 ### Fixed
 - **A `ui` start link is good for ten minutes and can be opened more than once.** It was

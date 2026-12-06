@@ -2640,14 +2640,22 @@
       .dbmcp-sql-search {
         margin: 6px 0 0;
       }
-      .dbmcp-sql-search .dbmcp-sql-filter {
+      /* The source picker takes the same field: one box that narrows a list the
+         page cannot shrink, and the same 220px so the two searches read as one
+         habit rather than two controls that happen to look alike. */
+      .dbmcp-sql-pick-search {
+        margin: 4px 0 2px;
+      }
+      .dbmcp-sql-search .dbmcp-sql-filter,
+      .dbmcp-sql-pick-search .dbmcp-sql-pick-find {
         width: 220px;
         max-width: 100%;
         box-sizing: border-box;
         padding: 3px 8px;
         font-size: 11.5px;
       }
-      .dbmcp-sql-filter:focus-visible {
+      .dbmcp-sql-filter:focus-visible,
+      .dbmcp-sql-pick-find:focus-visible {
         outline: 2px solid var(--dsw-alias-brand-primary);
         outline-offset: 1px;
       }

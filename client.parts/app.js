@@ -967,6 +967,18 @@
       const foldedCards = Array.isArray(props.foldedCards) ? props.foldedCards.map((id) => String(id)) : []
       const onToggleCard = props.onToggleCard || ignoreSql
       const setEveryCardFolded = props.onFoldAll || ignoreSql
+      /* A needle over the source list itself, not over the rows. With sixteen
+         sources the ticks that matter are three or four, and hunting them in a
+         list the page cannot shrink is how the wrong one gets ticked. What the
+         two tick buttons do follows the same rule: they act on the rows on
+         screen, because a button called "Tick all" that quietly ticked a source
+         the reader had filtered away would be a way to run somewhere unmeant. */
+      const sourceQuery = props.sourceQuery === null || props.sourceQuery === undefined ? '' : String(props.sourceQuery)
+      const onSourceQuery = props.onSourceQuery || ignoreSql
+      const shownSources = sources.filter((source) => sourceMatches(source, sourceQuery))
+      const shownIds = shownSources.map((source) => source.id)
+      const allShownTicked = shownIds.length > 0 && shownIds.every((id) => ticked.includes(id))
+      const anyShownTicked = shownIds.some((id) => ticked.includes(id))
       const flip = (id) => {
         const next = ticked.includes(id) ? ticked.filter((item) => item !== id) : ticked.concat([id])
         onTicked(next)
@@ -1054,24 +1066,53 @@
                   {
                     type: 'button',
                     className: 'dbmcp-btn is-small is-plain',
-                    disabled: busy || ticked.length === sources.length,
-                    onClick: () => onTicked(sources.map((source) => source.id)),
+                    title: t('sql.pickAllHint'),
+                    disabled: busy || shownIds.length === 0 || allShownTicked,
+                    onClick: () => onTicked(ticked.concat(shownIds.filter((id) => !ticked.includes(id)))),
                   },
                   t('sql.pickAll'),
                 ),
-                ticked.length > 0
+                anyShownTicked
                   ? h(
                       'button',
-                      { type: 'button', className: 'dbmcp-btn is-small is-plain', disabled: busy, onClick: () => onTicked([]) },
+                      {
+                        type: 'button',
+                        className: 'dbmcp-btn is-small is-plain',
+                        title: t('sql.pickNoneHint'),
+                        disabled: busy,
+                        onClick: () => onTicked(ticked.filter((id) => !shownIds.includes(id))),
+                      },
                       t('sql.pickNone'),
                     )
                   : null,
                 ...foldButtons(),
               ),
+              /* The box sits under the buttons and above the list, so what it
+                 narrows is what comes after it. It arrives as a prop like the
+                 rest of the page's reading state and is not remembered: a
+                 filter left behind from last time is a list that lies about
+                 being the whole registry. */
+              h(
+                'div',
+                { className: 'dbmcp-inline dbmcp-sql-pick-search' },
+                h('input', {
+                  className: 'dbmcp-input dbmcp-sql-pick-find',
+                  type: 'search',
+                  spellCheck: false,
+                  placeholder: t('sql.sourceFilterHint'),
+                  'aria-label': t('sql.sourceFilter'),
+                  value: sourceQuery,
+                  disabled: busy,
+                  onChange: (event) => onSourceQuery(event.target.value),
+                }),
+              ),
+              shownSources.length === 0
+                ? h('p', { className: 'dbmcp-hint' }, t('sql.sourceFilterEmpty'))
+                : null,
               h(
                 'ul',
                 { className: 'dbmcp-list dbmcp-pick-list' },
-                sources.map((source) => {
+                shownSources.map((source) => {
                   /* The group is the name the reader gave it, so it is drawn as
                      typed and never translated. An ungrouped source has `''`
                      and gets no span at all: an empty span, or a lone dash,
@@ -3784,6 +3825,10 @@ function groupTables(tables) {
          preference, and the answer itself starts blank on a reload. */
       const [sqlSort, setSqlSort] = React.useState({ key: '', descending: false })
       const [sqlFilter, setSqlFilter] = React.useState('')
+      /* Which sources the picker shows. Not a remembered preference: a filter
+         left behind after a reload is a list that claims the registry is
+         smaller than it is, and the tick buttons would act on that claim. */
+      const [sqlSourceQuery, setSqlSourceQuery] = React.useState('')
       /* Which source cards are folded shut. Like the sort, this describes the
          answer on screen; the next run replaces the cards, so it starts empty. */
       const [sqlFoldedCards, setSqlFoldedCards] = React.useState([])
@@ -10628,6 +10673,8 @@ function groupTables(tables) {
           onSort: setSqlSort,
           onFilter: (text) => setSqlFilter(String(text)),
           foldedCards: sqlFoldedCards,
+          sourceQuery: sqlSourceQuery,
+          onSourceQuery: (text) => setSqlSourceQuery(String(text)),
           onToggleCard: (id) => {
             const key = String(id)
             setSqlFoldedCards((current) =>

@@ -3094,6 +3094,99 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
+  /* The picker has a search of its own, and it changes what the two tick
+     buttons mean: they act on the rows on screen. A "Tick all" that quietly
+     ticked a source the reader had filtered away would be a way to run the
+     statement somewhere nobody looked. `onTicked` is a spy here, so the check
+     reads the list the button would actually hand over, not merely that a
+     handler is wired. */
+  const buttonSaying = (tree, text) =>
+    collect(tree, (node) => node.type === 'button' && (node.children || []).some((child) => child === text))[0]
+  const pickShards = [
+    { id: 'shard-a', name: 'A', group: 'gauss' },
+    { id: 'shard-b', name: 'B', group: 'gauss' },
+    { id: 'rec-one', name: 'R', group: 'oracle' },
+  ]
+  const pickTree = (extra) => sqlPaint('picker', { t, sources: pickShards, ...extra })
+  const plainPick = pickTree({})
+  if (plainPick) {
+    const box = collect(plainPick, (node) => /dbmcp-sql-pick-find/.test(String(node.props.className || '')))[0]
+    check(
+      'sql page: the source picker has a search box of its own',
+      Boolean(box) && box.props.type === 'search' && box.props['aria-label'] === 'sql.sourceFilter' && box.props.placeholder === 'sql.sourceFilterHint',
+      JSON.stringify(box ? box.props : null),
+    )
+    check(
+      'sql page: every source is listed until the box is used',
+      collect(plainPick, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length === 3,
+      String(collect(plainPick, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length),
+    )
+  }
+  const narrowed = pickTree({ sourceQuery: 'oracle' })
+  check(
+    'sql page: the source search narrows the list',
+    Boolean(narrowed) &&
+      collect(narrowed, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length === 1 &&
+      texts(narrowed).includes('rec-one'),
+    narrowed ? texts(narrowed).join('|') : 'no tree',
+  )
+  check(
+    'sql page: a source search that matches nothing says so',
+    paintTexts('picker empty', { t, sources: pickShards, sourceQuery: 'zzz' }).includes('sql.sourceFilterEmpty'),
+  )
+  /* Tick all, filtered: the answer must be the shown ids only, and the ticks
+     already held must survive — a filter is a way to find sources, not a way to
+     lose the ones found before it. */
+  const tickAllNarrow = (() => {
+    const seen = []
+    const tree = pickTree({ sourceQuery: 'oracle', ticked: ['shard-a'], onTicked: (ids) => seen.push(ids) })
+    const button = tree ? buttonSaying(tree, 'sql.pickAll') : null
+    if (button && typeof button.props.onClick === 'function') button.props.onClick()
+    return seen
+  })()
+  check(
+    'sql page: tick all ticks the sources the search is showing, and keeps the rest',
+    tickAllNarrow.length === 1 && JSON.stringify(tickAllNarrow[0]) === '["shard-a","rec-one"]',
+    JSON.stringify(tickAllNarrow),
+  )
+  /* Untick, filtered: it removes the shown ticks and leaves the hidden ones, so
+     narrowing the list is never a way to silently drop a tick off screen. */
+  const tickNoneNarrow = (() => {
+    const seen = []
+    const tree = pickTree({ sourceQuery: 'gauss', ticked: ['rec-one', 'shard-a'], onTicked: (ids) => seen.push(ids) })
+    const button = tree ? buttonSaying(tree, 'sql.pickNone') : null
+    if (button && typeof button.props.onClick === 'function') button.props.onClick()
+    return seen
+  })()
+  const untickOffered = buttonSaying(pickTree({ sourceQuery: 'oracle', ticked: ['rec-one'] }), 'sql.pickNone')
+  const untickHidden = buttonSaying(pickTree({ sourceQuery: 'oracle', ticked: ['shard-a'] }), 'sql.pickNone')
+  check(
+    'sql page: untick all is offered only when a shown source is ticked',
+    Boolean(untickOffered) && !untickHidden,
+    `${untickOffered ? 'offered' : 'absent'} / ${untickHidden ? 'offered' : 'absent'}`,
+  )
+  check(
+    'sql page: untick all clears only the shown sources',
+    tickNoneNarrow.length === 1 && JSON.stringify(tickNoneNarrow[0]) === '["rec-one"]',
+    JSON.stringify(tickNoneNarrow),
+  )
+  /* Both buttons say what they will do next: Tick all is spent once every shown
+     source is ticked, and there is nothing to untick when none of them is. */
+  const allShownTicked = buttonSaying(pickTree({ ticked: pickShards.map((source) => source.id) }), 'sql.pickAll')
+  const oneShownLeft = buttonSaying(pickTree({ ticked: ['shard-a'] }), 'sql.pickAll')
+  check(
+    'sql page: tick all is spent only when every shown source is already ticked',
+    Boolean(allShownTicked) && allShownTicked.props.disabled === true && Boolean(oneShownLeft) && oneShownLeft.props.disabled === false,
+    `${allShownTicked ? allShownTicked.props.disabled : 'missing'} / ${oneShownLeft ? oneShownLeft.props.disabled : 'missing'}`,
+  )
+  const emptyShown = pickTree({ sourceQuery: 'zzz' })
+  const emptyTickAll = emptyShown ? buttonSaying(emptyShown, 'sql.pickAll') : null
+  check(
+    'sql page: a search that matches nothing leaves nothing to tick',
+    Boolean(emptyTickAll) && emptyTickAll.props.disabled === true,
+    emptyTickAll ? String(emptyTickAll.props.disabled) : 'missing',
+  )
+
   /* The consent box follows the tick count, never the statement: it is there
      with two sources ticked and gone with one, whatever is typed. A control that
      appeared and disappeared while typing would be worse than one that is
