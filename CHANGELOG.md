@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-06
+
 ### Breaking
 - **A table name that lives in several schemas is now a question, not a guess.**
   `datasource` stopped having a default in 3.0.0; `schema` had the same problem one
@@ -2614,7 +2616,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.1.0...HEAD
+[3.1.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...v2.0.1
 [2.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v1.0.0...v2.0.0
