@@ -2615,8 +2615,8 @@
       .dbmcp-sql-source > .dbmcp-inline > .dbmcp-fold {
         margin-right: 2px;
       }
-      /* A header that sorts says so with the cursor and with the arrow, and the
-         box under it narrows the rows already on screen. Neither is a query. */
+      /* A header that sorts says so with the cursor and with the arrow. Neither
+         is a query — the rows are already here and the browser reorders them. */
       .dbmcp-sql-table th.dbmcp-sql-sort {
         cursor: pointer;
         user-select: none;
@@ -2628,25 +2628,28 @@
       }
       /* A header takes focus because it answers Enter and Space, so it has to
          show where the focus is: the arrow moves with a sort, not with a tab. */
-      .dbmcp-sql-sort:focus-visible,
-      .dbmcp-sql-table th .dbmcp-sql-filter:focus-visible {
+      .dbmcp-sql-sort:focus-visible {
         outline: 2px solid var(--dsw-alias-brand-primary);
         outline-offset: 1px;
       }
-      /* The box sits under its header, so it is sized to the column and reads as
-         a control of the table rather than a form field of the page. */
-      .dbmcp-sql-table th .dbmcp-sql-filter {
-        width: 100%;
+      /* One search field above the table, not one box under every header. A
+         per-column box sat under each name and, being a full-width field in a
+         table cell, stretched every column to a third of the card: four columns
+         of empty inputs, and a row of table pushed off the bottom. A field the
+         width of its own placeholder reads as what it is. */
+      .dbmcp-sql-search {
+        margin: 6px 0 0;
+      }
+      .dbmcp-sql-search .dbmcp-sql-filter {
+        width: 220px;
+        max-width: 100%;
         box-sizing: border-box;
-        margin-top: 3px;
-        padding: 2px 6px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 6px;
-        background: var(--dsw-alias-bg-base);
-        color: var(--dsw-alias-label-primary);
-        font: inherit;
-        font-size: 11px;
-        font-weight: 400;
+        padding: 3px 8px;
+        font-size: 11.5px;
+      }
+      .dbmcp-sql-filter:focus-visible {
+        outline: 2px solid var(--dsw-alias-brand-primary);
+        outline-offset: 1px;
       }
       /* Five tints, five aliases: the panel has no sixth hue, and a literal hex
          would stop following the theme. The dot carries the colour and the id

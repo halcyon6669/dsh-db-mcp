@@ -223,8 +223,11 @@ report of each version in more detail.
   picture: to read it in another order you typed keys into a *Sort the merged rows*
   box and ran the whole fan-out again, and nothing on the page said which shard a row
   had come from. Click a header to sort by that column — once for ascending, again for
-  descending, a third time for the order the sources were stacked — and every column
-  has a filter box under its header that narrows the rows already on screen. Both
+  descending, a third time for the order the sources were stacked — and one search box
+  above the table narrows it to the rows where any column contains what you typed.
+  With a box under every header the empty fields set the width of the table and the
+  header read as a row of empty inputs; one box reads better and searches more, since a
+  word no longer has to be in the column you put it under. Both
   happen in the browser over rows the page holds, so neither costs a second query,
   and a new result clears both rather than leaving a filter behind that hides rows.
   When the merged rows came from more than one source, the first column names each

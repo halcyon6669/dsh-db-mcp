@@ -3861,31 +3861,38 @@ if (typeof SqlPanel !== 'function') {
       [3, 10],
       [4, null],
     ]
-    const none = sqlVisible(filterColumns, filterRows, null, {}, { key: '', descending: false })
+    const none = sqlVisible(filterColumns, filterRows, null, '', { key: '', descending: false })
     check('sql page: no sort and no filter keeps the stacked order', JSON.stringify(none.order) === '[0,1,2,3]' && none.shown === 4, JSON.stringify(none))
-    const byQty = sqlVisible(filterColumns, filterRows, null, {}, { key: 'c:qty', descending: false })
+    const byQty = sqlVisible(filterColumns, filterRows, null, '', { key: 'c:qty', descending: false })
     /* 10, 10, 40, NULL — the two 10s keep the order they were stacked in, so the
        sort is stable and a tie never looks like a lost row. */
     check('sql page: a header sort reorders without a query', JSON.stringify(byQty.order) === '[1,2,0,3]' && byQty.shown === 4, JSON.stringify(byQty))
-    const filtered = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '4' }, { key: '', descending: false })
-    /* `40` matches `4` as a substring, and `NULL` does not: the filter reads the
-       same text the cell prints. */
-    check('sql page: a filter matches the printed cell text', JSON.stringify(filtered.order) === '[0]' && filtered.shown === 1, JSON.stringify(filtered))
+    const filtered = sqlVisible(filterColumns, filterRows, null, '4', { key: '', descending: false })
+    /* `40` matches `4` as a substring and so does the id `4`; `NULL` does not,
+       and neither does a `10`. One needle reads every column, so this is two
+       rows where a per-column box on `qty` alone would have found one. */
+    check('sql page: a filter matches the printed cell text, in any column', JSON.stringify(filtered.order) === '[0,3]' && filtered.shown === 2, JSON.stringify(filtered))
     /* `0` is in the middle of `40`, not at its start: a filter that only looked
        at the beginning of the cell would show nothing here. */
-    const inside = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '0' }, { key: '', descending: false })
+    const inside = sqlVisible(filterColumns, filterRows, null, '0', { key: '', descending: false })
     check('sql page: a filter matches inside a cell, not just at its start', JSON.stringify(inside.order) === '[0,1,2]' && inside.shown === 3, JSON.stringify(inside))
-    const emptied = sqlVisible(filterColumns, filterRows, null, { 'c:qty': 'zzz' }, { key: '', descending: false })
+    const emptied = sqlVisible(filterColumns, filterRows, null, 'zzz', { key: '', descending: false })
     check('sql page: a filter that matches nothing shows nothing', emptied.order.length === 0 && emptied.shown === 0, JSON.stringify(emptied))
-    const bothAtOnce = sqlVisible(filterColumns, filterRows, null, { 'c:qty': '1' }, { key: 'c:qty', descending: false })
-    /* Two rows hold `10`; the filter leaves them and the sort orders them. */
-    check('sql page: filter applies before sort', JSON.stringify(bothAtOnce.order) === '[1,2]' && bothAtOnce.shown === 2, JSON.stringify(bothAtOnce))
-    const bySource = sqlVisible(filterColumns, [[1, 5], [2, 6], [3, 7]], ['b', 'a', 'b'], {}, { key: 'source', descending: false })
+    const bothAtOnce = sqlVisible(filterColumns, filterRows, null, '1', { key: 'c:qty', descending: false })
+    /* `id` 1, 2 and 3 all match `1`, directly or through the `10` beside them;
+       the filter leaves those three and the sort then orders them by `qty`. */
+    check('sql page: filter applies before sort', JSON.stringify(bothAtOnce.order) === '[1,2,0]' && bothAtOnce.shown === 3, JSON.stringify(bothAtOnce))
+    const bySource = sqlVisible(filterColumns, [[1, 5], [2, 6], [3, 7]], ['b', 'a', 'b'], '', { key: 'source', descending: false })
     check('sql page: the provenance column sorts by source id', JSON.stringify(bySource.order) === '[1,0,2]', JSON.stringify(bySource))
     /* A filter is a reader looking for a row, not a case-matching exercise: the
-       shard named in lower case has to be found by an upper-case search. */
-    const shouty = sqlVisible(filterColumns, [[1, 5], [2, 6]], ['shard-a', 'shard-b'], { source: 'SHARD-B' }, { key: '', descending: false })
+       shard named in lower case has to be found by an upper-case search. The
+       provenance column is a column here too, so `shard-b` narrows to one row. */
+    const shouty = sqlVisible(filterColumns, [[1, 5], [2, 6]], ['shard-a', 'shard-b'], 'SHARD-B', { key: '', descending: false })
     check('sql page: a filter ignores case', JSON.stringify(shouty.order) === '[1]' && shouty.shown === 1, JSON.stringify(shouty))
+    /* A needle of blanks is no needle: the page must not hide every row because
+       a reader left a space in the box. */
+    const blanks = sqlVisible(filterColumns, filterRows, null, '   ', { key: '', descending: false })
+    check('sql page: a filter of blanks narrows nothing', blanks.shown === 4, JSON.stringify(blanks))
   }
 
   const sortTree = render('sql page sorted', () =>
@@ -3932,8 +3939,24 @@ if (typeof SqlPanel !== 'function') {
         ),
       heads.map((node) => `${node.props.tabIndex}/${node.props.role}`).join(' '),
     )
+    /* One box for the whole table, drawn once and not inside a header. A box
+       under every header was the first shape of this: it stretched each column
+       to a third of the card to hold an empty field, which is what a reader
+       described as "the header looks odd". The count and the position are both
+       asserted, because a box moved back into the headers would keep the count. */
     const filterBoxes = collect(sortTree, (node) => node.type === 'input' && String(node.props.className || '').includes('dbmcp-sql-filter'))
-    check('sql page: every column has a filter box', filterBoxes.length === 2, `got ${filterBoxes.length}`)
+    check('sql page: the table has one filter box, not one per column', filterBoxes.length === 1, `got ${filterBoxes.length}`)
+    /* Inside the table itself, and outside its header row: the page's own fields
+       (source ticks, the row cap) are not this table's business, so the count is
+       taken over the wrapper the table is drawn in. */
+    const tableWrap = collect(sortTree, (node) => node.type === 'div' && String(node.props.className || '') === 'dbmcp-sql-tablewrap')[0]
+    check(
+      'sql page: no header carries a field of its own',
+      Boolean(tableWrap) &&
+        heads.every((node) => collect(node, (child) => child.type === 'input').length === 0) &&
+        collect(tableWrap, (child) => child.type === 'input').length === 1,
+      `${heads.map((node) => collect(node, (child) => child.type === 'input').length).join(' ')} / ${tableWrap ? collect(tableWrap, (child) => child.type === 'input').length : 'no wrapper'}`,
+    )
     /* The first row drawn is the one with the smallest `qty` (`1|5`), not the
        one stacked first (`1|40`) — so this fails if the body is still drawn in
        the order the rows arrived. */
@@ -3964,7 +3987,7 @@ if (typeof SqlPanel !== 'function') {
           merged: { columns: ['id'], rowSources: ['shard-a', 'shard-a'], rows: [[1], [2]], rowCount: 2, stackedTotal: 2, truncated: false, partial: false, order: [] },
           mergeSkipped: null, elapsedMs: 1,
         },
-        filters: { 'c:id': '2' },
+        filter: '2',
       })
       return texts(tree).some((line) => line.includes('1 / 2'))
     })(),
@@ -3976,11 +3999,11 @@ if (typeof SqlPanel !== 'function') {
      stores, not merely the names it calls: a setter wired to a no-op keeps the
      names and still loses the reset. */
   check(
-    'sql page: a new answer clears the sort and the filters',
+    'sql page: a new answer clears the sort and the filter',
     (() => {
       const setter = source.slice(source.indexOf('const setSqlResult'), source.indexOf('const [sqlBusy'))
       return (
-        /setSqlSort\(\{\s*key:\s*'',\s*descending:\s*false\s*\}\)/.test(setter) && /setSqlFilters\(\{\}\)/.test(setter)
+        /setSqlSort\(\{\s*key:\s*'',\s*descending:\s*false\s*\}\)/.test(setter) && /setSqlFilter\(''\)/.test(setter)
       )
     })(),
     'setSqlResult does not reset the view state to its defaults',
@@ -4262,13 +4285,15 @@ if (typeof SqlPanel !== 'function') {
         ),
       heads.map((node) => `${node.props.tabIndex}/${node.props.role}/${typeof node.props.onClick}`).join(' '),
     )
+    /* The provenance column is filtered by the same one box, and it is read as
+       a column: `shard-b` narrows the table to what that shard said. */
     const mergedFilters = collect(
       mergedTree,
       (node) => node.type === 'input' && String(node.props.className || '').includes('dbmcp-sql-filter'),
     )
     check(
-      'sql page: the provenance column has a filter box of its own',
-      mergedFilters.length === 3,
+      'sql page: the merged table has one filter box for all its columns',
+      mergedFilters.length === 1 && heads.length === 3,
       `got ${mergedFilters.length} of ${heads.length} headers`,
     )
     const tags = collect(mergedTree, (node) => /^dbmcp-src-tag /.test(String(node.props.className || '')))
@@ -4358,17 +4383,18 @@ if (typeof SqlPanel !== 'function') {
   })
   check('sql page: a merged table without provenance still draws', collect(oldMerged, (node) => node.props.className === 'dbmcp-sql-table').length === 1)
 
-  /* A real column named `source` must not be mistaken for the provenance key. */
+  /* A real column named `source` is still a column: the needle reads its values
+     like any other cell, not the shard a row came from. */
   const { sqlVisible: visible2 } = mod.__test
   const namedSource = visible2(
     ['id', 'source'],
     [[1, 'ashard'], [2, 'bshard']],
     null,
-    { 'c:source': 'bshard' },
+    'bshard',
     { key: '', descending: false },
   )
   check(
-    'sql page: a column literally named source filters by its own values',
+    'sql page: a column literally named source is read like any other column',
     namedSource.shown === 1 && namedSource.order[0] === 1,
     JSON.stringify(namedSource),
   )

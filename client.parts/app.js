@@ -663,18 +663,26 @@
     /**
      * Which rows to draw, in which order, and how many of the whole they are.
      *
-     * `columns` are the real column names; the provenance column's key is
-     * `'source'` and a real column's key is `c:<name>`, so a statement that
-     * selects a column literally named `source` still filters by its own values.
+     * `filter` is one needle for the whole table, matched against every cell the
+     * row shows — the real columns and, when the caller drew one, the provenance
+     * column as well. One box rather than one per column: a table wide enough to
+     * want filtering is usually the one whose headers are already crowded, and a
+     * box under every header pushed each column out to a third of the card width
+     * to hold an empty field. A reader who wants a single column can sort by it
+     * and read the run they came for.
+     *
      * Filtering reads the cell as printed — `tableCell`, which says `NULL` — so
      * what the reader typed matches what the reader sees.
+     *
+     * `columns` are the real column names; the provenance column's key is the
+     * bare word `source` and a real column's key is `c:<name>`, so a statement
+     * that selects a column literally named `source` is still read as a column.
      */
-    function sqlVisible(columns, rows, sourceIds, filters, sort) {
+    function sqlVisible(columns, rows, sourceIds, filter, sort) {
       const names = Array.isArray(columns) ? columns : []
       const body = Array.isArray(rows) ? rows : []
       const ids = Array.isArray(sourceIds) ? sourceIds : null
-      const picks = filters && typeof filters === 'object' ? filters : {}
-      const active = Object.keys(picks).filter((key) => String(picks[key] || '').trim() !== '')
+      const needle = String(filter === null || filter === undefined ? '' : filter).trim().toLowerCase()
       const indexOfColumn = (key) => names.findIndex((name) => `c:${name}` === key)
       const textAt = (at, key) => {
         if (key === 'source') return ids && at < ids.length ? String(ids[at]) : ''
@@ -686,11 +694,13 @@
         const column = indexOfColumn(key)
         return column < 0 ? null : body[at] && body[at][column]
       }
+      /* Every cell of the row, in the order the table draws them, so the needle
+         is compared against exactly what is on screen. */
+      const textsOf = (at) =>
+        (ids ? ['source'] : []).concat(names.map((name) => `c:${name}`)).map((key) => textAt(at, key).toLowerCase())
       const kept = body
         .map((row, at) => at)
-        .filter((at) =>
-          active.every((key) => textAt(at, key).toLowerCase().includes(String(picks[key]).trim().toLowerCase())),
-        )
+        .filter((at) => needle === '' || textsOf(at).some((text) => text.includes(needle)))
       const order = sort && sort.key
         ? kept.slice().sort((one, other) => sqlCompare(valueAt(one, sort.key), valueAt(other, sort.key), sort.descending === true) || one - other)
         : kept
@@ -738,7 +748,10 @@
       const rows = Array.isArray(props.rows) ? props.rows : []
       const sourceIds = Array.isArray(props.sourceIds) ? props.sourceIds : null
       const sort = props.sort && typeof props.sort === 'object' ? props.sort : { key: '', descending: false }
-      const filters = props.filters && typeof props.filters === 'object' ? props.filters : {}
+      /* One needle for the whole table, not one field per column. `onFilter` is
+         the only thing that turns it into a box: the per-source table, which is
+         drawn for a reader who already knows what it holds, gets none. */
+      const filter = props.filter === null || props.filter === undefined ? '' : String(props.filter)
       /* `DataTable` has two callers and only one of them sorts: the per-source
          table below draws the same component with no `t`, no `onSort` and no
          `onFilter`, and it must keep drawing a plain table. Defaulting these to
@@ -748,8 +761,8 @@
       const onFilter = typeof props.onFilter === 'function' ? props.onFilter : null
       /* The provenance column, when the caller draws one: its key is the bare
          word `source` and a real column's key is `c:<name>`, so a statement that
-         selects a column literally named `source` still filters by its own
-         values rather than by which shard the row came from. */
+         selects a column literally named `source` is still read as a column
+         rather than as the shard a row came from. */
       const keys = (sourceIds ? ['source'] : []).concat(columns.map((name) => `c:${name}`))
       const label = (key) => (key === 'source' ? props.sourceLabel || '' : key.slice(2))
       /* Three clicks per header, in this order: ascending, descending, and back
@@ -761,7 +774,7 @@
         if (sort.descending !== true) return { key, descending: true }
         return { key: '', descending: false }
       }
-      const view = sqlVisible(columns, rows, sourceIds, filters, sort)
+      const view = sqlVisible(columns, rows, sourceIds, filter, sort)
       /* A mouse is not the only way to press a header. Keyboard readers reach the
          cell only when it is focusable and says it is a button, so those two
          props are conditional on the same thing the click is: a caller that
@@ -782,8 +795,8 @@
         }
       }
       /* `h` is `React.createElement`: extra children are extra arguments, never
-         an array, so the label, the arrow and the box are three more arguments
-         of the same call. */
+         an array, so the label and the arrow are two more arguments of the same
+         call. A header carries no box: the needle lives once, above the table. */
       const head = (key) =>
         h(
           'th',
@@ -796,21 +809,6 @@
           },
           label(key),
           sort.key === key ? h('span', { key: 'arrow', className: 'dbmcp-sql-arrow' }, sort.descending ? '▼' : '▲') : null,
-          /* The box lives in its own header cell so it scrolls with the table
-             and cannot drift from the column it narrows; stopping the click is
-             what keeps a click in the box from also cycling the sort. */
-          onFilter
-            ? h('input', {
-                key: 'filter',
-                className: 'dbmcp-sql-filter',
-                type: 'text',
-                spellCheck: false,
-                'aria-label': fmt(t('sql.filter'), { column: label(key) }),
-                value: String(filters[key] || ''),
-                onClick: (event) => event.stopPropagation(),
-                onChange: (event) => onFilter(key, event.target.value),
-              })
-            : null,
         )
       /* The provenance cell is drawn only when the caller handed over the ids —
          only the merged table does — and its tint is the caller's own colour for
@@ -834,6 +832,24 @@
       return h(
         'div',
         { className: 'dbmcp-sql-tablewrap' },
+        /* The one box for the whole table, above it and outside the scroller so
+           a wide answer does not scroll its own search field out of reach. */
+        onFilter
+          ? h(
+              'div',
+              { className: 'dbmcp-inline dbmcp-sql-search' },
+              h('input', {
+                key: 'filter',
+                className: 'dbmcp-input dbmcp-sql-filter',
+                type: 'search',
+                spellCheck: false,
+                placeholder: t('sql.filterHint'),
+                'aria-label': t('sql.filter'),
+                value: filter,
+                onChange: (event) => onFilter(event.target.value),
+              }),
+            )
+          : null,
         /* A filter narrows what is on screen without touching what arrived, so
            the line says how much of the answer is still showing — the rows were
            not dropped, they are simply out of view. */
@@ -942,10 +958,10 @@
          and the defaults keep a bare render (a dictionary and a source list)
          drawing a sortable, filterable table. */
       const sort = props.sort && typeof props.sort === 'object' ? props.sort : { key: '', descending: false }
-      const filters = props.filters && typeof props.filters === 'object' ? props.filters : {}
+      const filter = props.filter === null || props.filter === undefined ? '' : String(props.filter)
       const onSort = props.onSort || ignoreSql
       const onFilter = props.onFilter || ignoreSql
-      /* Which source cards are folded shut. Like the sort and the filters this
+      /* Which source cards are folded shut. Like the sort and the filter this
          is a reading of the answer on screen, not a preference to remember: a
          new run brings new cards, and those arrive open. */
       const foldedCards = Array.isArray(props.foldedCards) ? props.foldedCards.map((id) => String(id)) : []
@@ -1201,7 +1217,7 @@
                 sourceLabel: t('sql.source'),
                 sourceTints,
                 sort,
-                filters,
+                filter,
                 onSort,
                 onFilter,
                 t,
@@ -3763,11 +3779,11 @@ function groupTables(tables) {
       const [sqlRows, setSqlRows] = React.useState(() => String(savedPanel.sqlRows || '2000'))
       const [sqlConsentOn, setSqlConsentOn] = React.useState(() => savedPanel.sqlConsentOn === true)
       const [sqlResult, setSqlResultState] = React.useState(() => readResult('sql'))
-      /* Which column orders the merged table and what each filter box holds.
-         Not persisted: they describe a reading of one answer, not a preference,
-         and the answer itself starts blank on a reload. */
+      /* Which column orders the merged table, and the one needle that narrows
+         it. Not persisted: they describe a reading of one answer, not a
+         preference, and the answer itself starts blank on a reload. */
       const [sqlSort, setSqlSort] = React.useState({ key: '', descending: false })
-      const [sqlFilters, setSqlFilters] = React.useState({})
+      const [sqlFilter, setSqlFilter] = React.useState('')
       /* Which source cards are folded shut. Like the sort, this describes the
          answer on screen; the next run replaces the cards, so it starts empty. */
       const [sqlFoldedCards, setSqlFoldedCards] = React.useState([])
@@ -3779,7 +3795,7 @@ function groupTables(tables) {
            possibly different columns, and a filter left behind would hide rows
            the reader never meant to hide. */
         setSqlSort({ key: '', descending: false })
-        setSqlFilters({})
+        setSqlFilter('')
         setSqlFoldedCards([])
       }
       const [sqlBusy, setSqlBusy] = React.useState(false)
@@ -10605,12 +10621,12 @@ function groupTables(tables) {
           onRows: remember('sqlRows', setSqlRows),
           onConsent: remember('sqlConsentOn', setSqlConsentOn),
           onTicked,
-          /* The view of the answer: a sort and a filter are the browser's own
+          /* The view of the answer: a sort and a search are the browser's own
              reading of rows it already holds, so they never travel. */
           sort: sqlSort,
-          filters: sqlFilters,
+          filter: sqlFilter,
           onSort: setSqlSort,
-          onFilter: (key, text) => setSqlFilters({ ...sqlFilters, [key]: text }),
+          onFilter: (text) => setSqlFilter(String(text)),
           foldedCards: sqlFoldedCards,
           onToggleCard: (id) => {
             const key = String(id)

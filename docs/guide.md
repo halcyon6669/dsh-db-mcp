@@ -111,7 +111,7 @@ the connection and version pills. Below the masthead, twelve tabs:
 | Relations | the join graph: scan a project for the joins its code writes, propose one by hand, confirm, reject or withdraw one |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
-| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type under one to filter, and read in the first column which source each merged row came from |
+| SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
 | Share | move a graph — the joins and its scenes — or the data-source list itself to another machine, as a file with no passwords in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
@@ -387,7 +387,8 @@ source failed, one list was cut at the row cap, or the merged rows themselves hi
 cap — and when the merge cut rows of its own, the count it was cut from is printed beside
 the number left). Click a column header to sort by that column — once for ascending, again
 for descending, a third time to go back to the order the sources were stacked — and type
-in the box under a header to narrow the table to the rows that match. Both are done in
+into the search box above the table to narrow it to the rows where any column contains
+what you typed. Both are done in
 the browser over rows already on screen, so neither asks the sources again, and a new
 result starts with neither. When the merged rows came from more than one source, the
 first column names the source each row came from. When there is no table at all the page

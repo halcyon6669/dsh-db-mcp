@@ -354,8 +354,9 @@ listing the ones it does. `merged.order` echoes the keys actually applied, and
 it means *this is not the whole answer* — some source failed, one source's list was cut
 at `max_rows`, or the merged table itself hit its own cap. The SQL page never sends
 `order_by`: it sorts and filters in the browser over the rows it already holds, by
-clicking a column header or typing in a column's filter box, so neither costs a second
-query. The parameter stays on the tool for callers that want the server to do it.
+clicking a column header or typing one word into the search box above the table (it
+looks in every cell of every row), so neither costs a second query. The parameter stays
+on the tool for callers that want the server to do it.
 
 One thing this is not: **a distributed query.** Each statement runs independently on
 its shard, so a `limit` written inside the SQL applies per shard, not to the merged
