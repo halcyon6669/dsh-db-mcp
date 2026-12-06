@@ -322,8 +322,9 @@ report of each version in more detail.
 - **The SQL page's source list can be searched, and Tick all follows the search.** A
   registry of two dozen sources made the list the longest thing on the page and Tick all
   a guess at what it would reach. A box under the two buttons narrows it to the sources
-  whose name, identifier, group or type contains what you type — the same matcher the
-  Data sources page uses — and **Tick all** / **Tick none** then act on the rows you can
+  whose name, identifier, group or type contains what you type — those four are what the
+  row draws, and the search reads exactly them, so a hit never points at a field the row
+  is not showing — and **Tick all** / **Tick none** then act on the rows you can
   see: Tick all adds every shown source without touching the rest, Tick none drops every
   shown source and leaves a hidden tick alone. An empty result says so instead of
   showing a blank list. (`client.parts/app.js`, `client.parts/dict.js`,

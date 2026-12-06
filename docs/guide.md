@@ -368,9 +368,11 @@ the sources in the list — **Tick all** and **Tick none** are there for the wid
 and the button stays disabled until at least one is ticked, because there is no "all
 sources" default that could run somewhere you did not mean. With a long registry, the
 box under those two buttons narrows the list to the sources whose name, identifier,
-group or type contains what you type, and the two buttons then act on the rows you can
-see: **Tick all** adds every one of them, **Tick none** drops every one of them, and a
-source the search is hiding keeps whatever it had. Type the statement in the
+group or type contains what you type — those four are what a row here draws, so a hit
+always points at something you can see, and unlike the Data sources page's search this
+one does not read the host or the last probe message — and the two buttons then act on
+the rows you can see: **Tick all** adds every one of them, **Tick none** drops every one
+of them, and a source the search is hiding keeps whatever it had. Type the statement in the
 box, set **rows per source** below it if 2000 is not what you want — that number caps
 each source's list, it is not a cap on the merged table — and press **Run on the ticked
 sources**.

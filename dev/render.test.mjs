@@ -3130,6 +3130,25 @@ if (typeof SqlPanel !== 'function') {
       texts(narrowed).includes('rec-one'),
     narrowed ? texts(narrowed).join('|') : 'no tree',
   )
+  /* A row in this picker shows the id, the name, the kind and the group. The
+     Data sources page also prints the connection target and the last probe
+     message, and its search reads them; this one must not, or a needle matches
+     a source whose row gives no reason for the hit. `gauss-sample` is the case
+     that was caught by hand: its target ends in `postgres`, so "re" matched it
+     while nothing on the row contained "re". */
+  const quietShard = { id: 'gauss-sample', name: 'gauss-sample', kind: 'gauss', target: '127.0.0.1:15432/postgres', group: 'probe' }
+  const hiddenByFields = sqlPaint('picker fields', { t, sources: [quietShard], sourceQuery: 're' })
+  check(
+    'sql page: the source search reads only what the row shows',
+    Boolean(hiddenByFields) && collect(hiddenByFields, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length === 0,
+    hiddenByFields ? texts(hiddenByFields).join('|') : 'no tree',
+  )
+  const shownByGroup = sqlPaint('picker group', { t, sources: [quietShard], sourceQuery: 'probe' })
+  check(
+    'sql page: the group on the row is enough to find it',
+    Boolean(shownByGroup) && collect(shownByGroup, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length === 1,
+    shownByGroup ? texts(shownByGroup).join('|') : 'no tree',
+  )
   check(
     'sql page: a source search that matches nothing says so',
     paintTexts('picker empty', { t, sources: pickShards, sourceQuery: 'zzz' }).includes('sql.sourceFilterEmpty'),

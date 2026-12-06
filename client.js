@@ -6299,7 +6299,7 @@ window.__ModuleLoader__.load({
          the reader had filtered away would be a way to run somewhere unmeant. */
       const sourceQuery = props.sourceQuery === null || props.sourceQuery === undefined ? '' : String(props.sourceQuery)
       const onSourceQuery = props.onSourceQuery || ignoreSql
-      const shownSources = sources.filter((source) => sourceMatches(source, sourceQuery))
+      const shownSources = sources.filter((source) => pickMatches(source, sourceQuery))
       const shownIds = shownSources.map((source) => source.id)
       const allShownTicked = shownIds.length > 0 && shownIds.every((id) => ticked.includes(id))
       const anyShownTicked = shownIds.some((id) => ticked.includes(id))
@@ -7949,6 +7949,22 @@ const sourceMatches = (source, needle) => {
     .filter(Boolean)
     .join(' ')
     .toLowerCase()
+  return hay.includes(text)
+}
+
+/**
+ * The same search, over exactly the fields a picker row draws.
+ *
+ * `sourceMatches` also reads the connection target and the last probe message,
+ * because the Data sources page prints both. A row that shows only the id, the
+ * name, the kind and the group cannot: `re` would match `gauss-sample`, since
+ * its target ends in `postgres`, and a hit on something the row does not show
+ * reads as a wrong match rather than a clever one.
+ */
+const pickMatches = (source, needle) => {
+  const text = String(needle || '').trim().toLowerCase()
+  if (!text) return true
+  const hay = [source.name, source.id, source.kind, source.group].filter(Boolean).join(' ').toLowerCase()
   return hay.includes(text)
 }
 
@@ -16610,6 +16626,7 @@ function groupTables(tables) {
         FAILING_NAMES_SHOWN,
         WriteSwitch,
         sourceMatches,
+        pickMatches,
         sectionOrder,
         reorderForDrop,
         paletteOf,
