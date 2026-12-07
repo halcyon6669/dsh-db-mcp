@@ -8874,6 +8874,7 @@ function groupTables(tables) {
                 key: chip.id,
                 type: 'button',
                 className: 'dbmcp-chip' + (filter === chip.id ? ' is-active' : '') + (chip.warn ? ' is-warn' : ''),
+                'aria-pressed': filter === chip.id,
                 onClick: () => setFilter(filter === chip.id ? 'all' : chip.id),
               },
               chip.warn ? h('span', { className: 'dbmcp-chip-icon', 'aria-hidden': 'true' }, '⚠') : null,

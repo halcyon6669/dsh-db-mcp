@@ -2135,6 +2135,13 @@ if (stripTree) {
     chips.map(countOf).join(','),
   )
   check('strip: the failure chip is flagged', /is-warn/.test(String(chips[3].props.className)))
+  /* `is-active` is a colour; a screen reader has nothing to announce without
+     `aria-pressed`, and the chips are the list's only filter control. */
+  check(
+    'strip: only the chosen chip is pressed',
+    chips.map((chip) => chip.props['aria-pressed']).join(',') === 'true,false,false,false',
+    chips.map((chip) => String(chip.props['aria-pressed'])).join(','),
+  )
   const labelsText = texts(stripTree)
   check('strip: reports the failure count', labelsText.includes('status.failing'), labelsText.join('|'))
   // Totals, healthy and failing live inside one outlined pill, not three loose spans.

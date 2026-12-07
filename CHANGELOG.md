@@ -32,6 +32,11 @@ report of each version in more detail.
   clears it only when it was filled in that way, and what the reader typed is left
   alone — typing makes the value theirs, and an empty box forgets that it ever had
   one. (`client.parts/app.js`, `client.js`, `dev/render.test.mjs`.)
+- **The status-strip chips say which one is chosen.** `is-active` is a colour, so a
+  screen reader had nothing to announce and the chips — the only filter control the
+  list has — read as four plain buttons. They now carry `aria-pressed`, the way the
+  audit-log chips already did. (`client.parts/app.js`, `client.js`,
+  `dev/render.test.mjs`.)
 
 ## [3.1.0] - 2026-12-06
 
