@@ -5743,6 +5743,9 @@ window.__ModuleLoader__.load({
         ...saved,
         config: { ...base.config, ...(saved.config || {}) },
         password: '',
+        /* The saved draft never holds a value for this box, so it cannot hold
+           where one came from either. */
+        passwordSource: '',
       }
     }
 
@@ -7106,6 +7109,11 @@ window.__ModuleLoader__.load({
         // `drop table` change what everybody else reads, so they are opted into.
         allowDdl: false,
         password: '',
+        /* Where the value in `password` came from: `auto` was filled in by a
+           parsed connection string, `user` was typed. A string without a
+           password may only clear an `auto` one — a typed password is the
+           reader's and is left alone. */
+        passwordSource: '',
         hasSecret: false,
         secretBroken: false,
         nameTouched: false,
@@ -7252,7 +7260,17 @@ window.__ModuleLoader__.load({
       const fillFrom = (result) => {
         setDraft((prev) => {
           const next = { ...prev, kind: result.kind, config: { ...prev.config, ...result.config } }
-          if (result.password) next.password = result.password
+          /* A string that carries no password used to leave the previous one
+             sitting in the box, so swapping `<user>:<secret>@host` for a bare
+             `other@host` saved the old account's secret under the new name.
+             Only a filled-in value is cleared; one the reader typed is theirs. */
+          if (result.password) {
+            next.password = result.password
+            next.passwordSource = 'auto'
+          } else if (prev.passwordSource === 'auto') {
+            next.password = ''
+            next.passwordSource = ''
+          }
           if (result.name && (!prev.nameTouched || !prev.name.trim())) next.name = result.name
           if (!editing && (!prev.idTouched || !prev.id.trim())) {
             next.id = uniqueId(result.name || result.kind, props.takenIds)
@@ -7688,7 +7706,9 @@ window.__ModuleLoader__.load({
               invalid: missing.password === true,
               placeholder: draft.hasSecret ? '********' : t('form.passwordEmpty'),
               onChange: (value) => {
-                patch({ password: value })
+                // Typing makes the value the reader's own: a later connection
+                // string without a password no longer clears it.
+                patch({ password: value, passwordSource: value === '' ? '' : 'user' })
                 if (missing.password && value.trim()) setMissing((prev) => ({ ...prev, password: false }))
               },
             }),

@@ -250,6 +250,142 @@ if (writableTree) {
   check('create form: DDL is its own switch once the source is writable', texts(writableTree).includes('form.allowDdl'))
 }
 
+/* The password box remembers where its value came from. A pasted string that
+   carries no password must clear one this form filled in earlier — otherwise
+   `<a>:<secret>@host` followed by `b@host` saves a's password under b's name.
+   A value the reader typed is theirs and survives the same paste. The React
+   stub's setState does nothing, so this is checked where the rule is written. */
+{
+  const fillBlock = source.slice(source.indexOf('const fillFrom = (result) =>'), source.indexOf('const onRawChange = (value) =>'))
+  check('fill: the form remembers where the password came from', /passwordSource = 'auto'/.test(fillBlock))
+  check(
+    'fill: a string with a password overwrites and is marked automatic',
+    /if \(result\.password\) \{\s*next\.password = result\.password\s*next\.passwordSource = 'auto'/.test(fillBlock),
+    fillBlock.slice(0, 400),
+  )
+  check(
+    'fill: a string without one clears only an automatic value',
+    /else if \(prev\.passwordSource === 'auto'\) \{\s*next\.password = ''/.test(fillBlock),
+    fillBlock.slice(0, 400),
+  )
+  check('fill: a typed password is never cleared by parsing', !/else \{\s*next\.password = ''/.test(fillBlock))
+  const typedBlock = source.slice(source.indexOf("placeholder: draft.hasSecret ? '********' : t('form.passwordEmpty')"), source.indexOf('const renderSecretMissing'))
+  check(
+    'form: typing takes ownership of the password',
+    /patch\(\{ password: value, passwordSource: value === '' \? '' : 'user' \}\)/.test(typedBlock) ||
+      /passwordSource: value === '' \? '' : 'user'/.test(typedBlock),
+    typedBlock.slice(0, 300),
+  )
+  check('form: a stored draft carries no password and no source', /password: '',\s*\/\* The saved draft never holds a value for this box/.test(source))
+}
+
+/* The state machine itself. The stub above cannot re-render, so the paste-then-
+   paste sequence was only ever checked as source text; this section loads the
+   same bundle with a stub whose `useState` really stores values and runs the
+   form again after each keystroke, which is what the reader actually does. */
+{
+  const slots = []
+  let slotIndex = 0
+  const LiveStub = {
+    Fragment: 'fragment',
+    createElement: (type, props, ...children) => {
+      const element = { type, props: props || {}, children }
+      if (typeof type === 'function') {
+        return type({ ...(props || {}), children: children.length <= 1 ? children[0] : children })
+      }
+      return element
+    },
+    useState: (initial) => {
+      const at = slotIndex++
+      if (at >= slots.length) slots[at] = typeof initial === 'function' ? initial() : initial
+      return [
+        slots[at],
+        (next) => {
+          slots[at] = typeof next === 'function' ? next(slots[at]) : next
+        },
+      ]
+    },
+    useEffect: () => {},
+    useCallback: (fn) => fn,
+    useMemo: (fn) => fn(),
+    useRef: (value) => ({ current: value }),
+    useSyncExternalStore: (subscribe, getSnapshot) => getSnapshot(),
+  }
+  let liveCaptured = null
+  const liveWindow = {
+    __ModuleLoader__: {
+      load: (loaded) => {
+        liveCaptured = loaded
+      },
+    },
+  }
+  const liveRequire = (id) => {
+    if (id === 'react') return LiveStub
+    throw new Error(`unexpected require: ${id}`)
+  }
+  new Function('window', 'require', source)(liveWindow, liveRequire)
+  const liveMod = liveCaptured.factory(liveRequire).__test
+
+  const liveDraft = liveMod.emptyDraft()
+  const pass = () => {
+    slotIndex = 0
+    return liveMod.SourceForm({ t, draft: liveDraft, editing: null, takenIds: [], onSaved: noop, onCancel: noop })
+  }
+  const inputs = (tree) => collect(tree, (node) => node.type === 'input')
+  const passwordOf = (tree) => {
+    const field = inputs(tree).find((node) => node.props.type === 'password')
+    return field ? field.props.value : null
+  }
+  const rawFieldOf = (tree) => inputs(tree)[0]
+  const type = (tree, text) => {
+    rawFieldOf(tree).props.onChange({ target: { value: text } })
+  }
+  const typePassword = (tree, text) => {
+    const field = inputs(tree).find((node) => node.props.type === 'password')
+    field.props.onChange({ target: { value: text } })
+  }
+
+  let liveTree = pass()
+  check('live form: starts with an empty password box', passwordOf(liveTree) === '')
+  type(liveTree, 'postgresql://alice:s3cret@db1.internal:5432/app')
+  liveTree = pass()
+  check('live form: a string with a password fills the box', passwordOf(liveTree) === 's3cret', String(passwordOf(liveTree)))
+  type(liveTree, 'postgresql://bob@db2.internal:5432/other')
+  liveTree = pass()
+  check(
+    'live form: the next string without one clears what the parser filled in',
+    passwordOf(liveTree) === '',
+    String(passwordOf(liveTree)),
+  )
+  check(
+    'live form: and the user really is the new one',
+    String((inputs(liveTree)[1] || { props: {} }).props.value) === 'bob',
+    String((inputs(liveTree)[1] || { props: {} }).props.value),
+  )
+  typePassword(liveTree, 'typed-by-hand')
+  liveTree = pass()
+  check('live form: typing fills the box', passwordOf(liveTree) === 'typed-by-hand', String(passwordOf(liveTree)))
+  type(liveTree, 'postgresql://carol@db3.internal:5432/third')
+  liveTree = pass()
+  check(
+    'live form: a string without a password leaves a typed one alone',
+    passwordOf(liveTree) === 'typed-by-hand',
+    String(passwordOf(liveTree)),
+  )
+  type(liveTree, 'postgresql://dave:from-string@db4.internal:5432/fourth')
+  liveTree = pass()
+  check('live form: a string with a password still overwrites a typed one', passwordOf(liveTree) === 'from-string', String(passwordOf(liveTree)))
+  typePassword(liveTree, '')
+  liveTree = pass()
+  type(liveTree, 'postgresql://erin@db5.internal:5432/fifth')
+  liveTree = pass()
+  check(
+    'live form: an emptied box is nobody\'s value, so a later paste leaves it empty',
+    passwordOf(liveTree) === '',
+    String(passwordOf(liveTree)),
+  )
+}
+
 const pgDraft = emptyDraft()
 pgDraft.kind = 'postgres'
 pgDraft.config = { ...pgDraft.config, host: 'localhost', port: '5432', database: 'app', user: 'alice' }

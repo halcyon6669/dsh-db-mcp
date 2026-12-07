@@ -21,6 +21,18 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Fixed
+- **A pasted connection string without a password no longer keeps the last one.** The
+  paste box filled the form in field by field, and it wrote a password only when the
+  string carried one — so replacing `postgresql://alice:s3cret@host/db` with
+  `postgresql://bob@host/db` moved every other field to bob and left alice's password
+  sitting in the box, where saving stored one account's secret under another account's
+  name. The form now remembers where the value came from: a string that carries a
+  password overwrites the box and marks it automatic, a string that carries none
+  clears it only when it was filled in that way, and what the reader typed is left
+  alone — typing makes the value theirs, and an empty box forgets that it ever had
+  one. (`client.parts/app.js`, `client.js`, `dev/render.test.mjs`.)
+
 ## [3.1.0] - 2026-12-06
 
 ### Breaking
