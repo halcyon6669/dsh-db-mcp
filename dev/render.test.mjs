@@ -3718,6 +3718,41 @@ if (typeof SqlPanel !== 'function') {
         !noMatchTexts.includes('sql.pickFoldHidden'),
       noMatchTexts.join('|'),
     )
+    /* The sentence that names the search as the cause tells the reader to
+       unfold, so the unfold button has to be there when that sentence is drawn.
+       A search that hides every ticked row leaves no rows, and drawing the pair
+       only while rows exist took the way back away exactly then. */
+    const hiddenPair = (sourceQuery) => {
+      const tree = render('sql page hidden pair', () =>
+        SqlPanel({ t, sources: shards, ticked: ['shard-a'], sourceQuery, pickFolded: true }),
+      )
+      if (!tree) return ''
+      return foldPicksIn(tree)
+        .concat(unfoldPicksIn(tree))
+        .map((node) => `${texts(node).join('')}:${String(node.props.disabled)}`)
+        .join('|')
+    }
+    check(
+      'sql page: folded with every row hidden, the way back is still drawn',
+      hiddenPair('shard-b') === 'sql.foldPicks:true|sql.unfoldPicks:false' &&
+        hiddenPair('zzz') === 'sql.foldPicks:true|sql.unfoldPicks:false',
+      `${hiddenPair('shard-b')} / ${hiddenPair('zzz')}`,
+    )
+    /* The exception above is only for a folded list. Unfolded with nothing
+       shown, there is nothing to fold and no way back to offer, so the pair
+       stays away. */
+    const unfoldedEmptyPair = (() => {
+      const tree = render('sql page no rows unfolded', () =>
+        SqlPanel({ t, sources: shards, ticked: ['shard-a'], sourceQuery: 'zzz' }),
+      )
+      if (!tree) return ''
+      return `${foldPicksIn(tree).length}/${unfoldPicksIn(tree).length}`
+    })()
+    check(
+      'sql page: unfolded with nothing shown, an empty list gets no pair',
+      unfoldedEmptyPair === '0/0',
+      unfoldedEmptyPair,
+    )
     /* Unfolded, a hidden tick is not worth a sentence at all: the row is there,
        just below the search. */
     const hiddenUnfolded = paintTexts('unfolded list hidden', {

@@ -6415,9 +6415,13 @@ window.__ModuleLoader__.load({
       /* The list pair is drawn whenever the picker has more than one row: it
          folds what the reader can see, and a one-row list has nothing to fold
          away. Folding keeps the ticked rows, so the tick buttons above it keep
-         speaking for every source rather than for what survived the fold. */
+         speaking for every source rather than for what survived the fold.
+         A folded list keeps the pair even when it shows no rows at all — a
+         search that hides every ticked source leaves an empty box, and the
+         sentence under it says to unfold, so the fold must not take its own
+         way back with it. */
       const pickFoldButtons = () =>
-        shownSources.length > 1
+        shownSources.length > 1 || pickFolded
           ? [
               h(
                 'button',
