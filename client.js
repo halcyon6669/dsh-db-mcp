@@ -6336,10 +6336,22 @@ window.__ModuleLoader__.load({
               total: answers.length,
             }
           : null
-      /* One fold button per answer only when there is more than one card to
-         fold: with a single answer the button would be a switch for a page that
-         already fits. Same rule the Tools page uses for its groups. */
+      /* The pair counts what could be folded, not what happens to be drawn right
+         now. Counting cards alone meant the switch vanished in the two states a
+         reader most wants it: before a run, and after a run that answered
+         nothing — a page of five failures that says "no source answered" draws
+         no cards, and the switch went with the cards it was supposed to fold.
+         So the ticked sources stand in until the cards arrive, and the pair is
+         drawn while either count is above one. */
       const cardIds = answers.map((entry, index) => String(((entry.datasource || {}).id) || index))
+      /* Ticks are the reader's record of intent and can name a source the page no
+         longer lists; `sqlTargetsFor` is the same filter the run uses, so the
+         count here and the count that gets sent cannot disagree. */
+      const foldTargets = cardIds.length > 1 ? cardIds.length : sqlTargetsFor(ticked, sources).length
+      /* Nothing can be folded while nothing is drawn, so the two buttons are
+         shown but hold: they say the page has a switch, and pressing it does not
+         silently do nothing. */
+      const foldIdle = cardIds.length === 0
       const everyFolded = cardIds.length > 0 && cardIds.every((id) => foldedCards.includes(id))
       const noneFolded = cardIds.every((id) => !foldedCards.includes(id))
       /* The switch is asked for twice: once beside the sources it picks, and once
@@ -6347,7 +6359,7 @@ window.__ModuleLoader__.load({
          button is far below the top, and after a run the reader is already at the
          bottom — so both places need it, and both must be the same pair. */
       const foldButtons = () =>
-        cardIds.length > 1
+        foldTargets > 1
           ? [
               h(
                 'button',
@@ -6356,7 +6368,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'dbmcp-btn is-small is-plain',
                   title: t('sql.foldCardsHint'),
-                  disabled: everyFolded,
+                  disabled: foldIdle || everyFolded,
                   onClick: () => setEveryCardFolded(true),
                 },
                 t('sql.foldCards'),
@@ -6368,7 +6380,7 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'dbmcp-btn is-small is-plain',
                   title: t('sql.unfoldCardsHint'),
-                  disabled: noneFolded,
+                  disabled: foldIdle || noneFolded,
                   onClick: () => setEveryCardFolded(false),
                 },
                 t('sql.unfoldCards'),

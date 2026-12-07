@@ -22,6 +22,18 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Fixed
+- **The fold switch no longer disappears on the SQL page.** **Fold all** and
+  **Unfold all** were drawn only when more than one answer block was already on
+  screen, which meant they were missing in the two states a reader most often
+  looks for them: before the first run, and after a run that came back with no
+  block at all (every source failed, so the page says so in a sentence and draws
+  no cards). The pair now counts what could be folded — the answer blocks once
+  there are any, otherwise the ticked sources the run would use, filtered the
+  same way the run filters them so a tick left over from a removed source does
+  not promise a block that cannot arrive. While nothing is drawn the pair is
+  shown but held, so the page says it has a switch without pretending there is
+  something behind it. (`client.parts/app.js`, `client.js`, `dev/render.test.mjs`,
+  `docs/guide.md`, `docs/guide.zh.md`.)
 - **A pasted connection string without a password no longer keeps the last one.** The
   paste box filled the form in field by field, and it wrote a password only when the
   string carried one — so replacing `postgresql://alice:s3cret@host/db` with

@@ -3556,6 +3556,63 @@ if (typeof SqlPanel !== 'function') {
       `${foldButtonsIn(singleAnswer).length}/${unfoldButtonsIn(singleAnswer).length}`,
     )
   }
+  /* The switch is part of the page, not a decoration on an answer: it is drawn
+     before the first run and after a run that answered nothing, because those
+     are the two states where a reader is looking at a page with nothing to
+     fold and wants to know the switch exists at all. */
+  {
+    const idle = render('sql page before a run', () => SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'] }))
+    check(
+      'sql page: two ticked sources get the fold pair before any run',
+      idle && foldButtonsIn(idle).length === 2 && unfoldButtonsIn(idle).length === 2,
+      idle ? `${foldButtonsIn(idle).length}/${unfoldButtonsIn(idle).length}` : 'no tree',
+    )
+    const holding = idle
+      ? collect(idle, (node) => node.type === 'button' && ['sql.foldCards', 'sql.unfoldCards'].includes(texts(node).join('')))
+      : []
+    check(
+      'sql page: with nothing drawn the fold pair holds instead of pretending',
+      holding.length === 4 && holding.every((node) => node.props.disabled === true),
+      holding.map((node) => String(node.props.disabled)).join('|'),
+    )
+    /* A run where every source failed draws no cards at all — `sources` is empty
+       and the page's own sentence says so. The pair must survive that too, which
+       is the case a count of cards could not have covered. */
+    const answeredNothing = render('sql page no source answered', () =>
+      SqlPanel({
+        t,
+        sources: shards,
+        ticked: ['shard-a', 'shard-b'],
+        result: {
+          ok: true, sql: 'select id from customer', changed: false, partial: false,
+          sources: [], failed: [{ datasource: { id: 'shard-a', name: 'A' } }, { datasource: { id: 'shard-b', name: 'B' } }],
+          merged: null, mergeSkipped: 'sql.noSourceAnswered', elapsedMs: 9,
+        },
+      }),
+    )
+    check(
+      'sql page: a run that answered nothing still shows the fold pair',
+      answeredNothing && foldButtonsIn(answeredNothing).length === 2 && unfoldButtonsIn(answeredNothing).length === 2,
+      answeredNothing ? `${foldButtonsIn(answeredNothing).length}/${unfoldButtonsIn(answeredNothing).length}` : 'no tree',
+    )
+    /* And one ticked source with no cards is still a page with one thing to
+       fold — the pair stays away, as it does for a single answer. */
+    const oneTicked = render('sql page one ticked no run', () => SqlPanel({ t, sources: shards, ticked: ['shard-a'] }))
+    check(
+      'sql page: one ticked source before a run gets no fold pair',
+      oneTicked && foldButtonsIn(oneTicked).length === 0 && unfoldButtonsIn(oneTicked).length === 0,
+      oneTicked ? `${foldButtonsIn(oneTicked).length}/${unfoldButtonsIn(oneTicked).length}` : 'no tree',
+    )
+    /* A tick left behind by a source that has since been removed is not a thing
+       to fold: the run filters it out, so the count must filter it out too or the
+       pair would promise a block that can never arrive. */
+    const staleTick = render('sql page stale tick', () => SqlPanel({ t, sources: shards, ticked: ['shard-a', 'gone'] }))
+    check(
+      'sql page: a tick for a missing source does not count toward the fold pair',
+      staleTick && foldButtonsIn(staleTick).length === 0 && unfoldButtonsIn(staleTick).length === 0,
+      staleTick ? `${foldButtonsIn(staleTick).length}/${unfoldButtonsIn(staleTick).length}` : 'no tree',
+    )
+  }
 
   /* Two sources answered the same question and their answers sit on the page
      one after another. Without a boundary the second card's id reads as a

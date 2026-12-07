@@ -384,7 +384,11 @@ into an error. A list that was cut at the row cap says `(truncated)` after its c
 a short answer does not read as the whole one. With several answers the blocks can get
 long — five failures, each with a paragraph from its driver, push the merged table off
 the screen — so **Fold all** and **Unfold all** are drawn twice, once beside the source
-picks and once beside **Run**, and each block has an arrow of its own. A folded block
+picks and once beside **Run**, and each block has an arrow of its own. The pair is there
+before the first run too, as soon as two sources are ticked: it counts what could be
+folded, not what happens to be answered on screen, so it does not disappear in the state
+where nothing is answered yet (and stays visible, both buttons held, when a run came back
+with no block at all). A folded block
 keeps the line that tells it apart (the id, the
 time, and the headline count) and drops the sentence and the table under it. Then the
 merged table, which stacks every
