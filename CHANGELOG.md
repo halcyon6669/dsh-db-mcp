@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-07
+
 ### Added
 - **The source list on the SQL page folds down to the ticked sources.** A registry worth
   scrolling means the three sources a statement actually runs on are somewhere in the
@@ -2667,7 +2669,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.1.0...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...v3.0.0
 [2.0.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.0...v2.0.1
