@@ -372,7 +372,12 @@ group or type contains what you type — those four are what a row here draws, s
 always points at something you can see, and unlike the Data sources page's search this
 one does not read the host or the last probe message — and the two buttons then act on
 the rows you can see: **Tick all** adds every one of them, **Tick none** drops every one
-of them, and a source the search is hiding keeps whatever it had. Type the statement in the
+of them, and a source the search is hiding keeps whatever it had. **Fold list** and
+**Unfold list**, in the same row, fold the list itself down to the sources you have
+ticked — the answer to "I picked three of forty, keep them in sight" — and unfolding
+brings every row back with the ticks untouched. Folding with nothing ticked is held: an
+empty box would read as a broken list rather than as a fold. The pair only appears when
+the list has more than one row. Type the statement in the
 box, set **rows per source** below it if 2000 is not what you want — that number caps
 each source's list, it is not a cap on the merged table — and press **Run on the ticked
 sources**.
@@ -383,8 +388,8 @@ failure the error where that source is — a shard that refused does not turn th
 into an error. A list that was cut at the row cap says `(truncated)` after its count, so
 a short answer does not read as the whole one. With several answers the blocks can get
 long — five failures, each with a paragraph from its driver, push the merged table off
-the screen — so **Fold all** and **Unfold all** are drawn twice, once beside the source
-picks and once beside **Run**, and each block has an arrow of its own. The pair is there
+the screen — so **Fold all** and **Unfold all** beside **Run** fold the blocks, and each
+block has an arrow of its own. The pair is there
 before the first run too, as soon as two sources are ticked: it counts what could be
 folded, not what happens to be answered on screen, so it does not disappear in the state
 where nothing is answered yet (and stays visible, both buttons held, when a run came back

@@ -982,6 +982,17 @@
       const shownIds = shownSources.map((source) => source.id)
       const allShownTicked = shownIds.length > 0 && shownIds.every((id) => ticked.includes(id))
       const anyShownTicked = shownIds.some((id) => ticked.includes(id))
+      /* The list folds too, and by its own rule: folded it keeps the rows that
+         are ticked and drops the rest, so the reader ends up looking at exactly
+         what the next run will touch while the tick buttons keep working over
+         every source. It is one flag rather than a set of ids — the list is a
+         view of a list, not a per-row decision like the cards. */
+      const pickFolded = props.pickFolded === true
+      const onPickFold = props.onPickFold || ignoreSql
+      const pickRows = pickFolded ? shownSources.filter((source) => ticked.includes(source.id)) : shownSources
+      /* Folding with nothing ticked would leave an empty box and no row left to
+         tick, which reads as a bug rather than as a fold. */
+      const pickFoldIdle = !shownSources.some((source) => ticked.includes(source.id))
       const flip = (id) => {
         const next = ticked.includes(id) ? ticked.filter((item) => item !== id) : ticked.concat([id])
         onTicked(next)
@@ -1030,11 +1041,13 @@
       const foldIdle = cardIds.length === 0
       const everyFolded = cardIds.length > 0 && cardIds.every((id) => foldedCards.includes(id))
       const noneFolded = cardIds.every((id) => !foldedCards.includes(id))
-      /* The switch is asked for twice: once beside the sources it picks, and once
-         beside the button it runs them with. On a page with five sources the run
-         button is far below the top, and after a run the reader is already at the
-         bottom — so both places need it, and both must be the same pair. */
-      const foldButtons = () =>
+      /* The switch is asked for twice, and the two asks are different things:
+         the pair beside the sources folds the *list* down to the ticked rows,
+         and the pair beside **Run** folds the answer blocks. Neither is a copy
+         of the other, so each has its own state and its own words — a top pair
+         that folded the answers left a reader who had collapsed the list
+         wondering why the cards went with it. */
+      const cardFoldButtons = () =>
         foldTargets > 1
           ? [
               h(
@@ -1060,6 +1073,39 @@
                   onClick: () => setEveryCardFolded(false),
                 },
                 t('sql.unfoldCards'),
+              ),
+            ]
+          : []
+      /* The list pair is drawn whenever the picker has more than one row: it
+         folds what the reader can see, and a one-row list has nothing to fold
+         away. Folding keeps the ticked rows, so the tick buttons above it keep
+         speaking for every source rather than for what survived the fold. */
+      const pickFoldButtons = () =>
+        shownSources.length > 1
+          ? [
+              h(
+                'button',
+                {
+                  key: 'pick-fold',
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  title: t('sql.foldPicksHint'),
+                  disabled: pickFolded || pickFoldIdle,
+                  onClick: () => onPickFold(true),
+                },
+                t('sql.foldPicks'),
+              ),
+              h(
+                'button',
+                {
+                  key: 'pick-unfold',
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  title: t('sql.unfoldPicksHint'),
+                  disabled: !pickFolded,
+                  onClick: () => onPickFold(false),
+                },
+                t('sql.unfoldPicks'),
               ),
             ]
           : []
@@ -1100,7 +1146,7 @@
                       t('sql.pickNone'),
                     )
                   : null,
-                ...foldButtons(),
+                ...pickFoldButtons(),
               ),
               /* The box sits under the buttons and above the list, so what it
                  narrows is what comes after it. It arrives as a prop like the
@@ -1124,10 +1170,17 @@
               shownSources.length === 0
                 ? h('p', { className: 'dbmcp-hint' }, t('sql.sourceFilterEmpty'))
                 : null,
+              /* Folded with nothing left in it: the last tick can be taken off
+                 from inside the fold, and an empty box under this pair would
+                 read as a source list that failed to draw. It says what the
+                 fold is waiting for and how to get back. */
+              pickFolded && pickRows.length === 0
+                ? h('p', { className: 'dbmcp-hint' }, t('sql.pickFoldEmpty'))
+                : null,
               h(
                 'ul',
                 { className: 'dbmcp-list dbmcp-pick-list' },
-                shownSources.map((source) => {
+                pickRows.map((source) => {
                   /* The group is the name the reader gave it, so it is drawn as
                      typed and never translated. An ungrouped source has `''`
                      and gets no span at all: an empty span, or a lone dash,
@@ -1220,7 +1273,7 @@
             },
             busy ? t('sql.running') : t('sql.run'),
           ),
-          ...foldButtons(),
+          ...cardFoldButtons(),
         ),
         error ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, String(error)) : null,
         answers.length > 0
@@ -3878,6 +3931,10 @@ function groupTables(tables) {
          left behind after a reload is a list that claims the registry is
          smaller than it is, and the tick buttons would act on that claim. */
       const [sqlSourceQuery, setSqlSourceQuery] = React.useState('')
+      /* Whether the source list is folded to the ticked rows. A reading of the
+         list, not a preference to survive a reload: the list is what the next
+         run touches, and that is decided by the ticks, not by this. */
+      const [sqlPicksFolded, setSqlPicksFolded] = React.useState(false)
       /* Which source cards are folded shut. Like the sort, this describes the
          answer on screen; the next run replaces the cards, so it starts empty. */
       const [sqlFoldedCards, setSqlFoldedCards] = React.useState([])
@@ -10724,6 +10781,8 @@ function groupTables(tables) {
           foldedCards: sqlFoldedCards,
           sourceQuery: sqlSourceQuery,
           onSourceQuery: (text) => setSqlSourceQuery(String(text)),
+          pickFolded: sqlPicksFolded,
+          onPickFold: (folded) => setSqlPicksFolded(folded === true),
           onToggleCard: (id) => {
             const key = String(id)
             setSqlFoldedCards((current) =>

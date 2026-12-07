@@ -21,6 +21,19 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Added
+- **The source list on the SQL page folds down to the ticked sources.** A registry worth
+  scrolling means the three sources a statement actually runs on are somewhere in the
+  middle of it; **Fold list** and **Unfold list**, in the row that carries **Tick all**,
+  fold the list itself to those rows and bring every row back with the ticks untouched.
+  Folding with nothing ticked is held rather than drawing an empty box, which reads as a
+  broken list instead of as a fold, and the page says how to get out; a one-row list gets
+  no pair because there is nothing to fold. The pair beside **Run** keeps folding the
+  answer blocks and no longer appears beside the picks, so the two switches now say which
+  thing each folds instead of looking like one pair drawn twice.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.js`, `dev/render.test.mjs`,
+  `docs/guide.md`, `docs/guide.zh.md`.)
+
 ### Fixed
 - **The fold switch no longer disappears on the SQL page.** **Fold all** and
   **Unfold all** were drawn only when more than one answer block was already on

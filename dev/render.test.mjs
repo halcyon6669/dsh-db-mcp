@@ -3497,17 +3497,25 @@ if (typeof SqlPanel !== 'function') {
     )
   }
 
-  /* The pair sits in the two rows the reader is working in — beside the sources
-     at the top, and beside Run after the long statement box — not in the card
-     header, where it was easy to miss once the page grew past one screen. */
+  /* Two pairs, two jobs. The pair beside the sources folds the *list* down to
+     the ticked rows; the pair beside Run folds the answer blocks. They were once
+     the same pair in two places, and that was wrong: a reader who collapsed the
+     list because the list was long watched the cards collapse too. */
   const buttonsMatching = (tree, text) =>
     collect(tree, (node) => node.type === 'button' && texts(node).join('') === text)
   const foldButtonsIn = (tree) => buttonsMatching(tree, 'sql.foldCards')
   const unfoldButtonsIn = (tree) => buttonsMatching(tree, 'sql.unfoldCards')
+  const foldPicksIn = (tree) => buttonsMatching(tree, 'sql.foldPicks')
+  const unfoldPicksIn = (tree) => buttonsMatching(tree, 'sql.unfoldPicks')
   check(
-    'sql page: the fold pair is drawn twice, once by the sources and once by Run',
-    fanTree && foldButtonsIn(fanTree).length === 2 && unfoldButtonsIn(fanTree).length === 2,
+    'sql page: the card pair is drawn once, by Run',
+    fanTree && foldButtonsIn(fanTree).length === 1 && unfoldButtonsIn(fanTree).length === 1,
     fanTree ? `fold ${foldButtonsIn(fanTree).length}, unfold ${unfoldButtonsIn(fanTree).length}` : 'no tree',
+  )
+  check(
+    'sql page: the list pair is drawn once, by the sources',
+    fanTree && foldPicksIn(fanTree).length === 1 && unfoldPicksIn(fanTree).length === 1,
+    fanTree ? `fold ${foldPicksIn(fanTree).length}, unfold ${unfoldPicksIn(fanTree).length}` : 'no tree',
   )
   check(
     'sql page: the fold pair is not in the card header',
@@ -3515,24 +3523,26 @@ if (typeof SqlPanel !== 'function') {
     'the card header still carries actions',
   )
   {
-    /* Both copies must be the same pair, so that whichever one the reader finds
-       says the same thing and is disabled at the same moment. */
+    /* Each pair must land in the row of the thing it acts on, and neither may
+       turn up in the other's row. */
     const rows = fanTree
       ? collect(fanTree, (node) => node.type === 'div' && String(node.props.className || '') === 'dbmcp-inline')
           .map((row) => collect(row, (node) => node.type === 'button').map((node) => texts(node).join('')))
       : []
-    const carrying = rows.filter((labels) => labels.includes('sql.foldCards'))
+    const withCards = rows.filter((labels) => labels.includes('sql.foldCards'))
+    const withPicks = rows.filter((labels) => labels.includes('sql.foldPicks'))
     check(
-      'sql page: the two copies sit in different rows, and each carries the whole pair',
-      carrying.length === 2 && carrying.every((labels) => labels.includes('sql.unfoldCards')),
-      carrying.map((labels) => labels.join('+')).join(' | '),
+      'sql page: the card pair sits beside Run and the list pair beside the ticks',
+      withCards.length === 1 &&
+        withCards[0].includes('sql.run') &&
+        withPicks.length === 1 &&
+        withPicks[0].includes('sql.pickAll'),
+      `${withCards.map((l) => l.join('+')).join(' | ')} / ${withPicks.map((l) => l.join('+')).join(' | ')}`,
     )
     check(
-      'sql page: one copy follows the source picks and one follows Run',
-      carrying.length === 2 &&
-        carrying[0].includes('sql.pickAll') &&
-        carrying[1].includes('sql.run'),
-      carrying.map((labels) => labels.join('+')).join(' | '),
+      'sql page: a row carries one pair, never both',
+      rows.every((labels) => !(labels.includes('sql.foldCards') && labels.includes('sql.foldPicks'))),
+      rows.map((labels) => labels.join('+')).join(' | '),
     )
   }
   /* One answer needs no switch: the button would fold a page that already fits. */
@@ -3556,23 +3566,23 @@ if (typeof SqlPanel !== 'function') {
       `${foldButtonsIn(singleAnswer).length}/${unfoldButtonsIn(singleAnswer).length}`,
     )
   }
-  /* The switch is part of the page, not a decoration on an answer: it is drawn
-     before the first run and after a run that answered nothing, because those
-     are the two states where a reader is looking at a page with nothing to
-     fold and wants to know the switch exists at all. */
+  /* The card pair is part of the page, not a decoration on an answer: it is
+     drawn before the first run and after a run that answered nothing, because
+     those are the two states where a reader is looking at a page with nothing
+     to fold and wants to know the switch exists at all. */
   {
     const idle = render('sql page before a run', () => SqlPanel({ t, sources: shards, ticked: ['shard-a', 'shard-b'] }))
     check(
-      'sql page: two ticked sources get the fold pair before any run',
-      idle && foldButtonsIn(idle).length === 2 && unfoldButtonsIn(idle).length === 2,
+      'sql page: two ticked sources get the card pair before any run',
+      idle && foldButtonsIn(idle).length === 1 && unfoldButtonsIn(idle).length === 1,
       idle ? `${foldButtonsIn(idle).length}/${unfoldButtonsIn(idle).length}` : 'no tree',
     )
     const holding = idle
       ? collect(idle, (node) => node.type === 'button' && ['sql.foldCards', 'sql.unfoldCards'].includes(texts(node).join('')))
       : []
     check(
-      'sql page: with nothing drawn the fold pair holds instead of pretending',
-      holding.length === 4 && holding.every((node) => node.props.disabled === true),
+      'sql page: with nothing drawn the card pair holds instead of pretending',
+      holding.length === 2 && holding.every((node) => node.props.disabled === true),
       holding.map((node) => String(node.props.disabled)).join('|'),
     )
     /* A run where every source failed draws no cards at all — `sources` is empty
@@ -3591,15 +3601,15 @@ if (typeof SqlPanel !== 'function') {
       }),
     )
     check(
-      'sql page: a run that answered nothing still shows the fold pair',
-      answeredNothing && foldButtonsIn(answeredNothing).length === 2 && unfoldButtonsIn(answeredNothing).length === 2,
+      'sql page: a run that answered nothing still shows the card pair',
+      answeredNothing && foldButtonsIn(answeredNothing).length === 1 && unfoldButtonsIn(answeredNothing).length === 1,
       answeredNothing ? `${foldButtonsIn(answeredNothing).length}/${unfoldButtonsIn(answeredNothing).length}` : 'no tree',
     )
     /* And one ticked source with no cards is still a page with one thing to
-       fold — the pair stays away, as it does for a single answer. */
+       fold — the card pair stays away, as it does for a single answer. */
     const oneTicked = render('sql page one ticked no run', () => SqlPanel({ t, sources: shards, ticked: ['shard-a'] }))
     check(
-      'sql page: one ticked source before a run gets no fold pair',
+      'sql page: one ticked source before a run gets no card pair',
       oneTicked && foldButtonsIn(oneTicked).length === 0 && unfoldButtonsIn(oneTicked).length === 0,
       oneTicked ? `${foldButtonsIn(oneTicked).length}/${unfoldButtonsIn(oneTicked).length}` : 'no tree',
     )
@@ -3608,9 +3618,89 @@ if (typeof SqlPanel !== 'function') {
        pair would promise a block that can never arrive. */
     const staleTick = render('sql page stale tick', () => SqlPanel({ t, sources: shards, ticked: ['shard-a', 'gone'] }))
     check(
-      'sql page: a tick for a missing source does not count toward the fold pair',
+      'sql page: a tick for a missing source does not count toward the card pair',
       staleTick && foldButtonsIn(staleTick).length === 0 && unfoldButtonsIn(staleTick).length === 0,
       staleTick ? `${foldButtonsIn(staleTick).length}/${unfoldButtonsIn(staleTick).length}` : 'no tree',
+    )
+  }
+  /* The list pair is a fold of the list, and folding keeps the ticked rows. It
+     is the answer the user gave by hand: "folded shows only what is ticked,
+     unfolded shows everything" — so the state of the two must be readable from
+     the drawing, not merely remembered somewhere. */
+  {
+    const twoRows = render('sql page list pair', () => SqlPanel({ t, sources: shards, ticked: ['shard-a'] }))
+    check(
+      'sql page: a list with two rows gets its own pair, one copy of each',
+      twoRows && foldPicksIn(twoRows).length === 1 && unfoldPicksIn(twoRows).length === 1,
+      twoRows ? `${foldPicksIn(twoRows).length}/${unfoldPicksIn(twoRows).length}` : 'no tree',
+    )
+    const oneRow = render('sql page single source', () => SqlPanel({ t, sources: [shards[0]], ticked: ['shard-a'] }))
+    check(
+      'sql page: a one-row list has nothing to fold and gets no list pair',
+      oneRow && foldPicksIn(oneRow).length === 0 && unfoldPicksIn(oneRow).length === 0,
+      oneRow ? `${foldPicksIn(oneRow).length}/${unfoldPicksIn(oneRow).length}` : 'no tree',
+    )
+    const foldedRows = (props) => {
+      const tree = render('sql page folded list', () => SqlPanel({ t, sources: shards, ...props }))
+      return tree ? collect(tree, (node) => /dbmcp-item-pick/.test(String(node.props.className || ''))).length : -1
+    }
+    check(
+      'sql page: a folded list keeps only the ticked rows',
+      foldedRows({ ticked: ['shard-a'], pickFolded: true }) === 1,
+      String(foldedRows({ ticked: ['shard-a'], pickFolded: true })),
+    )
+    check(
+      'sql page: an unfolded list shows every row whatever is ticked',
+      foldedRows({ ticked: ['shard-a'], pickFolded: false }) === 2,
+      String(foldedRows({ ticked: ['shard-a'], pickFolded: false })),
+    )
+    const toldApart = (props) => {
+      const tree = render('sql page list pair state', () => SqlPanel({ t, sources: shards, ...props }))
+      if (!tree) return ''
+      return foldPicksIn(tree)
+        .concat(unfoldPicksIn(tree))
+        .map((node) => `${texts(node).join('')}:${String(node.props.disabled)}`)
+        .join('|')
+    }
+    check(
+      'sql page: the list pair says which way it will go',
+      toldApart({ ticked: ['shard-a'], pickFolded: false }) === 'sql.foldPicks:false|sql.unfoldPicks:true',
+      toldApart({ ticked: ['shard-a'], pickFolded: false }),
+    )
+    check(
+      'sql page: folded, the list pair offers the way back only',
+      toldApart({ ticked: ['shard-a'], pickFolded: true }) === 'sql.foldPicks:true|sql.unfoldPicks:false',
+      toldApart({ ticked: ['shard-a'], pickFolded: true }),
+    )
+    /* Folding an empty selection would draw an empty box, which reads as a
+       broken list rather than as a fold — so the button holds, and the page
+       explains it. */
+    check(
+      'sql page: with nothing ticked the list cannot be folded away',
+      toldApart({ ticked: [], pickFolded: false }) === 'sql.foldPicks:true|sql.unfoldPicks:true',
+      toldApart({ ticked: [], pickFolded: false }),
+    )
+    const emptyFoldTexts = paintTexts('folded list empty', { t, sources: shards, ticked: [], pickFolded: true })
+    check(
+      'sql page: a folded list with no ticks says how to get out',
+      emptyFoldTexts.includes('sql.pickFoldEmpty'),
+      emptyFoldTexts.join('|'),
+    )
+    /* The fold clicks must reach the page, or the pair is a decoration. */
+    const clicks = []
+    const wired = render('sql page list pair clicks', () =>
+      SqlPanel({ t, sources: shards, ticked: ['shard-a'], onPickFold: (folded) => clicks.push(folded) }),
+    )
+    if (wired) {
+      const fold = foldPicksIn(wired)[0]
+      const unfold = unfoldPicksIn(wired)[0]
+      if (fold && typeof fold.props.onClick === 'function') fold.props.onClick()
+      if (unfold && typeof unfold.props.onClick === 'function') unfold.props.onClick()
+    }
+    check(
+      'sql page: the list pair reports which way it was clicked',
+      clicks.length === 2 && clicks[0] === true && clicks[1] === false,
+      JSON.stringify(clicks),
     )
   }
 
