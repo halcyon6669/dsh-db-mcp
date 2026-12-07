@@ -1170,12 +1170,22 @@
               shownSources.length === 0
                 ? h('p', { className: 'dbmcp-hint' }, t('sql.sourceFilterEmpty'))
                 : null,
-              /* Folded with nothing left in it: the last tick can be taken off
-                 from inside the fold, and an empty box under this pair would
-                 read as a source list that failed to draw. It says what the
-                 fold is waiting for and how to get back. */
-              pickFolded && pickRows.length === 0
-                ? h('p', { className: 'dbmcp-hint' }, t('sql.pickFoldEmpty'))
+              /* Folded with nothing left in it has two causes and they need
+                 different answers: nothing is ticked at all (the last tick can
+                 be taken off from inside the fold, and an empty box would read
+                 as a list that failed to draw), or the ticks are real but the
+                 search is hiding them (then the fix is the box above, not the
+                 pair). A search that matched nothing has its own sentence and
+                 gets neither: saying "the list is folded" over it would name the
+                 wrong reason. */
+              pickFolded && shownSources.length > 0 && pickRows.length === 0
+                ? h(
+                    'p',
+                    { className: 'dbmcp-hint' },
+                    sources.some((source) => ticked.includes(source.id))
+                      ? t('sql.pickFoldHidden')
+                      : t('sql.pickFoldEmpty'),
+                  )
                 : null,
               h(
                 'ul',

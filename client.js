@@ -706,6 +706,7 @@ window.__ModuleLoader__.load({
         'sql.unfoldPicks': 'Unfold list',
         'sql.unfoldPicksHint': 'Show every data source again',
         'sql.pickFoldEmpty': 'The list is folded and nothing is ticked. Unfold it to tick a source.',
+        'sql.pickFoldHidden': 'The search is hiding every source you ticked. Clear the box, or unfold the list.',
         'sql.statement': 'Statement',
         'sql.placeholder': 'select id, name from customer where id > 100',
         'sql.maxRows': 'Rows per source',
@@ -1583,6 +1584,7 @@ window.__ModuleLoader__.load({
         'sql.unfoldPicks': '展开列表',
         'sql.unfoldPicksHint': '重新显示所有数据源',
         'sql.pickFoldEmpty': '列表已折叠，而且一个都没勾。展开后就能勾选数据源。',
+        'sql.pickFoldHidden': '勾上的数据源都被这个搜索藏起来了。清掉搜索框，或者展开列表。',
         'sql.statement': '语句',
         'sql.placeholder': 'select id, name from customer where id > 100',
         'sql.maxRows': '每源行数',
@@ -6504,12 +6506,22 @@ window.__ModuleLoader__.load({
               shownSources.length === 0
                 ? h('p', { className: 'dbmcp-hint' }, t('sql.sourceFilterEmpty'))
                 : null,
-              /* Folded with nothing left in it: the last tick can be taken off
-                 from inside the fold, and an empty box under this pair would
-                 read as a source list that failed to draw. It says what the
-                 fold is waiting for and how to get back. */
-              pickFolded && pickRows.length === 0
-                ? h('p', { className: 'dbmcp-hint' }, t('sql.pickFoldEmpty'))
+              /* Folded with nothing left in it has two causes and they need
+                 different answers: nothing is ticked at all (the last tick can
+                 be taken off from inside the fold, and an empty box would read
+                 as a list that failed to draw), or the ticks are real but the
+                 search is hiding them (then the fix is the box above, not the
+                 pair). A search that matched nothing has its own sentence and
+                 gets neither: saying "the list is folded" over it would name the
+                 wrong reason. */
+              pickFolded && shownSources.length > 0 && pickRows.length === 0
+                ? h(
+                    'p',
+                    { className: 'dbmcp-hint' },
+                    sources.some((source) => ticked.includes(source.id))
+                      ? t('sql.pickFoldHidden')
+                      : t('sql.pickFoldEmpty'),
+                  )
                 : null,
               h(
                 'ul',

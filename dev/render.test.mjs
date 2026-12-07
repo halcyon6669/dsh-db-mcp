@@ -3686,6 +3686,52 @@ if (typeof SqlPanel !== 'function') {
       emptyFoldTexts.includes('sql.pickFoldEmpty'),
       emptyFoldTexts.join('|'),
     )
+    /* Folded with the ticks intact but hidden by the search is a different
+       sentence: the fix is the search box, not the pair. Naming the wrong cause
+       would send the reader to a button that cannot help. */
+    const hiddenFoldTexts = paintTexts('folded list hidden', {
+      t,
+      sources: shards,
+      ticked: ['shard-a'],
+      sourceQuery: 'shard-b',
+      pickFolded: true,
+    })
+    check(
+      'sql page: folded with the ticks hidden by the search says the search did it',
+      hiddenFoldTexts.includes('sql.pickFoldHidden') && !hiddenFoldTexts.includes('sql.pickFoldEmpty'),
+      hiddenFoldTexts.join('|'),
+    )
+    /* A search that matched nothing is the search's own story, which the page
+       already tells above; adding the fold sentence to it would name a cause
+       that is not there. */
+    const noMatchTexts = paintTexts('folded list no match', {
+      t,
+      sources: shards,
+      ticked: ['shard-a'],
+      sourceQuery: 'zzz',
+      pickFolded: true,
+    })
+    check(
+      'sql page: a folded list whose search matched nothing says only that',
+      noMatchTexts.includes('sql.sourceFilterEmpty') &&
+        !noMatchTexts.includes('sql.pickFoldEmpty') &&
+        !noMatchTexts.includes('sql.pickFoldHidden'),
+      noMatchTexts.join('|'),
+    )
+    /* Unfolded, a hidden tick is not worth a sentence at all: the row is there,
+       just below the search. */
+    const hiddenUnfolded = paintTexts('unfolded list hidden', {
+      t,
+      sources: shards,
+      ticked: ['shard-a'],
+      sourceQuery: 'shard-b',
+      pickFolded: false,
+    })
+    check(
+      'sql page: unfolded, a hidden tick gets no fold sentence',
+      !hiddenUnfolded.includes('sql.pickFoldEmpty') && !hiddenUnfolded.includes('sql.pickFoldHidden'),
+      hiddenUnfolded.join('|'),
+    )
     /* The fold clicks must reach the page, or the pair is a decoration. */
     const clicks = []
     const wired = render('sql page list pair clicks', () =>
