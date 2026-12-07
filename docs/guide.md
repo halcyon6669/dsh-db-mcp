@@ -377,10 +377,11 @@ of them, and a source the search is hiding keeps whatever it had. **Fold list** 
 ticked — the answer to "I picked three of forty, keep them in sight" — and unfolding
 brings every row back with the ticks untouched. Folding with nothing ticked is held: an
 empty box would read as a broken list rather than as a fold. The pair only appears when
-the list has more than one row. Folded and empty has two causes and the page names the
-right one: nothing is ticked (unfold to tick a source) or the search is hiding the
-sources you did tick (clear the box, or unfold). A search that matched nothing keeps its
-own sentence and gets neither. Type the statement in the
+the list has more than one row — or while the list is folded, because then **Unfold
+list** is the way out. Folded and empty has two causes and the page names the right one:
+nothing is ticked (unfold to tick a source) or the search is hiding the sources you did
+tick (clear the box, or unfold). A search that matched nothing keeps its own sentence and
+gets neither. Type the statement in the
 box, set **rows per source** below it if 2000 is not what you want — that number caps
 each source's list, it is not a cap on the merged table — and press **Run on the ticked
 sources**.
