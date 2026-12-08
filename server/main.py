@@ -226,6 +226,11 @@ def _error(error: Exception) -> dict:
         payload = {"ok": False, "error": {"code": error.code, "message": error.message}}
         if error.hint:
             payload["error"]["hint"] = error.hint
+        schemas = getattr(error, "schemas", None)
+        if schemas:
+            # Top level on purpose: the panel reads `schemas` beside `error`, the
+            # same shape the Host's own `needs_schema` answer uses.
+            payload["schemas"] = [str(name) for name in schemas]
         return payload
     # A driver exception that reached this far is almost always about the SQL
     # itself (a syntax error, a missing table) rather than about the plugin's own
@@ -381,6 +386,25 @@ def _unique_columns(
             covered.add(columns[0])
     cache[key] = {name.casefold() for name in covered}
     return cache[key]
+
+
+def _scan_schema(profile: dict, connection, schema: Optional[str]) -> Optional[str]:
+    """The one schema a whole-source read needs, asked only when there is something to read.
+
+    `engines.scan_schema` is the same rule, but it answers a model in its own
+    `user_error` wording. A panel button cannot type an answer, so the same
+    refusal travels as `needs_schema` with the candidate list attached — that
+    list is what fills the picker beside the button.
+    """
+    try:
+        return engines.scan_schema(profile, connection, schema)
+    except engines.DbError as error:
+        raise engines.DbError(
+            "needs_schema",
+            error.message,
+            error.hint,
+            schemas=engines.user_schemas(profile, connection),
+        ) from error
 
 
 def _orient(profile: dict, connection, schema: Optional[str], pairs: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -772,7 +796,10 @@ def mine_relations(
         if mined:
             _profile, (connection, close) = _open(datasource)
             try:
-                found, ambiguous = _orient(profile, connection, schema, mined)
+                # Asked here, not before: with nothing mined there is nothing to
+                # orient, so the schema is not a question worth stopping for.
+                effective = _scan_schema(profile, connection, schema)
+                found, ambiguous = _orient(profile, connection, effective, mined)
             finally:
                 close()
         result = relations.import_edges(profile, found, source="audit_mined")
@@ -858,7 +885,8 @@ def scan_code_relations(
         if mined:
             _profile, (connection, close) = _open(datasource)
             try:
-                found, ambiguous = _orient(profile, connection, schema, mined)
+                effective = _scan_schema(profile, connection, schema)
+                found, ambiguous = _orient(profile, connection, effective, mined)
             finally:
                 close()
         result = relations.import_edges(profile, found, source="audit_mined")

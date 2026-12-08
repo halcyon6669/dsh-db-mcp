@@ -31,6 +31,18 @@ report of each version in more detail.
   ended. Deleting a source drops its folds with it.
 
 ### Fixed
+- **Mining the audit log asks for a schema only when there is something to orient.**
+  Reading foreign keys is a whole-source read, so `6da1f4a` moved the schema question
+  into the Host: a source holding two schemas used to answer from `public` and import
+  nothing. A pre-flight, though, cannot see whether the log holds a single join, so
+  **Mine from the audit log** refused before looking, and a source with an empty log was
+  a dead end with no way through it. The question now lives in the tool, after the pairs
+  are in hand: an empty log answers `mined: 0` without opening a connection, and a real
+  one refuses with `needs_schema` and the candidate `schemas`, which fills the picker
+  beside the button. The panel's failure body keeps the tool's own keys, since without
+  them that list was dropped on the way out and the refusal named a choice it never
+  offered. The same holds for **Scan a project's SQL**. (`server/engines.py`,
+  `server/main.py`, `src/host.js`, `dev/main.test.py`, `dev/schema-listing.test.mjs`.)
 - **The "failing only" chip no longer disappears with the last failure it was
   filtering.** The chip was drawn only while some source was failing, but the filter
   it sets is remembered — so a reader who chose it and then watched the source

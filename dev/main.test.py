@@ -2039,6 +2039,86 @@ class NoDefaultSchemaReachesTheTools(unittest.TestCase):
             "a pinned source answers without consulting the catalogue",
         )
 
+    def _write_log(self, *statements: str) -> None:
+        """Audit lines for the `gauss` source, in the shape `_audited` writes."""
+
+        import json
+
+        log = Path(self.tmp.name) / "logs" / "audit.jsonl"
+        log.parent.mkdir(parents=True, exist_ok=True)
+        with log.open("w", encoding="utf-8") as handle:
+            for sql in statements:
+                record = {"tool": "mcp__db__execute_sql", "datasource": "gauss", "sql": sql}
+                handle.write(json.dumps(record) + "\n")
+
+    def _project_with_join(self):
+        project = Path(self.tmp.name) / "project"
+        mapper = project / "src/main/resources/mapper/TransMapper.xml"
+        mapper.parent.mkdir(parents=True, exist_ok=True)
+        mapper.write_text(
+            '<mapper namespace="demo.TransMapper">\n'
+            '  <select id="find">\n'
+            "    select * from t_trans t join t_order o on o.id = t.order_id\n"
+            "  </select>\n"
+            "</mapper>",
+            encoding="utf-8",
+        )
+        return project
+
+    def test_mining_an_empty_log_never_asks_for_a_schema(self):
+        # The schema is a question only when a pair has to be oriented. Refusing
+        # before looking at the log made the panel's 从日志挖掘 button fail on a
+        # source that holds two schemas, with nothing to mine in the first place.
+        unreachable = self._connection({})
+        self._answer(unreachable)
+        payload = main.mine_relations(datasource="gauss")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["mined"], 0)
+        self.assertEqual(payload["edges"], [])
+        self.assertEqual(unreachable.cursors, [], "nothing to orient, so nothing was read")
+
+    def test_mining_with_something_to_orient_asks_with_the_choices(self):
+        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.mine_relations(datasource="gauss")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "needs_schema")
+        self.assertEqual(payload["schemas"], ["archive", "sales"])
+        self.assertIn("did not name a schema", payload["error"]["message"])
+
+    def test_scanning_a_project_without_joins_never_asks_for_a_schema(self):
+        project = Path(self.tmp.name) / "plain"
+        repo = project / "src/main/java/demo/Repo.java"
+        repo.parent.mkdir(parents=True, exist_ok=True)
+        repo.write_text("package demo;\nclass Repo { void go() { } }\n", encoding="utf-8")
+        unreachable = self._connection({})
+        self._answer(unreachable)
+        payload = main.scan_code_relations(str(project), datasource="gauss")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["mined"], 0)
+        self.assertEqual(unreachable.cursors, [], "a project with no join is never read from the database")
+
+    def test_scanning_with_something_to_orient_asks_with_the_choices(self):
+        project = self._project_with_join()
+        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
+        self._answer(two)
+        payload = main.scan_code_relations(str(project), datasource="gauss")
+        self.assertFalse(payload["ok"], payload)
+        self.assertEqual(payload["error"]["code"], "needs_schema")
+        self.assertEqual(payload["schemas"], ["archive", "sales"])
+
+    def test_naming_the_schema_answers_a_mine(self):
+        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
+        named = self._connection({
+            "information_schema.tables": [("archive",), ("sales",)],
+            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
+        })
+        self._answer(named)
+        payload = main.mine_relations(datasource="gauss", schema="sales")
+        self.assertTrue(payload["ok"], payload)
+        self.assertEqual(payload["mined"], 1)
+
 
 class ToolThreads(unittest.TestCase):
     """The tools must not run on the event loop.

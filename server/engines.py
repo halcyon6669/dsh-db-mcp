@@ -229,11 +229,20 @@ MAX_TEXT = 4000
 
 
 class DbError(Exception):
-    def __init__(self, code: str, message: str, hint: str | None = None):
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        hint: str | None = None,
+        schemas: list[str] | None = None,
+    ):
         super().__init__(message)
         self.code = code
         self.message = message
         self.hint = hint
+        # A question the caller can answer with data rather than words: the
+        # panel turns this into a picker, a model reads it as the choices.
+        self.schemas = schemas
 
 
 # --------------------------------------------------------------------------- #

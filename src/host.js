@@ -2135,6 +2135,26 @@ function readBody(request) {
 
 /* ------------------------------------------------------------------- host */
 
+/**
+ * The body a failed tool call answers with.
+ *
+ * The tool's own answer travels on, not just its error: a refusal can carry the
+ * choices that answer it (`schemas` fills the panel's picker), and dropping them
+ * turns a question into a dead end. `ok`, `tool`, `error` and `message` are set
+ * here so the shape of a failure does not depend on what the tool happened to
+ * send.
+ */
+function toolFailureBody(tool, result) {
+  const value = result && result.value && typeof result.value === "object" ? result.value : {};
+  return {
+    ...value,
+    ok: false,
+    tool,
+    error: (result && result.value && result.value.error) || null,
+    message: (result && result.text) || "the tool reported an error",
+  };
+}
+
 export function createHost(options = {}) {
   const config = cleanRecord(options.config);
   const dir =
@@ -2236,16 +2256,7 @@ export function createHost(options = {}) {
     }
     try {
       const result = await bridge.call(tool, args, { client: "panel" });
-      if (result.isError === true)
-        return {
-          status: 200,
-          body: {
-            ok: false,
-            tool,
-            error: (result.value && result.value.error) || null,
-            message: result.text || "the tool reported an error",
-          },
-        };
+      if (result.isError === true) return { status: 200, body: toolFailureBody(tool, result) };
       return { status: 200, body: { ok: true, tool, ...(result.value || {}) } };
     } catch (error) {
       const busy = busyResponse(error);
@@ -5029,12 +5040,15 @@ export function createHost(options = {}) {
     };
   }
 
-  /* `/relations/discover` and `/relations/mine` read one schema, and the panel's
-     buttons do not name one. Before the tool grew the question, that silently
-     read `public`; now it is refused, which is the right answer for a model and
-     a dead end for a button. So the host asks the same catalogue the structure
-     page uses: one schema answers itself, several come back as a list the panel
-     can offer.
+  /* `/relations/discover` reads one schema, and the panel's button does not name
+     one. Before the tool grew the question, that silently read `public`; now it
+     is refused, which is the right answer for a model and a dead end for a
+     button. So the host asks the same catalogue the structure page uses: one
+     schema answers itself, several come back as a list the panel can offer.
+
+     `/relations/mine` deliberately has no pre-flight: it only reaches the
+     catalogue when the audit log held pairs, and nothing can see that from out
+     here. The tool asks, after the pairs are in hand.
 
      The list is bare names on purpose: it feeds a dropdown, where the names are
      the choices and there is nothing to describe. The tool's own refusal carries
@@ -6104,11 +6118,13 @@ export function createHost(options = {}) {
         return sendJson(response, result.status, result.body);
       }
       if (route === "/relations/mine") {
-        const scope = await resolveScanSchema(payload);
-        if (scope.error) return sendJson(response, 200, scope.error);
+        // No schema pre-flight here. Whether a schema is needed depends on
+        // whether the audit log has anything to orient, which only the tool can
+        // see: asking first refused a mine that had nothing to mine. The tool
+        // asks its own question, and its `schemas` reaches the picker.
         const result = await callTool("mine_relations", {
           datasource: trimmed(payload.datasource) || undefined,
-          schema: scope.schema,
+          schema: trimmed(payload.schema) || undefined,
           limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
         });
         return sendJson(response, result.status, result.body);
@@ -6398,6 +6414,10 @@ export function createHost(options = {}) {
       probeCredential,
       schemaListing,
       scanCandidates,
+      /* The panel fills its schema picker from `schemas` beside `error`, so the
+         failure body is the one place that decides whether a question posed by
+         the tool is answerable in the UI at all. */
+      toolFailureBody,
       hostsOf,
       endpointLabel,
       groupsAfterDelete,

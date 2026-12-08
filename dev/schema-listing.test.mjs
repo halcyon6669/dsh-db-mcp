@@ -22,7 +22,7 @@ function check(name, condition, detail) {
   console.log(`${condition ? 'ok  ' : 'FAIL'} ${name}${detail ? ` — ${detail}` : ''}`)
 }
 
-const { schemaListing, scanCandidates } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefined, config: {} }).__test
+const { schemaListing, scanCandidates, toolFailureBody } = createHost({ dir: process.env.DB_MCP_RUNTIME || undefined, config: {} }).__test
 
 /* ------------------------------------------- schemas outlive the table list */
 
@@ -147,6 +147,41 @@ const { schemaListing, scanCandidates } = createHost({ dir: process.env.DB_MCP_R
   )
   check('an empty answer stays empty', scanCandidates('gauss', []).length === 0)
   check('a reply that is not a list is not a crash', scanCandidates('gauss', null).length === 0)
+}
+
+/* ------------------------------------- a refusal that carries the answer */
+
+// `mine_relations` asks for a schema only when the audit log gave it something to
+// orient, so the refusal comes back from the tool rather than from a Host
+// pre-flight. The choice list is only reachable if the failure body keeps the
+// tool's own keys — a body built from `{ok, error, message}` alone made the
+// question unanswerable and the panel's 从日志挖掘 button a dead end.
+
+{
+  const answered = toolFailureBody('mine_relations', {
+    isError: true,
+    text: 'this call did not name a schema',
+    value: {
+      ok: false,
+      error: { code: 'needs_schema', message: 'this call did not name a schema' },
+      schemas: ['archive', 'sales'],
+    },
+  })
+  check('the choices travel with the refusal', JSON.stringify(answered.schemas) === '["archive","sales"]', JSON.stringify(answered.schemas))
+  check('and the failure is still a failure', answered.ok === false && answered.error.code === 'needs_schema')
+  check('the tool is named, not guessed', answered.tool === 'mine_relations')
+}
+
+{
+  const plain = toolFailureBody('list_edges', { isError: true, text: 'the graph has no edges to walk yet', value: { ok: false, error: { code: 'no_edges' } } })
+  check('a refusal with nothing to carry adds nothing', plain.schemas === undefined && plain.ok === false)
+  check('the plain text answer is kept', plain.message === 'the graph has no edges to walk yet', plain.message)
+}
+
+{
+  const bare = toolFailureBody('list_edges', { isError: true })
+  check('an error with no structured value is still a body', bare.ok === false && bare.error === null)
+  check('and it says something a reader can act on', bare.message === 'the tool reported an error', bare.message)
 }
 
 /* --------------------------------------------------- the panel's own decision */
