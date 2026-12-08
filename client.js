@@ -906,6 +906,10 @@ window.__ModuleLoader__.load({
         'schema.truncated': 'Showing {shown} of {total} tables; the rest are past the reply limit.',
         'schema.showAll': 'List everything',
         'schema.showingAll': 'Everything listed',
+        'schema.foldAll': 'Collapse all',
+        'schema.foldAllHint': 'Close every schema group',
+        'schema.unfoldAll': 'Expand all',
+        'schema.unfoldAllHint': 'Open every schema group this filter shows',
         'schema.readonlyNote': 'Read-only view: this page never runs SQL.',
         'status.mcpOk': 'MCP server healthy',
         'status.mcpDown': 'MCP server down',
@@ -1784,6 +1788,10 @@ window.__ModuleLoader__.load({
         'schema.truncated': '只列出 {total} 张表里的 {shown} 张，其余排在返回上限之后。',
         'schema.showAll': '列出全部',
         'schema.showingAll': '已列出全部',
+        'schema.foldAll': '折叠全部',
+        'schema.foldAllHint': '收起所有 schema 分组',
+        'schema.unfoldAll': '展开全部',
+        'schema.unfoldAllHint': '展开当前过滤下可见的所有 schema 分组',
         'schema.readonlyNote': '只读视图：这个页面不会执行任何 SQL。',
         'status.mcpOk': 'MCP 服务正常',
         'status.mcpDown': 'MCP 服务未就绪',
@@ -5768,6 +5776,39 @@ window.__ModuleLoader__.load({
     }
 
     /* ---------------------------------------------------------------------
+     * Which schema groups of the structure view are open.
+     *
+     * Stored as the OPEN ones, not the closed ones, because the page opens with
+     * every group shut: a catalogue like GaussDB's has more schemas than a rail
+     * can show, and the first thing a reader wants is the list of names, not
+     * five hundred tables. An empty entry is therefore the default state and the
+     * honest record of a reader who closed everything again.
+     *
+     * Kept per source: two databases have unrelated schemas, and a name carried
+     * from one to the other would open a group nobody touched. Not a secret and
+     * not derived data — just where the reader left the tree.
+     * ------------------------------------------------------------------- */
+    function readSchemaOpen(id) {
+      const all = readPanel().schemaOpen
+      const list = all && typeof all === 'object' ? all[String(id)] : null
+      return Array.isArray(list) ? list.map((name) => String(name)) : []
+    }
+
+    function writeSchemaOpen(id, names) {
+      const all = readPanel().schemaOpen
+      const next = all && typeof all === 'object' ? { ...all } : {}
+      const kept = (Array.isArray(names) ? names : []).map((name) => String(name))
+      if (kept.length) next[String(id)] = kept
+      else delete next[String(id)]
+      writePanel({ schemaOpen: next })
+    }
+
+    /** A deleted source leaves no fold state behind for an id nobody can open. */
+    function forgetSchemaOpen(id) {
+      writeSchemaOpen(id, [])
+    }
+
+    /* ---------------------------------------------------------------------
      * Keeping the last answer.
      *
      * The inputs live in the browser store; the *results* do not. A result is
@@ -8467,7 +8508,22 @@ function groupTables(tables) {
       const [error, setError] = React.useState(null)
       const [busy, setBusy] = React.useState(true)
       const [filter, setFilter] = React.useState('')
-      const [collapsed, setCollapsed] = React.useState({})
+      /* Which groups are open, by schema name. Empty is the welcome state: the
+         page opens with every group shut, because the rail's job on arrival is to
+         list the schemas, and a catalogue can hold more tables than anyone wants
+         to scroll past. What the reader opens is remembered per source, so the
+         next visit starts where the last one ended. */
+      const [opened, setOpened] = React.useState(() => readSchemaOpen(source.id))
+      const isOpen = (schema) => opened.includes(schema)
+      const toggleGroup = (schema) => {
+        const next = opened.includes(schema) ? opened.filter((name) => name !== schema) : opened.concat(schema)
+        setOpened(next)
+        writeSchemaOpen(source.id, next)
+      }
+      /* A different source is a different catalogue: its fold state is its own. */
+      React.useEffect(() => {
+        setOpened(readSchemaOpen(source.id))
+      }, [source.id])
       // null means "the server's default cap". A number is a deliberate "list
       // everything", which is why the button disables itself while one is set.
       const [limit, setLimit] = React.useState(null)
@@ -8575,9 +8631,49 @@ function groupTables(tables) {
         h(
           'div',
           { className: 'dbmcp-schema-scope' },
-          // Only worth offering once the listing was actually cut. A source whose
-          // whole catalogue fits has nothing to widen, and a button that changes
-          // nothing reads as a promise the page cannot keep.
+          /* The page opens with every group shut, which is the point, but a
+             catalogue with twenty schemas then asks for twenty clicks to read
+             one table of each. These two are the same move over the whole tree:
+             shut every group, or open every one the filter left on screen. An
+             id already in the asked-for state is left alone, so the result is
+             the stated one rather than a toggle of whichever group differed. */
+          visible.length > 1
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain dbmcp-schema-fold',
+                  title: t('schema.foldAllHint'),
+                  disabled: visible.every(([schema]) => !isOpen(schema)),
+                  onClick: () => {
+                    setOpened([])
+                    writeSchemaOpen(source.id, [])
+                  },
+                },
+                t('schema.foldAll'),
+              )
+            : null,
+          visible.length > 1
+            ? h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  title: t('schema.unfoldAllHint'),
+                  disabled: visible.every(([schema]) => isOpen(schema)),
+                  onClick: () => {
+                    /* Only the groups on screen: a search that half the tree
+                       fails must not open what it hid, or the fold state would
+                       describe a list the reader never saw. */
+                    const next = opened.slice()
+                    for (const [schema] of visible) if (!next.includes(schema)) next.push(schema)
+                    setOpened(next)
+                    writeSchemaOpen(source.id, next)
+                  },
+                },
+                t('schema.unfoldAll'),
+              )
+            : null,
           cut.truncated
             ? h(
                 'button',
@@ -8600,7 +8696,7 @@ function groupTables(tables) {
                 'div',
                 { className: 'dbmcp-schema-groups' },
                 visible.map(([schema, items]) => {
-                  const closed = collapsed[schema] === true
+                  const open = isOpen(schema)
                   return h(
                     'section',
                     { key: `group-${schema || '_'}`, className: 'dbmcp-schema-group' },
@@ -8609,16 +8705,15 @@ function groupTables(tables) {
                       {
                         type: 'button',
                         className: 'dbmcp-schema-group-head',
-                        'aria-expanded': closed ? 'false' : 'true',
-                        onClick: () => setCollapsed({ ...collapsed, [schema]: !closed }),
+                        'aria-expanded': open ? 'true' : 'false',
+                        onClick: () => toggleGroup(schema),
                       },
-                      h('span', { className: 'dbmcp-schema-caret', 'aria-hidden': 'true' }, closed ? '▸' : '▾'),
+                      h('span', { className: 'dbmcp-schema-caret', 'aria-hidden': 'true' }, open ? '▾' : '▸'),
                       h('span', { className: 'dbmcp-schema-group-name', title: groupLabel(schema) }, groupLabel(schema)),
                       h('span', { className: 'dbmcp-hint' }, String(items.length)),
                     ),
-                    closed
-                      ? null
-                      : items.length === 0
+                    open
+                      ? items.length === 0
                         ? h('div', { className: 'dbmcp-empty dbmcp-schema-cut' }, t('schema.cutOff'))
                         : h(
                             'ul',
@@ -8640,7 +8735,8 @@ function groupTables(tables) {
                                 ),
                               )
                             }),
-                          ),
+                          )
+                      : null,
                   )
                 }),
               ),
@@ -8914,7 +9010,14 @@ function groupTables(tables) {
     }
     const loose = sources.filter((source) => !String(source.group || '').trim()).length
     if (loose > 0) chips.push({ id: 'group:', label: t('group.unassigned'), count: loose })
-    if (failed > 0) chips.push({ id: 'failed', label: t('filter.failed'), count: failed, warn: true })
+    /* The failure chip outlives its own count. When the last failing source
+       turns healthy the filter is still `failed`, and dropping the chip left an
+       empty list with no chip pressed: the reader could not see what was
+       filtering the rows out, or click it off. Keeping it while chosen leaves
+       one pressed chip whose "0" explains the empty list. */
+    if (failed > 0 || filter === 'failed') {
+      chips.push({ id: 'failed', label: t('filter.failed'), count: failed, warn: true })
+    }
     return h(
       'div',
       { className: 'dbmcp-status' },
@@ -9529,6 +9632,10 @@ function groupTables(tables) {
         setPendingDelete(null)
         try {
           await apiPost('/datasources/delete', { id: source.id })
+          /* The folder of open groups belonged to a source nobody can open now.
+             Left behind it would outlive the id and reopen a group of the next
+             source that happened to be given that id. */
+          forgetSchemaOpen(source.id)
           finish(fmt(t('notice.deleted'), { name: source.name || source.id }), false)
         } catch (error) {
           setNotice({ message: String((error && error.message) || error), isError: true })
@@ -9546,6 +9653,9 @@ function groupTables(tables) {
         try {
           const payload = await apiPost('/datasources/bulk', { action, ids: selected, ...extra })
           const affected = Number(payload && payload.affected) || selected.length
+          /* Deleting a batch takes its fold state with it, for the same reason a
+             single delete does. */
+          if (action === 'delete') for (const id of selected) forgetSchemaOpen(id)
           setSelected([])
           setPendingBulkDelete(false)
           setBulkGroup('')
@@ -16688,6 +16798,11 @@ function groupTables(tables) {
         SourceForm,
         SchemaView,
         ImportView,
+        /* Where the reader left the schema tree, per source: pure enough to check
+           without a browser, and the only thing that makes "next visit" true. */
+        readSchemaOpen,
+        writeSchemaOpen,
+        forgetSchemaOpen,
         groupTables,
         mergeSchemaGroups,
         filterSchemaGroups,

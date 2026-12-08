@@ -330,8 +330,12 @@ delete (two-step confirmation).
 
 **Structure** on a source row opens a read-only view: tables and views on the left,
 columns of the selected table on the right (name, type, nullability, default,
-primary-key marker). Tables are grouped by schema and each group folds open and
-closed; the filter box above the tree matches table names and schema names. The
+primary-key marker). Tables are grouped by schema and every group starts shut: the
+rail's job on arrival is to list the schemas, and a catalogue can hold more tables
+than anyone wants to scroll past. What you open is remembered for that source, so
+the next visit starts where this one ended; **Collapse all** and **Expand all**
+move the whole tree at once, and expand-all only opens the groups the filter left
+on screen. The filter box above the tree matches table names and schema names. The
 controller sends the table's schema along with its name, so two tables with the
 same name in different schemas stay distinct. It is served by `GET /schema`,
 which only forwards `list_tables` / `describe_table` to the MCP server — the page

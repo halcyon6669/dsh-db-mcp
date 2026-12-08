@@ -940,6 +940,96 @@ check(
   filterSchemaGroups(merged, 'custom').map(([schema]) => schema).join(','),
 )
 
+// The tree opens shut. A catalogue can hold hundreds of tables, so the rail's
+// job on arrival is to list the schemas, not to pour every table into the panel.
+// What the reader opens is remembered per source, which is the only way "next
+// visit" can be true — and the state has to be the OPEN groups, not the closed
+// ones: a default of "everything closed" is indistinguishable from a stored
+// list of closed schemas the reader never touched.
+{
+  const { readSchemaOpen, writeSchemaOpen, forgetSchemaOpen } = mod.__test
+  check(
+    'schema tree: fold helpers are exported',
+    typeof readSchemaOpen === 'function' && typeof writeSchemaOpen === 'function' && typeof forgetSchemaOpen === 'function',
+  )
+  check('schema tree: a source never opened has every group shut', readSchemaOpen('chinook').length === 0)
+  const bag = new Map()
+  globalThis.localStorage = {
+    getItem: (key) => (bag.has(key) ? bag.get(key) : null),
+    setItem: (key, value) => bag.set(key, String(value)),
+    removeItem: (key) => bag.delete(key),
+  }
+  writeSchemaOpen('chinook', ['sales', 'public'])
+  check('schema tree: the opened groups come back', readSchemaOpen('chinook').join(',') === 'sales,public', readSchemaOpen('chinook').join(','))
+  check(
+    'schema tree: a second source has its own folds',
+    readSchemaOpen('other').length === 0,
+    readSchemaOpen('other').join(','),
+  )
+  check(
+    'schema tree: opening in one source leaves the other alone',
+    (writeSchemaOpen('other', ['hr']), readSchemaOpen('chinook').join(',') === 'sales,public'),
+  )
+  writeSchemaOpen('chinook', ['sales', 'public'])
+  check('schema tree: writing the same list twice does not duplicate it', JSON.stringify(readSchemaOpen('chinook')) === '["sales","public"]')
+  forgetSchemaOpen('chinook')
+  check('schema tree: forgetting a source closes every group it opened', readSchemaOpen('chinook').length === 0)
+  check(
+    'schema tree: a source with nothing open keeps no key of its own',
+    JSON.stringify(readPanel().schemaOpen || {}) === '{"other":["hr"]}',
+    JSON.stringify(readPanel().schemaOpen),
+  )
+  delete globalThis.localStorage
+}
+
+// The tree itself: a group renders its tables only while it is open, and asks
+// the catalog for nothing to decide that.
+const schemaFold = source.slice(source.indexOf('function SchemaView'), source.indexOf('function crumbLabel'))
+check(
+  'schema tree: a group is open only when it is in the remembered list',
+  /const open = isOpen\(schema\)/.test(schemaFold) &&
+    /'aria-expanded': open \? 'true' : 'false'/.test(schemaFold) &&
+    /open \? '▾' : '▸'/.test(schemaFold),
+)
+check(
+  'schema tree: a shut group renders no table rows',
+  /open\s*\n\s*\? items\.length === 0/.test(schemaFold),
+  schemaFold.slice(schemaFold.indexOf('aria-expanded'), schemaFold.indexOf('aria-expanded') + 400),
+)
+check(
+  'schema tree: a click writes the fold state down, not just the screen',
+  /const toggleGroup = \(schema\) => \{[\s\S]{0,260}writeSchemaOpen\(source\.id, next\)/.test(schemaFold),
+)
+check(
+  'schema tree: switching source loads that source\'s folds',
+  /React\.useEffect\(\(\) => \{\s*\n\s*setOpened\(readSchemaOpen\(source\.id\)\)/.test(schemaFold),
+)
+check(
+  'schema tree: opening the page reads memory, not a default of "all open"',
+  /const \[opened, setOpened\] = React\.useState\(\(\) => readSchemaOpen\(source\.id\)\)/.test(schemaFold) &&
+    !/const \[collapsed, setCollapsed\] = React\.useState/.test(schemaFold),
+)
+check(
+  'schema tree: collapse-all and expand-all are offered',
+  /t\('schema\.foldAll'\)/.test(schemaFold) && /t\('schema\.unfoldAll'\)/.test(schemaFold),
+)
+check(
+  'schema tree: a group already in the asked-for state is not the disabled one',
+  /disabled: visible\.every\(\(\[schema\]\) => !isOpen\(schema\)\)/.test(schemaFold) &&
+    /disabled: visible\.every\(\(\[schema\]\) => isOpen\(schema\)\)/.test(schemaFold),
+)
+check(
+  'schema tree: expand-all only opens what the filter left on screen',
+  /for \(const \[schema\] of visible\) if \(!next\.includes\(schema\)\) next\.push\(schema\)/.test(schemaFold),
+)
+
+// A deleted source cannot come back, so its fold state must not outlive it and
+// reopen a group of whatever takes the id next.
+check(
+  'schema tree: deleting a source drops its folds',
+  /forgetSchemaOpen\(source\.id\)/.test(source) && /if \(action === 'delete'\) for \(const id of selected\) forgetSchemaOpen\(id\)/.test(source),
+)
+
 // The scene page offers join candidates from column names and types only — it
 // never reads rows. These four cases are the whole contract a reader relies on.
 const { foldName, columnFamily, typesJoin, linkCandidates } = mod.__test
@@ -2152,6 +2242,61 @@ if (stripTree) {
   // The masthead already carries the version, so the strip must not repeat it.
   const versionPill = collect(stripTree, (node) => node.props.className === 'dbmcp-pill')
   check('strip: no repeated version pill', versionPill.length === 0, `got ${versionPill.length}`)
+}
+
+/* The failure chip has to outlive the last failure: the filter is a remembered
+   value, so a reader who chose "failing" and then watched the source recover was
+   left with an empty list, no pressed chip and nothing to click off. The chip
+   stays while it is the chosen filter, carrying an honest zero. */
+const recoveredTree = render('status strip recovered', () =>
+  StatusStrip({
+    t,
+    data: { mcp: { phase: 'ready' }, plugin: { version: '0.7.5' } },
+    sources: [{ id: 'pg', name: 'PostgreSQL demo', kind: 'postgres', group: '', lastProbe: { ok: true } }],
+    failedSources: [],
+    groupNames: [],
+    filter: 'failed',
+    setFilter: noop,
+    query: '',
+    setQuery: noop,
+  }),
+)
+if (recoveredTree) {
+  const chips = collect(recoveredTree, (node) => node.type === 'button' && String(node.props.className).startsWith('dbmcp-chip'))
+  const failedChip = chips[chips.length - 1]
+  check('strip: the failure chip stays while it is the chosen filter', chips.length === 3, `chips=${chips.length}`)
+  check(
+    'strip: the kept failure chip is still pressed',
+    failedChip && failedChip.props['aria-pressed'] === true && String(failedChip.props.className).includes('is-active'),
+    String(failedChip && failedChip.props.className) + ' ' + String(failedChip && failedChip.props['aria-pressed']),
+  )
+  check(
+    'strip: the kept failure chip counts zero',
+    String(((failedChip.children || []).filter((child) => child && typeof child === 'object' && /dbmcp-chip-count/.test(String(child.props.className)))[0] || { children: [] }).children[0]) === '0',
+    JSON.stringify(chips.map((chip) => texts(chip).join(''))),
+  )
+}
+const unfilteredTree = render('status strip recovered unfiltered', () =>
+  StatusStrip({
+    t,
+    data: { mcp: { phase: 'ready' }, plugin: { version: '0.7.5' } },
+    sources: [{ id: 'pg', name: 'PostgreSQL demo', kind: 'postgres', group: '', lastProbe: { ok: true } }],
+    failedSources: [],
+    groupNames: [],
+    filter: 'all',
+    setFilter: noop,
+    query: '',
+    setQuery: noop,
+  }),
+)
+if (unfilteredTree) {
+  const chips = collect(unfilteredTree, (node) => node.type === 'button' && String(node.props.className).startsWith('dbmcp-chip'))
+  const labels = chips.map((chip) => String((chip.children || []).find((child) => typeof child === 'string') || ''))
+  check(
+    'strip: a healthy registry shows no failure chip',
+    !labels.includes('filter.failed'),
+    labels.join('|'),
+  )
 }
 
 /* A long list of failures must not widen the counters pill. Five failing sources

@@ -21,6 +21,24 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Changed
+- **The structure browser opens with every schema group shut, and remembers which ones
+  you opened.** A source with a few hundred tables used to pour all of them into the
+  rail on arrival, which pushed the schema names — the thing the page is for — off the
+  screen. Groups now start closed, **Collapse all** and **Expand all** move the whole
+  tree at once (expand-all only opens the groups the filter left visible), and the
+  groups you open are kept per source, so the next visit starts where the last one
+  ended. Deleting a source drops its folds with it.
+
+### Fixed
+- **The "failing only" chip no longer disappears with the last failure it was
+  filtering.** The chip was drawn only while some source was failing, but the filter
+  it sets is remembered — so a reader who chose it and then watched the source
+  recover was left with an empty list, no chip pressed, and nothing on screen saying
+  what had emptied it. While it is the chosen filter the chip stays, showing an
+  honest `0`, and clicking it brings every row back. (`client.parts/app.js`,
+  `client.js`, `dev/render.test.mjs`.)
+
 ## [3.2.0] - 2026-12-07
 
 ### Added
