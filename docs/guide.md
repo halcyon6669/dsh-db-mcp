@@ -162,6 +162,12 @@ takes neither, and the others can keep a stored password (editing a source may l
 it empty). **Test** sits next to **Save** and runs the login without saving anything,
 reporting the result above the buttons.
 
+A password the paste box filled in belongs to the connection it came from. Move the
+target — paste another string, or type another user, host or database into the fields
+below — and the box empties itself and says why, instead of offering to save one
+account's secret under another account's name. What you typed is yours and is left
+alone, and emptying the box by hand stops the form from touching it again.
+
 One endpoint may exist only once: the same host, port, database and user (SQLite: the
 same file) cannot be added twice. A second attempt comes back as `409` and names the
 row that already holds it, so the agent never sees two indistinguishable sources. The

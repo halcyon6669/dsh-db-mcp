@@ -38,6 +38,18 @@ report of each version in more detail.
   what had emptied it. While it is the chosen filter the chip stays, showing an
   honest `0`, and clicking it brings every row back. (`client.parts/app.js`,
   `client.js`, `dev/render.test.mjs`.)
+- **A password a connection string filled in is now cleared when the target moves
+  without another paste.** The rule above compared nothing but where the value came
+  from, so it only ran while a string was being parsed. Typing another user, host or
+  database into the structured fields under the paste box moved the target with no
+  parse at all, and alice's secret stayed in the box to be saved under bob's name.
+  The form now remembers the connection the value was filled in for as well as its
+  provenance, and every write to the draft goes through one settle step that empties
+  the box once that connection is no longer the one on screen — the same comparison
+  the server makes before it resets a stored secret, so the two ends agree. A value
+  the reader typed is still never touched, and the box says why it emptied itself
+  instead of leaving a blank field to read as an oversight. (`client.parts/app.js`,
+  `client.parts/dict.js`, `client.js`, `dev/render.test.mjs`.)
 
 ## [3.2.0] - 2026-12-07
 

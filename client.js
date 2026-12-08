@@ -256,6 +256,7 @@ window.__ModuleLoader__.load({
         'form.password': 'Password',
         'form.passwordKeep': 'leave blank to keep the stored password',
   'form.passwordMoved': 'The connection changed, so the stored password does not apply any more. Type it again to save it with the new target.',
+  'form.passwordDropped': 'The connection changed, so the password the string filled in was cleared. Type it again for the new target.',
         'form.passwordEmpty': 'no password stored yet',
         'form.readOnly': 'Read-only (recommended)',
         'form.readOnlyHint': 'blocks writes for this source unless the global write switch is on',
@@ -1138,6 +1139,7 @@ window.__ModuleLoader__.load({
         'form.password': '口令',
         'form.passwordKeep': '留空表示保留已存口令',
   'form.passwordMoved': '连接目标已改变，已存口令不再适用。请重新输入，用它保存到新的目标。',
+  'form.passwordDropped': '连接目标已改变，连接串填进来的口令已被清空。请为新的目标重新输入。',
         'form.passwordEmpty': '尚未保存口令',
         'form.readOnly': '只读（推荐）',
         'form.readOnlyHint': '未打开全局写开关时，此数据源拒绝写操作',
@@ -5764,8 +5766,10 @@ window.__ModuleLoader__.load({
         config: { ...base.config, ...(saved.config || {}) },
         password: '',
         /* The saved draft never holds a value for this box, so it cannot hold
-           where one came from either. */
+           where one came from either — nor which connection it was for. */
         passwordSource: '',
+        passwordTarget: '',
+        passwordDropped: false,
       }
     }
 
@@ -7246,6 +7250,13 @@ window.__ModuleLoader__.load({
            password may only clear an `auto` one — a typed password is the
            reader's and is left alone. */
         passwordSource: '',
+        /* The connection an `auto` value was filled in for. Provenance alone
+           says the box may be cleared; this says it must be, once the draft
+           points somewhere else. */
+        passwordTarget: '',
+        /* Set when the settle rule below emptied the box, so the form can say
+           why rather than let a blank field read as an oversight. */
+        passwordDropped: false,
         hasSecret: false,
         secretBroken: false,
         nameTouched: false,
@@ -7335,6 +7346,35 @@ window.__ModuleLoader__.load({
       return `${kind}|${nodes}|${database}|${String(config.user || '').toLowerCase()}`
     }
 
+    /**
+     * Empty a password the form filled in itself once the draft points elsewhere.
+     *
+     * `passwordSource: 'auto'` says the box holds a value a connection string
+     * carried, and `passwordTarget` says which connection that was. Knowing only
+     * where the value came from was not enough: pasting
+     * `postgresql://alice:s3cret@db1/app` and then typing bob, or another host or
+     * database, into the structured fields moves the target without parsing
+     * anything, so the next paste-time rule never ran and alice's secret was
+     * saved under bob's name. The comparison is the same one the server makes
+     * before it resets a stored secret, so the two ends agree.
+     *
+     * Every write to the draft goes through `commit`, so applying it there is
+     * what makes the rule hold for all of them — the paste box, the structured
+     * fields, the engine switch and the delete-the-string branch alike. A value
+     * the reader typed is theirs and is never touched.
+     */
+    function settleSecret(draft) {
+      if (!draft || draft.passwordSource !== 'auto') return draft
+      if (!draft.password || draft.passwordTarget === credentialTarget(draft)) return draft
+      return {
+        ...draft,
+        password: '',
+        passwordSource: '',
+        passwordTarget: '',
+        passwordDropped: true,
+      }
+    }
+
     function SourceForm(props) {
       const t = props.t
       /* `persist` is set for a new source only: that form is the one a reader
@@ -7382,8 +7422,11 @@ window.__ModuleLoader__.load({
 
       /** Every write to the draft goes through here, so the memory is never stale. */
       const commit = (next) => {
-        if (persisting) writePanel({ createDraft: draftForStorage(next) })
-        return next
+        /* Settled here rather than at each call site: a target that moves under
+           an automatic password has to drop it wherever the move came from. */
+        const settled = settleSecret(next)
+        if (persisting) writePanel({ createDraft: draftForStorage(settled) })
+        return settled
       }
       const patch = (changes) => setDraft((prev) => commit({ ...prev, ...changes }))
       const patchConfig = (changes) =>
@@ -7395,13 +7438,19 @@ window.__ModuleLoader__.load({
           /* A string that carries no password used to leave the previous one
              sitting in the box, so swapping `<user>:<secret>@host` for a bare
              `other@host` saved the old account's secret under the new name.
-             Only a filled-in value is cleared; one the reader typed is theirs. */
+             Only a filled-in value is cleared; one the reader typed is theirs.
+             The connection it was filled in for is remembered too, because a
+             later edit to the structured fields moves the target just as a
+             second paste does — `settleSecret` covers that half. */
           if (result.password) {
             next.password = result.password
             next.passwordSource = 'auto'
+            next.passwordTarget = credentialTarget(next)
+            next.passwordDropped = false
           } else if (prev.passwordSource === 'auto') {
             next.password = ''
             next.passwordSource = ''
+            next.passwordTarget = ''
           }
           if (result.name && (!prev.nameTouched || !prev.name.trim())) next.name = result.name
           if (!editing && (!prev.idTouched || !prev.id.trim())) {
@@ -7839,13 +7888,24 @@ window.__ModuleLoader__.load({
               placeholder: draft.hasSecret ? '********' : t('form.passwordEmpty'),
               onChange: (value) => {
                 // Typing makes the value the reader's own: a later connection
-                // string without a password no longer clears it.
-                patch({ password: value, passwordSource: value === '' ? '' : 'user' })
+                // string without a password no longer clears it, and neither
+                // does a change of target.
+                patch({
+                  password: value,
+                  passwordSource: value === '' ? '' : 'user',
+                  passwordTarget: '',
+                  passwordDropped: false,
+                })
                 if (missing.password && value.trim()) setMissing((prev) => ({ ...prev, password: false }))
               },
             }),
             draft.hasSecret && !targetMoved ? h('span', { className: 'dbmcp-hint' }, t('form.passwordKeep')) : null,
             targetMoved ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.passwordMoved')) : null,
+            /* The box emptied itself because the target moved under a value a
+               string had filled in. Without this line a blank password box reads
+               as one the reader forgot to fill, not as one the form just cleared
+               on purpose. */
+            draft.passwordDropped ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.passwordDropped')) : null,
             draft.secretBroken ? h('span', { className: 'dbmcp-hint is-warn' }, t('form.schemaBroken')) : null,
           ),
         ),

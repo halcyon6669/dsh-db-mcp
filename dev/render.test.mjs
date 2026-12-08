@@ -384,6 +384,46 @@ if (writableTree) {
     passwordOf(liveTree) === '',
     String(passwordOf(liveTree)),
   )
+
+  /* A second way to move the target: nothing is pasted at all. The structured
+     fields below the paste box edit the same draft, so typing another user over
+     a string that carried `alice:s3cret` used to leave the secret in the box and
+     save it under the new name — the paste-time rule never ran. */
+  const typeUser = (tree, text) => {
+    const field = inputs(tree)[1]
+    field.props.onChange({ target: { value: text } })
+  }
+  type(liveTree, 'postgresql://alice:s3cret@db1.internal:5432/app')
+  liveTree = pass()
+  check('live form: the pasted secret is in the box before the target moves', passwordOf(liveTree) === 's3cret', String(passwordOf(liveTree)))
+  typeUser(liveTree, 'bob')
+  liveTree = pass()
+  check(
+    'live form: editing the user drops the password the string filled in',
+    passwordOf(liveTree) === '',
+    String(passwordOf(liveTree)),
+  )
+  check(
+    'live form: and says why the box is empty',
+    texts(liveTree).includes('form.passwordDropped'),
+    texts(liveTree).slice(-4).join(','),
+  )
+  check(
+    'live form: the hint goes away once a password is typed for the new target',
+    (() => {
+      typePassword(liveTree, 'for-bob')
+      const next = pass()
+      return passwordOf(next) === 'for-bob' && !texts(next).includes('form.passwordDropped')
+    })(),
+  )
+  liveTree = pass()
+  typeUser(liveTree, 'carol')
+  liveTree = pass()
+  check(
+    'live form: a typed password survives the same edit',
+    passwordOf(liveTree) === 'for-bob',
+    String(passwordOf(liveTree)),
+  )
 }
 
 const pgDraft = emptyDraft()
