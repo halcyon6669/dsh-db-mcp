@@ -63,19 +63,43 @@ export function refusedByFetch(port) {
  */
 export function listenForFetch(server, host = '127.0.0.1', rounds = 10, pick = () => 0) {
   return new Promise((resolve, reject) => {
-    /* One error listener for the whole loop. `once` per attempt would both stack
-       listeners and leave one behind to reject a promise that already resolved. */
-    server.once('error', reject)
+    let settled = false
+    const settle = (error, value) => {
+      if (settled) return
+      settled = true
+      if (error) reject(error)
+      else resolve(value)
+    }
+    /* One error listener per attempt, removed when the attempt succeeds. `once`
+       for the whole loop would both stack listeners and leave one behind to
+       reject a promise that already resolved. */
     const attempt = (left) => {
+      const onError = (error) => {
+        /* A port this machine will not hand over — something already holds it, or
+           it is privileged — is another reason to ask for the next one, not a
+           reason to fail. The loop exists to find a port that works *here*: a
+           fixed port in a test is only a starting point, and Clash, a local
+           server or an OS that keeps a range to itself will hold one now and then.
+           Nothing is closed on this path: a `listen` that failed never listened. */
+        if (settled) return
+        if (left <= 1) {
+          settle(error)
+          return
+        }
+        attempt(left - 1)
+      }
+      server.once('error', onError)
       server.listen(pick(), host, () => {
+        server.removeListener('error', onError)
+        if (settled) return
         const { port } = server.address()
         if (!refusedByFetch(port)) {
-          resolve({ port })
+          settle(null, { port })
           return
         }
         if (left <= 1) {
           server.close(() =>
-            reject(new Error(`every port the OS offered was refused by fetch: ${port}`)),
+            settle(new Error(`every port the OS offered was refused by fetch: ${port}`)),
           )
           return
         }

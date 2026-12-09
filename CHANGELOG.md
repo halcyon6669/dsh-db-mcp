@@ -95,6 +95,13 @@ report of each version in more detail.
   the reader typed is still never touched, and the box says why it emptied itself
   instead of leaving a blank field to read as an oversight. (`client.parts/app.js`,
   `client.parts/dict.js`, `client.js`, `dev/render.test.mjs`.)
+- **A test server that cannot bind its first choice asks for the next one instead of
+  failing the suite.** `dev/port.mjs` exists to keep a test server off the ports
+  `fetch` refuses, and it retried only for that reason — a port something on the
+  machine already holds (`EACCES`/`EADDRINUSE` from `listen`) went straight to the
+  rejection, so a proxy sitting on 5060 failed `npm test` on a machine where nothing
+  was wrong with the code. Both answers are the same answer: try the next number, and
+  only give up when the rounds run out. (`dev/port.mjs`, `dev/port.test.mjs`.)
 
 ### Removed
 - **Scanning a project for the joins its code writes is gone.** `scan_code_relations`
