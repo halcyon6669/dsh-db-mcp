@@ -5,7 +5,8 @@
  *   GET  /health              runtime facts for the diagnostics card
  *   GET  /datasources              registry, credentials projected away
  *   GET  /datasources/export       a transferable datasource bundle, settings only
- *   POST /datasources/export       the same, with the passwords sealed under a passphrase
+ *   POST /datasources/export       the same, `plaintext: true` to carry the passwords
+ *                                  on each entry, or a passphrase to seal them in a vault
  *   GET  /dbeaver/scan             connections already configured in DBeaver
  *   POST /datasources/save         create or update a source
  *   POST /datasources/delete       remove a source and its stored secret
@@ -13,6 +14,7 @@
  *   POST /dbeaver/import           copy DBeaver connections into the registry
  *   POST /datasources/bundle/preview  plan a received datasource bundle
  *   POST /datasources/bundle/import   apply a received datasource bundle
+ *   POST /ui/start                 start the standalone page on its own port (DSH only)
  *   POST /reveal                   open the plugin's docs or runtime folder in the file manager
  *
  * Storage lives under <DSH_HOME>/db-mcp:
@@ -96,6 +98,11 @@ const DSH_ONLY_ROUTES = new Set([
   "/http/start",
   "/http/stop",
   "/http/status",
+  /* Starting the standalone page is what DSH needs: the panel is a side view
+     inside DSH's window, and a reader who wants the page on its own port has no
+     other way to get one. Standalone is already that page, so the route there
+     would only ever start a second copy of itself. */
+  "/ui/start",
 ]);
 const MAX_BODY_BYTES = 1024 * 1024;
 const MAX_SOURCES = 32;
@@ -839,7 +846,7 @@ function datasourceVaultContents(profiles, opened) {
   return any ? map : null;
 }
 
-function buildDatasourceBundle(profiles, secrets, opened, passphrase) {
+function buildDatasourceBundle(profiles, secrets, opened, passphrase, plaintext) {
   const sources = (profiles || [])
     .map((profile) => datasourceBundleEntry(profile, secrets))
     .filter(Boolean);
@@ -855,7 +862,23 @@ function buildDatasourceBundle(profiles, secrets, opened, passphrase) {
      it is written rather than refused. Sealing needs no local key — the key is
      derived from the passphrase alone, which is why the recipient can open the
      file without this machine's `secret.key`. */
-  const vault = trimmed(passphrase)
+  /* Plaintext is the deliberate exception, and it is a separate switch rather
+     than "a passphrase was not typeable": a caller who asked for a shareable
+     file but left the box empty must keep getting the settings-only file this
+     has always written. When it is on, each entry carries the `password` field
+     the import path already reads from a vault, so the rest of the pipeline
+     does not learn a second shape. */
+  if (plaintext) {
+    const clear = datasourceVaultContents(profiles, opened) || {};
+    for (const source of sources) {
+      const password = normalizePassword(clear[source.id]);
+      if (password) source.password = password;
+    }
+  }
+  /* One file, one way to carry a password. A plaintext export has already put
+     them on the entries, so sealing the same secrets into a vault as well would
+     only produce a file whose encryption says nothing about what it protects. */
+  const vault = !plaintext && trimmed(passphrase)
     ? datasourceVaultContents(profiles, opened)
     : null;
   if (vault) {
@@ -894,6 +917,12 @@ function parseDatasourceBundle(payload, passphrase) {
     sources.push({
       ...normalized.profile,
       hasSecret: entry && entry.hasSecret === true,
+      /* A plaintext export puts the password on the entry itself. It is read
+         here, exactly where a vault's contents are read below, so preview and
+         import treat both shapes the same way. */
+      ...(normalizePassword(entry && entry.password)
+        ? { password: normalizePassword(entry.password) }
+        : {}),
     });
   }
   const fingerprint = datasourceBundleFingerprint(sources);
@@ -5324,7 +5353,8 @@ export function createHost(options = {}) {
   }
 
   /** Export the registry (or a chosen subset) as one bundle, passwords sealed. */
-  async function exportDatasourceBundle(ids, passphrase) {
+  async function exportDatasourceBundle(ids, passphrase, options = {}) {
+    const plaintext = Boolean(options && options.plaintext === true);
     const registry = await readRegistry();
     if (registry.error)
       return { status: 500, body: { ok: false, error: registry.error } };
@@ -5348,12 +5378,15 @@ export function createHost(options = {}) {
     /* Passwords leave sealed under the passphrase the caller sent, so the
        plaintext view is only read when there is a passphrase to seal with. An
        export without one is still allowed and simply carries no passwords. */
-    const plain = trimmed(passphrase) ? (await plainSecrets()).secrets || {} : {};
+    const plain = (trimmed(passphrase) || plaintext)
+      ? (await plainSecrets()).secrets || {}
+      : {};
     return {
       status: 200,
       body: {
         ok: true,
-        bundle: buildDatasourceBundle(profiles, secrets, plain, passphrase),
+        bundle: buildDatasourceBundle(profiles, secrets, plain, passphrase, plaintext),
+        ...(plaintext ? { plaintext: true } : {}),
       },
     };
   }
@@ -5631,6 +5664,88 @@ export function createHost(options = {}) {
     };
   }
 
+  /* The standalone page, started from inside DSH.
+   *
+   * The panel here is a side view in DSH's window: it shares the window's width
+   * with a conversation and disappears when that window does. A reader who wants
+   * the whole page — its own tab, its own width, no DSH around it — needs the
+   * same page `dsh-db-mcp ui` prints, and the only thing missing is a process to
+   * serve it. Spawning that process is not an option: `ui/server.mjs` refuses to
+   * run without a terminal, and a child that outlives this host would keep the
+   * port after DSH is gone. So the module is imported here and `start()` runs in
+   * this process, with this host's runtime directory — the page it serves reads
+   * the same registry, which is the point.
+   *
+   * One instance is kept and handed back on a second click: two copies would
+   * fight over the directory's `ui.json`, and the second start would be refused
+   * anyway. The instance clears itself when its own idle timer closes it. */
+  let standaloneUi = null;
+  async function startStandaloneUi() {
+    if (standaloneUi) {
+      /* Already serving: hand back the same address rather than start a second
+         copy, but open it again — the click means "show me the page". */
+      const opened = standaloneUi.openBrowser();
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          url: standaloneUi.startUrl,
+          opened,
+          reused: true,
+        },
+      };
+    }
+    let module;
+    try {
+      module = await import(new URL("../ui/server.mjs", import.meta.url).href);
+    } catch (error) {
+      return {
+        status: 500,
+        body: {
+          ok: false,
+          error: `the standalone page is not in this package: ${String(
+            (error && error.message) || error,
+          )}`,
+          code: "ui_missing",
+        },
+      };
+    }
+    let app;
+    try {
+      app = await module.start({ dir, packageDir });
+    } catch (error) {
+      /* Another `dsh-db-mcp ui` already owns this directory. That is not a
+         failure to report as a bug: its address is the answer, and the reader
+         can simply open it. */
+      if (error && error.code === "already_running") {
+        return {
+          status: 409,
+          body: {
+            ok: false,
+            error: String((error && error.message) || error),
+            code: "already_running",
+          },
+        };
+      }
+      return {
+        status: 500,
+        body: {
+          ok: false,
+          error: String((error && error.message) || error),
+          code: "ui_failed",
+        },
+      };
+    }
+    standaloneUi = app;
+    app.server.once("close", () => {
+      if (standaloneUi === app) standaloneUi = null;
+    });
+    /* Best effort: the address is returned either way, and a headless machine
+       has no browser to open. */
+    const opened = app.openBrowser();
+    return { status: 200, body: { ok: true, url: app.startUrl, opened } };
+  }
+
   async function handle(request, response) {
     let route = "/";
     try {
@@ -5681,7 +5796,9 @@ export function createHost(options = {}) {
           /* A GET cannot carry a passphrase: it would land in a history entry, a
              proxy log and the referrer of the next request. A plain GET still
              works — it writes the settings with no passwords — but sealing a
-             file is a POST. */
+             file is a POST, and so is asking for the clear-text one: a link that
+             hands out passwords must never be the shape a browser can be sent
+             to. */
           const result = await exportDatasourceBundle(ids, "");
           return sendJson(response, result.status, result.body);
         }
@@ -5855,6 +5972,10 @@ export function createHost(options = {}) {
         if (result.status === 200) void bridge.restart().catch(() => {});
         return sendJson(response, result.status, result.body);
       }
+      if (route === "/ui/start") {
+        const result = await startStandaloneUi();
+        return sendJson(response, result.status, result.body);
+      }
       if (route === "/datasources/delete") {
         const result = await deleteDatasource(payload);
         if (result.status === 200) void bridge.restart().catch(() => {});
@@ -5894,13 +6015,17 @@ export function createHost(options = {}) {
       }
       if (route === "/datasources/export") {
         /* The passphrase travels in the body, never in the URL: a query string
-           ends up in shell history, proxy logs and the next request's referrer. */
+           ends up in shell history, proxy logs and the next request's referrer.
+           `plaintext` is the second, equally explicit choice: the caller wants
+           the passwords in the clear and says so per request. It is never the
+           default, so no existing caller starts writing secrets by accident. */
         const ids = Array.isArray(payload && payload.ids)
           ? payload.ids.map((id) => trimmed(id)).filter(Boolean)
           : [];
         const result = await exportDatasourceBundle(
           ids,
           trimmed(payload && payload.passphrase),
+          { plaintext: payload && payload.plaintext === true },
         );
         return sendJson(response, result.status, result.body);
       }
@@ -6442,6 +6567,13 @@ export function createHost(options = {}) {
     },
     dispose: async () => {
       if (typeof stopWatchingSessions === "function") stopWatchingSessions();
+      /* A page started from this host must not outlive it: the address it
+         printed would keep working against a registry nobody owns any more. */
+      if (standaloneUi) {
+        const closing = standaloneUi;
+        standaloneUi = null;
+        await closing.close().catch(() => {});
+      }
       await bridge.dispose();
     },
   };

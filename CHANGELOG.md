@@ -21,7 +21,36 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Added
+- **A Web UI button opens the panel as a page of its own.** The panel inside DSH is a
+  side view: it shares the window's width with a conversation and goes away with it.
+  The masthead now carries **Web UI** beside the docs link, and pressing it asks the
+  Host to start the standalone server on its own port and hands back its address, so
+  the page opens in a new tab with no DSH around it. The server runs in the Host's own
+  process rather than as a child — `ui/server.mjs` refuses to run without a terminal,
+  and a detached child would keep the port after DSH is gone — and one instance is
+  kept, so a second press reopens the same address instead of racing the directory's
+  `ui.json` for a second copy. It is not drawn standalone, where the page already is
+  that, and `POST /ui/start` answers `404 dsh_only` there. The instance is closed with
+  the Host. (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`, `client.js`,
+  `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`, `docs/reference.md`.)
+
 ### Changed
+- **The data-source file carries the saved passwords in the clear.** A passphrase
+  sealed them into a vault at the end of the file, which meant the person receiving it
+  needed a second channel for the passphrase and, in practice, the file was handed over
+  with the passphrase in the same message. The box is gone: **Export the list** now
+  sends `plaintext: true` and each source writes its own saved password on its entry,
+  so the file is exactly one thing — configuration, passwords included — and the page
+  says so where the passphrase box used to explain the sealing. The switch is per
+  request and never the default, so a caller that does not ask still gets the
+  settings-only file it always got, and `GET /datasources/export` is unchanged. A file
+  sealed by an older version can no longer be opened from the panel: the import path
+  still recognises it and says it is locked rather than pretending it is empty. The
+  tick list also grew a search box, and **Tick all** / **Tick none** now act on the
+  rows the search shows, so narrowing to three sources and ticking all ticks three.
+  (`client.parts/app.js`, `client.parts/dict.js`, `client.js`, `src/host.js`,
+  `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`, `docs/reference.md`.)
 - **The structure browser opens with every schema group shut, and remembers which ones
   you opened.** A source with a few hundred tables used to pour all of them into the
   rail on arrival, which pushed the schema names — the thing the page is for — off the

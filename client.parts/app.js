@@ -3867,6 +3867,34 @@ function groupTables(tables) {
           /* older shells may not expose selectPanel; staying on the panel is fine */
         }
       }
+      /* The standalone page is a second server on a second port, started by the
+         host on demand. The panel asks for its address and then opens it; the
+         route answers with the same address on a second click, so this never
+         starts a duplicate. */
+      const [webUiBusy, setWebUiBusy] = React.useState(false)
+      const [webUiError, setWebUiError] = React.useState(null)
+      const openStandaloneUi = async () => {
+        setWebUiBusy(true)
+        setWebUiError(null)
+        try {
+          const data = await apiPost('/ui/start', {})
+          if (!data || data.ok === false || !data.url) {
+            setWebUiError(
+              fmt(t('header.webUiFailed'), {
+                reason: messageOf(data, 200),
+              }),
+            )
+            return
+          }
+          /* The host already asked the OS browser to open it; this window is
+             only a fallback for the case where that did not happen. */
+          if (data.opened !== true) window.open(data.url, '_blank', 'noreferrer')
+        } catch (error) {
+          setWebUiError(fmt(t('header.webUiFailed'), { reason: messageOf(error.payload, 500) }))
+        } finally {
+          setWebUiBusy(false)
+        }
+      }
       const AUDIT_PAGE = 12
       /* How much of a running install the page shows: the tail is what matters
          (pip's last word is the reason), and an unbounded log would push the
@@ -3981,10 +4009,10 @@ function groupTables(tables) {
          from the list page's `selected`: that one feeds bulk operations on the
          sources, and a share should not inherit a half-made batch. */
       const [dsPicked, setDsPicked] = React.useState([])
-      /* The passphrase the file's passwords are sealed under. Typed twice — once
-         to write a file, once to open one — and never stored: it exists in this
-         box, in the request body, and nowhere else. */
-      const [dsPassphrase, setDsPassphrase] = React.useState('')
+      /* What the picker is narrowed to. Kept beside the pick itself because the
+         two answer one question — "which sources does this file carry" — and the
+         tick-all button has to know which rows are on screen to mean anything. */
+      const [dsQuery, setDsQuery] = React.useState('')
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -5205,13 +5233,15 @@ function groupTables(tables) {
         setDsError(null)
         setDsNotice(null)
         try {
-          /* The route takes the ids it should carry and the passphrase to seal
-             their passwords with; sending none of the latter writes a file with
-             the settings alone, which is still a useful thing to hand over. */
+          /* The file carries the passwords in the clear: this is a hand-over
+             between two machines the reader already trusts, and a sealed file
+             only moved the problem to "now tell them the passphrase some other
+             way". The route takes the ids it should carry and a `plaintext`
+             switch; sending no ids still means the whole registry. */
           const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
           const data = await apiPost('/datasources/export', {
             ids: wanted,
-            passphrase: dsPassphrase,
+            plaintext: true,
           })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
@@ -5227,11 +5257,7 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setDsNotice(
-            `${fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length })} ${
-              bundle.vault ? t('dsshare.exportSealed') : t('dsshare.exportPlain')
-            }`,
-          )
+          setDsNotice(fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length }))
         } catch (error) {
           setDsError(dsFailureOf(error))
         } finally {
@@ -5264,12 +5290,12 @@ function groupTables(tables) {
         setDsNotice(null)
         setDsPreview(null)
         try {
-          /* The passphrase is what opens the file's vault; a file that carries
-             one without being opened here answers 400 with a code the panel
-             turns into "type the passphrase". */
+          /* A file this panel wrote carries its passwords in the clear, so
+             opening it needs nothing typed. A file sealed by an older version
+             cannot be opened here at all; the route answers 400 with a code, and
+             the sentence it becomes says so. */
           const data = await apiPost('/datasources/bundle/preview', {
             ...dsBundle,
-            passphrase: dsPassphrase,
           })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
@@ -5289,7 +5315,6 @@ function groupTables(tables) {
         try {
           const data = await apiPost('/datasources/bundle/import', {
             ...dsBundle,
-            passphrase: dsPassphrase,
             fingerprint: dsPreview && dsPreview.fingerprint,
           })
           if (!data || data.ok === false) {
@@ -7434,29 +7459,18 @@ function groupTables(tables) {
          export into a 400 (`unknown datasource`), so the pick is filtered
          against the registry the page is showing. */
       const dsPickValid = dsPicked.filter((id) => sources.some((source) => source.id === id))
+      /* The picker narrows with the same matcher the SQL page uses: name, id,
+         kind and group, never the target — a hit on something the row does not
+         show reads as a wrong match. */
+      const dsShown = sources.filter((source) => pickMatches(source, dsQuery))
+      const dsShownIds = dsShown.map((source) => source.id)
+      const dsAllShownTicked = dsShownIds.length > 0 && dsShownIds.every((id) => dsPickValid.includes(id))
+      const dsAnyShownTicked = dsShownIds.some((id) => dsPickValid.includes(id))
       const renderDatasourceShare = () =>
         h(
           Card,
           { title: t('dsshare.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('dsshare.hint')),
-          /* One field for both directions: the same passphrase seals a file on
-             the way out and opens one on the way in. It is a password input so a
-             shared screen does not spell it, and `autocomplete="new-password"`
-             keeps a browser from filing it under this page's login. */
-          h(
-            'label',
-            { className: 'dbmcp-cell' },
-            h('span', { className: 'dbmcp-label' }, t('dsshare.passphraseLabel')),
-            TextInput({
-              type: 'password',
-              value: dsPassphrase,
-              autoComplete: 'new-password',
-              placeholder: t('dsshare.passphrasePlaceholder'),
-              disabled: dsBusy,
-              onChange: (value) => setDsPassphrase(value),
-            }),
-            h('p', { className: 'dbmcp-hint' }, t('dsshare.passphraseHint')),
-          ),
           h(
             'div',
             { className: 'dbmcp-inline' },
@@ -7483,33 +7497,56 @@ function groupTables(tables) {
                   'div',
                   { className: 'dbmcp-inline' },
                   h('span', { className: 'dbmcp-label' }, t('dsshare.pickHint')),
+                  /* Tick-all means "the rows on screen": a search that narrowed
+                     the list to three must not quietly tick the other twenty
+                     behind it. */
                   h(
                     'button',
                     {
                       type: 'button',
                       className: 'dbmcp-btn is-small is-plain',
-                      disabled: dsBusy || dsPickValid.length === sources.length,
-                      onClick: () => setDsPicked(sources.map((source) => source.id)),
+                      disabled: dsBusy || dsShownIds.length === 0 || dsAllShownTicked,
+                      onClick: () =>
+                        setDsPicked((prev) => [...prev, ...dsShownIds.filter((id) => !prev.includes(id))]),
                     },
                     t('dsshare.pickAll'),
                   ),
-                  dsPickValid.length
+                  dsAnyShownTicked
                     ? h(
                         'button',
                         {
                           type: 'button',
                           className: 'dbmcp-btn is-small is-plain',
                           disabled: dsBusy,
-                          onClick: () => setDsPicked([]),
+                          onClick: () =>
+                            setDsPicked((prev) => prev.filter((id) => !dsShownIds.includes(id))),
                         },
                         t('dsshare.pickNone'),
                       )
                     : null,
                 ),
+                /* The search box only earns its place once the list is long
+                   enough to scroll; below that it is one more control to skip. */
+                sources.length > 1
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-inline dbmcp-pick-search' },
+                      h('input', {
+                        className: 'dbmcp-input dbmcp-pick-find',
+                        type: 'search',
+                        spellCheck: false,
+                        placeholder: t('dsshare.pickFind'),
+                        'aria-label': t('dsshare.pickFindLabel'),
+                        value: dsQuery,
+                        disabled: dsBusy,
+                        onChange: (event) => setDsQuery(event.target.value),
+                      }),
+                    )
+                  : null,
                 h(
                   'ul',
                   { className: 'dbmcp-list dbmcp-pick-list' },
-                  sources.map((source) => {
+                  dsShown.map((source) => {
                     const checked = dsPickValid.includes(source.id)
                     return h(
                       'li',
@@ -7534,6 +7571,11 @@ function groupTables(tables) {
                     )
                   }),
                 ),
+                /* A search that matches nothing must say so; an empty box looks
+                   like a registry that lost its sources. */
+                dsShown.length === 0
+                  ? h('p', { className: 'dbmcp-hint' }, t('dsshare.pickFindEmpty'))
+                  : null,
               )
             : null,
           h(
@@ -7614,7 +7656,11 @@ function groupTables(tables) {
                 h(
                   'p',
                   { className: 'dbmcp-hint' },
-                  dsPreview.sealed ? t('dsshare.opened') : t('dsshare.noVault'),
+                  dsPreview.sealed
+                    ? t('dsshare.opened')
+                    : (dsPreview.sources || []).some((source) => source.hasPassword)
+                      ? t('dsshare.plainSecrets')
+                      : t('dsshare.noVault'),
                 ),
                 (dsPreview.sources || []).map((source, index) =>
                   h(
@@ -11432,6 +11478,25 @@ function groupTables(tables) {
             t('header.docs'),
             h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
           ),
+          /* Only inside DSH: standalone the page already IS this, and the route
+             that starts one refuses there. A button rather than a link because
+             it asks the host to start a server and only then has an address —
+             and the docs anchor is the one anchor this masthead is allowed. */
+          standalone
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-docs dbmcp-webui',
+                  title: t('header.webUiHint'),
+                  disabled: webUiBusy,
+                  onClick: () => void openStandaloneUi(),
+                },
+                webUiBusy ? t('header.webUiBusy') : t('header.webUi'),
+                h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
+              ),
+          webUiError ? h('span', { className: 'dbmcp-hint is-error' }, webUiError) : null,
           h(
             'span',
             { className: 'dbmcp-pill' },

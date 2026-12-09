@@ -34,6 +34,8 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
 | `POST /datasources/reorder` | rewrite the row order given `ids`; sources it does not name keep their place at the end. An id no source carries is refused with `400 unknown datasources: …` rather than silently skipped |
+| `POST /datasources/export` · `POST /datasources/bundle/preview` · `POST /datasources/bundle/import` | the data-source file: `{ ids, plaintext?, passphrase? }` out, `{ bundle }` in. `plaintext: true` writes each saved password onto its own entry in the clear; without it the file carries the settings alone (a passphrase still seals them into a `vault` section for a caller that asks for one). `GET /datasources/export` is the same read with no body and no passwords |
+| `POST /ui/start` | start the standalone page on its own port and return its address (`{ url, opened, reused }`); a second call reopens the same server rather than starting another. DSH only: standalone answers `404 dsh_only` |
 | `POST /groups/save` · `POST /groups/delete` | create, rename (`from`) or delete a group |
 | `POST /dbeaver/import` | copy selected DBeaver connections into the registry |
 | `POST /mcp/start` · `POST /mcp/restart` | start or restart the Python MCP server |
@@ -102,8 +104,8 @@ purpose:
 - **`Host` must match exactly.** Anything other than `127.0.0.1:<port>` is `421`.
 - **The routes that exist only because DSH has agents answer `404` with
   `code: "dsh_only"`:** `GET`/`POST` on `/scopes`, `/scopes/delete`, `/scopes/clear`,
-  `/http/start`, `/http/stop` and `/http/status`. `POST /clients/configure` refuses
-  `transport: "http"` with `400 dsh_only` and treats the transport as `stdio`.
+  `/http/start`, `/http/stop`, `/http/status` and `/ui/start`. `POST /clients/configure`
+  refuses `transport: "http"` with `400 dsh_only` and treats the transport as `stdio`.
   `GET /health` reports `standalone: true` so one build of the page can draw both.
 
 Everything else — sources, groups, the importer, the schema, the audit, the relation

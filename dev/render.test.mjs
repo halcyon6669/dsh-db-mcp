@@ -1355,22 +1355,29 @@ check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(s
 // fingerprint and its own preview/confirm state. It must not ride on the graph
 // preview — a graph bundle has no idea what a connection setting is.
 check('datasource share: a second card lives on the Share tab', /const renderDatasourceShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderDatasourceShare\(\)/.test(source))
-// The passphrase goes in a POST body, never in a query string: a URL ends up in
-// logs and history, and the whole point of the passphrase is that the file it
-// seals is safe to send.
-check('datasource share: export posts the passphrase and saves what comes back', /apiPost\('\/datasources\/export', \{[\s\S]{0,120}?passphrase: dsPassphrase/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
+// The export carries the passwords in the clear, so there is no passphrase to
+// put in a body any more: the switch says so and the file is what it says.
+check('datasource share: export asks for a plaintext file and saves what comes back', /apiPost\('\/datasources\/export', \{[\s\S]{0,160}?plaintext: true/.test(source) && !/passphrase: dsPassphrase/.test(source) && /db-mcp-datasources-\$\{Date\.now\(\)\}\.json/.test(source))
 // The export carries only what was ticked. An untick sends an empty list,
 // which the host reads as "the whole registry" — the behaviour from before the
 // picker existed, so a reader who wants everything never has to tick a box.
 check('datasource share: a tick narrows the export to what was picked', /const \[dsPicked, setDsPicked\] = React\.useState\(\[\]\)/.test(source) && /const wanted = dsPicked\.filter\(\(id\) => sources\.some/.test(source) && /ids: wanted/.test(source) && /dsshare\.pickCount/.test(source))
-check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', \{[\s\S]{0,160}?passphrase: dsPassphrase/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
+check('datasource share: a chosen file is previewed before import', /apiPost\('\/datasources\/bundle\/preview', \{/.test(source) && /apiPost\('\/datasources\/bundle\/import', \{/.test(source) && /fingerprint: dsPreview && dsPreview\.fingerprint/.test(source))
 check('datasource share: the preview reports new, updated and unchanged', /dsshare\.previewCounts/.test(source) && /dsPreview\.plan && dsPreview\.plan\.new/.test(source))
 check('datasource share: a password hint is shown when the file expects one', /dsshare\.needsPassword/.test(source) && /data\.needsPassword \|\| \[\]/.test(source))
 check('datasource share: a password that came with the file is reported as saved', /dsshare\.savedPassword/.test(source) && /data\.withPassword \|\| \[\]/.test(source))
 check('datasource share: the preview marks a password the file carries', /dsshare\.hasPassword/.test(source) && /source\.hasPassword \?/.test(source))
-// A sealed file says so: the preview reports whether the passphrase opened a
-// vault, so "no password in here" and "the file is locked" never look alike.
-check('datasource share: the passphrase field and the vault state are on screen', /dsshare\.passphraseLabel/.test(source) && /type: 'password'/.test(source) && /dsPreview\.sealed \?/.test(source) && /t\('dsshare\.opened'\)/.test(source) && /t\('dsshare\.noVault'\)/.test(source))
+// No passphrase box is left on the page: the export always carries the
+// passwords in the clear, so a field that seals them would be a lie. A file
+// sealed by an older version still reports that it is locked rather than
+// pretending it is empty, and that state stays on screen.
+check('datasource share: no passphrase field is left, and a locked file still says so', !/dsPassphrase/.test(source) && !/dsshare\.passphrase/.test(source) && /dsPreview\.sealed\s*\?/.test(source) && /t\('dsshare\.opened'\)/.test(source) && /t\('dsshare\.noVault'\)/.test(source) && /t\('dsshare\.plainSecrets'\)/.test(source))
+// The picker narrows to what the search shows: "tick all" and "tick none" act on
+// the visible rows, so a reader who filtered to three of twenty ticks three.
+check('datasource share: the picker searches and ticks only what it shows', /const dsShown = sources\.filter\(\(source\) => pickMatches\(source, dsQuery\)\)/.test(source) && /dsShownIds\.filter\(\(id\) => !prev\.includes\(id\)\)/.test(source) && /prev\.filter\(\(id\) => !dsShownIds\.includes\(id\)\)/.test(source) && /dsshare\.pickFindEmpty/.test(source) && /dsShown\.map\(/.test(source))
+// A page of its own is a button, not a link: it asks the host to start one and
+// only then has an address. The docs anchor stays the one anchor up here.
+check('masthead: a Web UI button starts the standalone page, left of the status pill', /className: 'dbmcp-docs dbmcp-webui'/.test(source) && /apiPost\('\/ui\/start'/.test(source) && /standalone\s*\?\s*null/.test(source) && /t\('header\.webUi'\)/.test(source))
 // A bundle refusal puts its code beside the message, not inside it, so the
 // sentence can be translated while the backend's English stays as the detail.
 check('datasource share: a bundle refusal is translated by its code', /code: \(data && data\.code\) \|\| ''/.test(source) && /dsFailureOf\(error\)/.test(source) && /'code\.passphraseRequired'/.test(source) && /'code\.passphraseRejected'/.test(source))

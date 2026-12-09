@@ -96,8 +96,9 @@ If the sidebar entry disappears after a restart, see
 
 ## The panel
 
-Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, and
-the connection and version pills. Below the masthead, twelve tabs:
+Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title, a
+**Web UI** button, and the connection and version pills. Below the masthead, twelve
+tabs:
 
 | Tab | What it does |
 | ---- | ------------ |
@@ -112,10 +113,17 @@ the connection and version pills. Below the masthead, twelve tabs:
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
-| Share | move a graph — the joins and its scenes — or the data-source list itself to another machine, as a file with no passwords in the clear |
+| Share | move a graph — the joins and its scenes — or the data-source list itself to another machine; the graph file carries no passwords, the data-source file carries the saved ones in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
 the masthead and tabs stay put, and every earlier step is still a tab away.
+
+**Web UI** opens the same page on its own port, in a new browser tab — the whole
+area instead of the side panel, with no DSH around it. It exists only inside DSH:
+standalone, the page already is that, so the button is not drawn. The host starts
+the server on the first click and hands back the address (a second click reopens
+the same one rather than starting a duplicate), and the server closes itself when
+it sits idle.
 
 The list opens with a status strip: whether the MCP bridge is up, the total number of
 sources, how many probed healthy, and which ones failed (with their names), with the
@@ -538,31 +546,28 @@ connection details or result rows, so it is safe to paste into a ticket.
 
 The second card on the **Share** page moves the data-source list itself — the
 hosts, ports, database names and read-only flags, together with the passwords
-this machine has saved. Type a passphrase and those passwords travel sealed
-under it; the file holds no password in the clear and no key at all, so it can
-go wherever a file can go while the passphrase goes another way. It is
-configuration distribution: an HTTP endpoint already shares the same live
-registry with MCP clients at runtime; a file copies the settings to another
-machine.
+this machine has saved. Those passwords travel **in the clear**: no passphrase is
+typed and no section of the file is sealed. Treat the file the way you would treat
+a password, because that is what it carries. It is configuration distribution: an
+HTTP endpoint already shares the same live registry with MCP clients at runtime; a
+file copies the settings to another machine.
 
-- **The passphrase** is what the file is sealed with. It is never written to
-  disk and never stored on either side — pass it to the other person by some
-  other route than the file. Leave it empty and the file carries the settings
-  alone, which is still a useful thing to hand over.
 - **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
   fingerprint. The fingerprint covers the endpoints and accounts, not the graph
-  edges, so a graph bundle cannot be mistaken for a datasource bundle. With a
-  passphrase, the passwords sit in one sealed section at the end of the file;
-  one whose saved password no longer decrypts simply has none to give, and the
-  file still lists the rest. Tick the sources under **Or tick the ones this file
-  should carry** first and the file holds only those; tick nothing and it holds
-  the whole list, as before.
-- To import, type the passphrase the file was sealed with, press **Choose a
-  datasource file…**, then **Preview changes**. The preview is read-only: it
-  matches sources by endpoint and account (names do not matter), reports how
-  many would be added, updated or left unchanged, and says which sources the file
-  opened a password for rather than printing it. A sealed file without its
-  passphrase is refused, and so is a wrong one; neither touches the registry.
+  edges, so a graph bundle cannot be mistaken for a datasource bundle. Each source
+  carries its saved password on its own entry; one whose saved password no longer
+  decrypts on this machine simply has none to give, and the file still lists the
+  rest. Tick the sources under **Or tick the ones this file should carry** first
+  and the file holds only those; tick nothing and it holds the whole list, as
+  before. A search box beside **Tick all** narrows that list, and both tick
+  buttons act on the rows on screen — narrowing to three sources and pressing
+  **Tick all** ticks three, leaving the rest of the list as it was.
+- To import, press **Choose a datasource file…**, then **Preview changes**. The
+  preview is read-only: it matches sources by endpoint and account (names do not
+  matter), reports how many would be added, updated or left unchanged, and says
+  which sources the file brought a password for rather than printing it. A file
+  sealed by an older version of this plugin cannot be opened here at all — it
+  answers that it is locked — and nothing about it touches the registry.
 - **Import for real** applies the preview under a lock. If the file changed since
   the preview, the import is refused and you must preview again. A password that
   came with the file is saved on this machine, sealed like any other, so the

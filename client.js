@@ -434,27 +434,26 @@ window.__ModuleLoader__.load({
         'tab.audit': 'Audit log',
         'tab.share': 'Share',
         'dsshare.title': 'Share data sources',
-        'dsshare.hint': 'Export the data-source list as one JSON file. Type a passphrase and the saved passwords travel with it, sealed under that passphrase — the file itself holds no password and no key, so it is safe to send the way you would send any other file. Whoever imports it types the same passphrase. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
-        'dsshare.passphraseLabel': 'Passphrase for the passwords',
-        'dsshare.passphrasePlaceholder': 'Type a passphrase — leave it empty to export the settings alone',
-        'dsshare.passphraseHint': 'The same passphrase seals a file on the way out and opens one on the way in. It is never written to disk and never leaves this request; pass it to the other person some other way than the file.',
+        'dsshare.hint': 'Export the data-source list as one JSON file. The saved passwords travel with it in the clear, so hand the file over the way you would hand over a password. This distributes configuration; an HTTP endpoint already shares the same live registry with MCP clients at runtime.',
         'dsshare.count': '{n} source(s) in this list.',
         'dsshare.pickHint': 'Or tick the ones this file should carry',
         'dsshare.pickAll': 'Tick all',
         'dsshare.pickNone': 'Tick none',
         'dsshare.pickCount': '{n} of {total} ticked — only these will be exported.',
+        'dsshare.pickFind': 'Find a source',
+        'dsshare.pickFindLabel': 'Find a source to tick',
+        'dsshare.pickFindEmpty': 'No source matches that search.',
         'dsshare.export': 'Export the list',
-        'dsshare.exportDone': 'Datasource file downloaded — {n} source(s).',
-        'dsshare.exportSealed': 'The passwords in it are sealed under your passphrase.',
-        'dsshare.exportPlain': 'It carries the settings only — no passwords.',
+        'dsshare.exportDone': 'Datasource file downloaded — {n} source(s), passwords included.',
         'dsshare.importLabel': 'A datasource file to import',
         'dsshare.chooseFile': 'Choose a datasource file…',
         'dsshare.notJson': 'That file is not a JSON object.',
         'dsshare.previewCounts': 'Would add {fresh}, update {changed}, leave {same} unchanged.',
         'dsshare.opened': 'The file is sealed, and your passphrase opened it.',
+        'dsshare.plainSecrets': 'The file carries the passwords in the clear.',
         'dsshare.noVault': 'The file carries no passwords.',
         'dsshare.hasSecret': 'needs a password typed in locally',
-        'dsshare.hasPassword': 'its password came with the file, sealed',
+        'dsshare.hasPassword': 'its password came with the file, in the clear',
         'dsshare.importDone': 'Imported — {imported} added, {updated} updated.',
         'dsshare.savedPassword': 'Saved the password the file carried for: {names}.',
         'dsshare.needsPassword': 'Type a password locally for: {names}.',
@@ -853,6 +852,10 @@ window.__ModuleLoader__.load({
         'header.backToChat': 'Back to chat',
         'header.docs': 'Docs',
         'header.docsHint': 'Open the online documentation in your browser',
+        'header.webUi': 'Web UI',
+        'header.webUiHint': 'Open this panel as a page of its own, in a new browser tab',
+        'header.webUiBusy': 'Starting the page…',
+        'header.webUiFailed': 'The standalone page did not start: {reason}',
         'form.group': 'Group',
         'form.groupHint': 'Sources sharing a group are listed together',
         'group.unassigned': 'Ungrouped',
@@ -1317,27 +1320,26 @@ window.__ModuleLoader__.load({
         'tab.audit': '审计日志',
         'tab.share': '分享',
         'dsshare.title': '分享数据源列表',
-        'dsshare.hint': '把数据源列表导出成一个 JSON 文件。填一个口令，已保存的口令就跟着一起走，用这个口令加密——文件里既没有明文口令也没有密钥，可以像普通文件一样传过去。导入的人填同一个口令。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
-        'dsshare.passphraseLabel': '给口令加密用的短语',
-        'dsshare.passphrasePlaceholder': '填一个口令短语——留空就只导出配置',
-        'dsshare.passphraseHint': '同一个口令短语：导出时用来加密，导入时用来解开。它不会写到磁盘上，也不会留在请求之外；请用别的方式告诉对方，别和文件一起发。',
+        'dsshare.hint': '把数据源列表导出成一个 JSON 文件。已保存的口令会以明文跟着一起走，所以这个文件要当成口令一样交给别人。这是配置分发；HTTP 端点已经让 MCP 客户端在运行时共享同一份注册表，两者互补。',
         'dsshare.count': '当前列表有 {n} 个数据源。',
         'dsshare.pickHint': '或者勾选这次要带走的',
         'dsshare.pickAll': '全选',
         'dsshare.pickNone': '取消全选',
         'dsshare.pickCount': '已勾选 {n} / {total} 个——只导出这些。',
+        'dsshare.pickFind': '查找数据源',
+        'dsshare.pickFindLabel': '查找要勾选的数据源',
+        'dsshare.pickFindEmpty': '没有匹配这个搜索的数据源。',
         'dsshare.export': '导出列表',
-        'dsshare.exportDone': '数据源文件已下载——{n} 个数据源。',
-        'dsshare.exportSealed': '里面的口令已用你的短语加密。',
-        'dsshare.exportPlain': '文件里只有配置，没有口令。',
+        'dsshare.exportDone': '数据源文件已下载——{n} 个数据源，含口令。',
         'dsshare.importLabel': '要导入的数据源文件',
         'dsshare.chooseFile': '选择数据源文件……',
         'dsshare.notJson': '这个文件不是 JSON 对象。',
         'dsshare.previewCounts': '将新增 {fresh}、更新 {changed}、保持 {same} 不变。',
         'dsshare.opened': '文件是加密的，你的短语已经把它打开了。',
+        'dsshare.plainSecrets': '文件里的口令是明文。',
         'dsshare.noVault': '这个文件没有带口令。',
         'dsshare.hasSecret': '需要在本地补口令',
-        'dsshare.hasPassword': '文件里带着口令，已密封',
+        'dsshare.hasPassword': '文件里带着口令，明文',
         'dsshare.importDone': '已导入——新增 {imported}、更新 {updated}。',
         'dsshare.savedPassword': '已保存文件带来的口令：{names}。',
         'dsshare.needsPassword': '请为这些数据源在本地补口令：{names}。',
@@ -1736,6 +1738,10 @@ window.__ModuleLoader__.load({
         'header.backToChat': '返回会话',
         'header.docs': '在线文档',
         'header.docsHint': '在浏览器里打开在线文档',
+        'header.webUi': 'Web UI',
+        'header.webUiHint': '在浏览器新标签页里把这个面板当作独立页面打开',
+        'header.webUiBusy': '正在启动页面……',
+        'header.webUiFailed': '独立页面没能启动：{reason}',
         'form.group': '分组',
         'form.groupHint': '同一分组的数据源会列在一起',
         'group.unassigned': '未分组',
@@ -9213,6 +9219,34 @@ function groupTables(tables) {
           /* older shells may not expose selectPanel; staying on the panel is fine */
         }
       }
+      /* The standalone page is a second server on a second port, started by the
+         host on demand. The panel asks for its address and then opens it; the
+         route answers with the same address on a second click, so this never
+         starts a duplicate. */
+      const [webUiBusy, setWebUiBusy] = React.useState(false)
+      const [webUiError, setWebUiError] = React.useState(null)
+      const openStandaloneUi = async () => {
+        setWebUiBusy(true)
+        setWebUiError(null)
+        try {
+          const data = await apiPost('/ui/start', {})
+          if (!data || data.ok === false || !data.url) {
+            setWebUiError(
+              fmt(t('header.webUiFailed'), {
+                reason: messageOf(data, 200),
+              }),
+            )
+            return
+          }
+          /* The host already asked the OS browser to open it; this window is
+             only a fallback for the case where that did not happen. */
+          if (data.opened !== true) window.open(data.url, '_blank', 'noreferrer')
+        } catch (error) {
+          setWebUiError(fmt(t('header.webUiFailed'), { reason: messageOf(error.payload, 500) }))
+        } finally {
+          setWebUiBusy(false)
+        }
+      }
       const AUDIT_PAGE = 12
       /* How much of a running install the page shows: the tail is what matters
          (pip's last word is the reason), and an unbounded log would push the
@@ -9327,10 +9361,10 @@ function groupTables(tables) {
          from the list page's `selected`: that one feeds bulk operations on the
          sources, and a share should not inherit a half-made batch. */
       const [dsPicked, setDsPicked] = React.useState([])
-      /* The passphrase the file's passwords are sealed under. Typed twice — once
-         to write a file, once to open one — and never stored: it exists in this
-         box, in the request body, and nowhere else. */
-      const [dsPassphrase, setDsPassphrase] = React.useState('')
+      /* What the picker is narrowed to. Kept beside the pick itself because the
+         two answer one question — "which sources does this file carry" — and the
+         tick-all button has to know which rows are on screen to mean anything. */
+      const [dsQuery, setDsQuery] = React.useState('')
       /* The trace form is remembered field by field, not as a whole: the value
          and the datasource are what a reader re-types most often. */
       const [traceValue, setTraceValue] = React.useState(() => String(savedPanel.traceValue || ''))
@@ -10551,13 +10585,15 @@ function groupTables(tables) {
         setDsError(null)
         setDsNotice(null)
         try {
-          /* The route takes the ids it should carry and the passphrase to seal
-             their passwords with; sending none of the latter writes a file with
-             the settings alone, which is still a useful thing to hand over. */
+          /* The file carries the passwords in the clear: this is a hand-over
+             between two machines the reader already trusts, and a sealed file
+             only moved the problem to "now tell them the passphrase some other
+             way". The route takes the ids it should carry and a `plaintext`
+             switch; sending no ids still means the whole registry. */
           const wanted = dsPicked.filter((id) => sources.some((source) => source.id === id))
           const data = await apiPost('/datasources/export', {
             ids: wanted,
-            passphrase: dsPassphrase,
+            plaintext: true,
           })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
@@ -10573,11 +10609,7 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setDsNotice(
-            `${fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length })} ${
-              bundle.vault ? t('dsshare.exportSealed') : t('dsshare.exportPlain')
-            }`,
-          )
+          setDsNotice(fmt(t('dsshare.exportDone'), { n: (bundle.sources || []).length }))
         } catch (error) {
           setDsError(dsFailureOf(error))
         } finally {
@@ -10610,12 +10642,12 @@ function groupTables(tables) {
         setDsNotice(null)
         setDsPreview(null)
         try {
-          /* The passphrase is what opens the file's vault; a file that carries
-             one without being opened here answers 400 with a code the panel
-             turns into "type the passphrase". */
+          /* A file this panel wrote carries its passwords in the clear, so
+             opening it needs nothing typed. A file sealed by an older version
+             cannot be opened here at all; the route answers 400 with a code, and
+             the sentence it becomes says so. */
           const data = await apiPost('/datasources/bundle/preview', {
             ...dsBundle,
-            passphrase: dsPassphrase,
           })
           if (!data || data.ok === false) {
             setDsError(dsFailure(data))
@@ -10635,7 +10667,6 @@ function groupTables(tables) {
         try {
           const data = await apiPost('/datasources/bundle/import', {
             ...dsBundle,
-            passphrase: dsPassphrase,
             fingerprint: dsPreview && dsPreview.fingerprint,
           })
           if (!data || data.ok === false) {
@@ -12780,29 +12811,18 @@ function groupTables(tables) {
          export into a 400 (`unknown datasource`), so the pick is filtered
          against the registry the page is showing. */
       const dsPickValid = dsPicked.filter((id) => sources.some((source) => source.id === id))
+      /* The picker narrows with the same matcher the SQL page uses: name, id,
+         kind and group, never the target — a hit on something the row does not
+         show reads as a wrong match. */
+      const dsShown = sources.filter((source) => pickMatches(source, dsQuery))
+      const dsShownIds = dsShown.map((source) => source.id)
+      const dsAllShownTicked = dsShownIds.length > 0 && dsShownIds.every((id) => dsPickValid.includes(id))
+      const dsAnyShownTicked = dsShownIds.some((id) => dsPickValid.includes(id))
       const renderDatasourceShare = () =>
         h(
           Card,
           { title: t('dsshare.title'), className: 'is-share' },
           h('p', { className: 'dbmcp-hint' }, t('dsshare.hint')),
-          /* One field for both directions: the same passphrase seals a file on
-             the way out and opens one on the way in. It is a password input so a
-             shared screen does not spell it, and `autocomplete="new-password"`
-             keeps a browser from filing it under this page's login. */
-          h(
-            'label',
-            { className: 'dbmcp-cell' },
-            h('span', { className: 'dbmcp-label' }, t('dsshare.passphraseLabel')),
-            TextInput({
-              type: 'password',
-              value: dsPassphrase,
-              autoComplete: 'new-password',
-              placeholder: t('dsshare.passphrasePlaceholder'),
-              disabled: dsBusy,
-              onChange: (value) => setDsPassphrase(value),
-            }),
-            h('p', { className: 'dbmcp-hint' }, t('dsshare.passphraseHint')),
-          ),
           h(
             'div',
             { className: 'dbmcp-inline' },
@@ -12829,33 +12849,56 @@ function groupTables(tables) {
                   'div',
                   { className: 'dbmcp-inline' },
                   h('span', { className: 'dbmcp-label' }, t('dsshare.pickHint')),
+                  /* Tick-all means "the rows on screen": a search that narrowed
+                     the list to three must not quietly tick the other twenty
+                     behind it. */
                   h(
                     'button',
                     {
                       type: 'button',
                       className: 'dbmcp-btn is-small is-plain',
-                      disabled: dsBusy || dsPickValid.length === sources.length,
-                      onClick: () => setDsPicked(sources.map((source) => source.id)),
+                      disabled: dsBusy || dsShownIds.length === 0 || dsAllShownTicked,
+                      onClick: () =>
+                        setDsPicked((prev) => [...prev, ...dsShownIds.filter((id) => !prev.includes(id))]),
                     },
                     t('dsshare.pickAll'),
                   ),
-                  dsPickValid.length
+                  dsAnyShownTicked
                     ? h(
                         'button',
                         {
                           type: 'button',
                           className: 'dbmcp-btn is-small is-plain',
                           disabled: dsBusy,
-                          onClick: () => setDsPicked([]),
+                          onClick: () =>
+                            setDsPicked((prev) => prev.filter((id) => !dsShownIds.includes(id))),
                         },
                         t('dsshare.pickNone'),
                       )
                     : null,
                 ),
+                /* The search box only earns its place once the list is long
+                   enough to scroll; below that it is one more control to skip. */
+                sources.length > 1
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-inline dbmcp-pick-search' },
+                      h('input', {
+                        className: 'dbmcp-input dbmcp-pick-find',
+                        type: 'search',
+                        spellCheck: false,
+                        placeholder: t('dsshare.pickFind'),
+                        'aria-label': t('dsshare.pickFindLabel'),
+                        value: dsQuery,
+                        disabled: dsBusy,
+                        onChange: (event) => setDsQuery(event.target.value),
+                      }),
+                    )
+                  : null,
                 h(
                   'ul',
                   { className: 'dbmcp-list dbmcp-pick-list' },
-                  sources.map((source) => {
+                  dsShown.map((source) => {
                     const checked = dsPickValid.includes(source.id)
                     return h(
                       'li',
@@ -12880,6 +12923,11 @@ function groupTables(tables) {
                     )
                   }),
                 ),
+                /* A search that matches nothing must say so; an empty box looks
+                   like a registry that lost its sources. */
+                dsShown.length === 0
+                  ? h('p', { className: 'dbmcp-hint' }, t('dsshare.pickFindEmpty'))
+                  : null,
               )
             : null,
           h(
@@ -12960,7 +13008,11 @@ function groupTables(tables) {
                 h(
                   'p',
                   { className: 'dbmcp-hint' },
-                  dsPreview.sealed ? t('dsshare.opened') : t('dsshare.noVault'),
+                  dsPreview.sealed
+                    ? t('dsshare.opened')
+                    : (dsPreview.sources || []).some((source) => source.hasPassword)
+                      ? t('dsshare.plainSecrets')
+                      : t('dsshare.noVault'),
                 ),
                 (dsPreview.sources || []).map((source, index) =>
                   h(
@@ -16778,6 +16830,25 @@ function groupTables(tables) {
             t('header.docs'),
             h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
           ),
+          /* Only inside DSH: standalone the page already IS this, and the route
+             that starts one refuses there. A button rather than a link because
+             it asks the host to start a server and only then has an address —
+             and the docs anchor is the one anchor this masthead is allowed. */
+          standalone
+            ? null
+            : h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'dbmcp-docs dbmcp-webui',
+                  title: t('header.webUiHint'),
+                  disabled: webUiBusy,
+                  onClick: () => void openStandaloneUi(),
+                },
+                webUiBusy ? t('header.webUiBusy') : t('header.webUi'),
+                h('span', { className: 'dbmcp-docs-arrow', 'aria-hidden': 'true' }, '↗'),
+              ),
+          webUiError ? h('span', { className: 'dbmcp-hint is-error' }, webUiError) : null,
           h(
             'span',
             { className: 'dbmcp-pill' },
