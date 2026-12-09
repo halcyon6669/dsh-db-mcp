@@ -1378,6 +1378,10 @@ check('datasource share: the picker searches and ticks only what it shows', /con
 // A page of its own is a button, not a link: it asks the host to start one and
 // only then has an address. The docs anchor stays the one anchor up here.
 check('masthead: a Web UI button starts the standalone page, left of the status pill', /className: 'dbmcp-docs dbmcp-webui'/.test(source) && /apiPost\('\/ui\/start'/.test(source) && /standalone\s*\?\s*null/.test(source) && /t\('header\.webUi'\)/.test(source))
+// It wears .dbmcp-docs so it matches the docs link, but a <button> brings the
+// platform's chrome: unstyled it drew as a grey box with a 2px outset bevel
+// beside a link with no fill. The reset is what makes the two line up.
+check('masthead: the Web UI button is reset to the docs link\'s plain-ink look', /\.dbmcp-webui\s*\{[^}]*appearance:\s*none/.test(source) && /\.dbmcp-webui\s*\{[^}]*border:\s*0/.test(source) && /\.dbmcp-webui\s*\{[^}]*background:\s*none/.test(source))
 // A bundle refusal puts its code beside the message, not inside it, so the
 // sentence can be translated while the backend's English stays as the detail.
 check('datasource share: a bundle refusal is translated by its code', /code: \(data && data\.code\) \|\| ''/.test(source) && /dsFailureOf\(error\)/.test(source) && /'code\.passphraseRequired'/.test(source) && /'code\.passphraseRejected'/.test(source))

@@ -90,6 +90,33 @@
         line-height: 1;
         opacity: 0.8;
       }
+      /* The Web UI entry wears .dbmcp-docs so it reads as the same plain-ink
+         link, but it is a <button> — the one element this masthead may not turn
+         into an anchor — and a button arrives with the platform's own chrome.
+         Left alone it drew as a grey box with a 2px outset bevel beside a link
+         with no fill and no border. These are the same resets .dbmcp-back uses,
+         spelled out so the two entries match pixel for pixel. */
+      .dbmcp-webui {
+        appearance: none;
+        border: 0;
+        margin: 0;
+        background: none;
+        font: inherit;
+        font-size: 12px;
+        line-height: 1.4;
+        color: var(--dsw-alias-label-secondary);
+        text-align: left;
+        cursor: pointer;
+      }
+      /* Hovering a disabled button must not paint it, or it looks pressable
+         while it is starting the server. The button also carries .dbmcp-docs,
+         whose :hover would otherwise fill it anyway. */
+      .dbmcp-webui:disabled,
+      .dbmcp-webui:disabled:hover {
+        opacity: 0.6;
+        background: none;
+        cursor: progress;
+      }
       /* Seven tabs do not fit a sidebar. They used to be clipped, then they
          scrolled sideways with the bar hidden — which only traded one clipped tab
          for a half-cut pill whenever the active tab was the last one. The row

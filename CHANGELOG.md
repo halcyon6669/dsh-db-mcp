@@ -32,7 +32,11 @@ report of each version in more detail.
   kept, so a second press reopens the same address instead of racing the directory's
   `ui.json` for a second copy. It is not drawn standalone, where the page already is
   that, and `POST /ui/start` answers `404 dsh_only` there. The instance is closed with
-  the Host. (`src/host.js`, `client.parts/app.js`, `client.parts/dict.js`, `client.js`,
+  the Host. It wears the docs link's `.dbmcp-docs` look but is a `<button>`, which
+  arrives with the platform's own chrome — a grey fill and a 2px outset bevel — so
+  `.dbmcp-webui` resets `appearance`, `border` and `background` to nothing and the two
+  entries in the masthead now read as one pair. (`src/host.js`, `client.parts/app.js`,
+  `client.parts/style.js`, `client.parts/dict.js`, `client.js`,
   `dev/render.test.mjs`, `docs/guide.md`, `docs/guide.zh.md`, `docs/reference.md`.)
 
 ### Changed
