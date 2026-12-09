@@ -1821,7 +1821,7 @@ class NoDefaultSchemaReachesTheTools(unittest.TestCase):
         one = self._connection({
             "information_schema.tables": [("sales",)],
             "information_schema.table_constraints": [
-                ("t_order", "id", "t_customer", "id", "fk_order_customer"),
+                ("sales", "t_order", "id", "sales", "t_customer", "id", "fk_order_customer"),
             ],
         })
         self._answer(one)

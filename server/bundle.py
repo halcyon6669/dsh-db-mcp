@@ -541,6 +541,10 @@ def import_bundle(
                     "column": frm["column"],
                     "reason": reason_key,
                 }
+                # A bundle may name the same table in two schemas, so the schema
+                # travels with the entry when there is one to say.
+                if str(frm.get("schema") or "").strip():
+                    entry["schema"] = str(frm["schema"]).strip()
                 if reason_detail:
                     entry["detail"] = reason_detail
                 downgraded.append(entry)
@@ -561,6 +565,8 @@ def import_bundle(
                 "local": local.get("condition"),
                 "incoming": condition,
             })
+            if str(frm.get("schema") or "").strip():
+                conflicts[-1]["schema"] = str(frm["schema"]).strip()
             skipped += 1
             continue
         skipped += 1

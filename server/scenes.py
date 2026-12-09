@@ -52,6 +52,67 @@ def _fold(text) -> str:
     return str(text or "").strip().casefold()
 
 
+def _table_key(text) -> tuple[str, str]:
+    """`sales.customer` as (schema, table), folded; a bare name keeps no schema.
+
+    A scene stores what its author typed, and on a multi-schema source that can be
+    either spelling. Comparing the raw strings made `customer` and `sales.customer`
+    look like two different tables, so a stage or alias written one way was
+    rejected as "outside the scene" when the scene listed the other.
+    """
+    owner, _, bare = str(text or "").strip().rpartition(".")
+    if owner and bare:
+        return (
+            owner.strip().strip('"`[]').casefold(),
+            bare.strip().strip('"`[]').casefold(),
+        )
+    return "", str(text or "").strip().strip('"`[]').casefold()
+
+
+def _same_member(left: tuple[str, str], right: tuple[str, str]) -> bool:
+    """Whether two table keys can be the same table; an unknown schema matches.
+
+    The same rule `tracing._same_table` uses: a name with no schema means
+    "whichever schema holds this table", which is what every scene written before
+    schemas were tracked says.
+    """
+    left_schema, left_table = left
+    right_schema, right_table = right
+    if not left_table or left_table != right_table:
+        return False
+    return not left_schema or not right_schema or left_schema == right_schema
+
+
+def _in_members(table, schema, members) -> bool:
+    """Whether one table reference lands on any table the scene lists."""
+    wanted = _table_key(f"{schema}.{table}" if schema else table)
+    return any(_same_member(wanted, member) for member in members)
+
+
+def _spelled_endpoint(endpoint: dict) -> str:
+    """`sales.customer`, or `customer` for an endpoint with no schema."""
+    owner = str((endpoint or {}).get("schema") or "").strip()
+    table = str((endpoint or {}).get("table") or "").strip()
+    return f"{owner}.{table}" if owner else table
+
+
+def _endpoint_out(endpoint: dict) -> dict:
+    """One join end as reported to a caller: schema only when there is one.
+
+    A single-schema source leaves it out, so the shape callers already know does
+    not grow a null field; a multi-schema one carries it, because `customer`
+    alone would name two different tables.
+    """
+    out = {
+        "table": (endpoint or {}).get("table"),
+        "column": (endpoint or {}).get("column"),
+    }
+    owner = str((endpoint or {}).get("schema") or "").strip()
+    if owner:
+        out["schema"] = owner
+    return out
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -255,6 +316,18 @@ def _stage_list(stages) -> list[dict]:
             "displayColumns": display_columns,
             "statusLabels": status_labels,
         }
+        # A stage names the table a reader is following; when the same name lives
+        # in two schemas it also has to say which one. Accepted as its own field
+        # or as a `sales.customer` table, normalised to a bare name plus schema so
+        # every reader downstream compares the same shape.
+        stage_schema = str(item.get("schema") or "").strip() or None
+        owner, _, bare = table.rpartition(".")
+        if owner and bare:
+            table = bare.strip().strip('"`[]')
+            stage["table"] = table
+            stage_schema = stage_schema or owner.strip().strip('"`[]')
+        if stage_schema:
+            stage["schema"] = stage_schema
         for optional in ("statusColumn", "amountColumn", "timeColumn"):
             value = item.get(optional)
             if value is not None and str(value).strip():
@@ -324,13 +397,27 @@ def _alias_map(aliases) -> dict:
                 )
             table = str(item.get("table") or "").strip()
             column = str(item.get("column") or "").strip()
+            # `sales.customer` is the spelling list_tables hands back, and on a
+            # multi-schema source a bare `customer` does not say which copy the
+            # key lives in. Split it here so the entry is stored one way only.
+            schema = str(item.get("schema") or "").strip()
+            if "." in table:
+                owner, _, rest = table.rpartition(".")
+                owner = owner.strip().strip('"`[]')
+                rest = rest.strip().strip('"`[]')
+                if owner and rest:
+                    table = rest
+                    schema = schema or owner
             if not table or not column:
                 raise store.StoreError(
                     "user_error",
                     f"alias {name} has a column without a table or column name",
                     "give each entry both a table and a column",
                 )
-            entries.append({"table": table, "column": column})
+            entry = {"table": table, "column": column}
+            if schema:
+                entry["schema"] = schema
+            entries.append(entry)
         if not entries:
             raise store.StoreError(
                 "user_error",
@@ -455,39 +542,50 @@ def list_scenes(profile: dict, with_links: bool = True) -> dict:
 def _described(scene: dict, edges: list[dict]) -> dict:
     """One scene plus the confirmed joins among its own members."""
     tables = list(scene.get("tables") or [])
-    members = {_fold(name) for name in tables}
+    # Members are (schema, table) keys, not bare names: a scene may hold
+    # `sales.customer` and `archive.customer` at once, and a join between them is
+    # a join inside the scene, while `sales.customer` alone is not the same member
+    # as the archive copy.
+    members = [_table_key(name) for name in tables]
+    inside = lambda endpoint: _in_members(  # noqa: E731 - one expression, used twice
+        (endpoint or {}).get("table"), (endpoint or {}).get("schema"), members
+    )
     links = []
-    touched = set()
+    touched: list[tuple[str, str]] = []
     for edge in edges:
         if str(edge.get("status") or "") not in LINK_STATUSES:
             continue
         frm = edge.get("from") or {}
         to = edge.get("to") or {}
-        here = _fold(frm.get("table"))
-        there = _fold(to.get("table"))
         # Both ends inside the scene: a join that leaves it is not a statement
         # about how the members relate, and the trace would not walk it anyway.
-        if here not in members or there not in members:
+        if not inside(frm) or not inside(to):
             continue
         links.append(
             {
                 "id": edge.get("id"),
-                "from": {"table": frm.get("table"), "column": frm.get("column")},
-                "to": {"table": to.get("table"), "column": to.get("column")},
+                "from": _endpoint_out(frm),
+                "to": _endpoint_out(to),
                 "status": edge.get("status"),
             }
         )
-        touched.add(here)
-        touched.add(there)
+        touched.append(_table_key(_spelled_endpoint(frm)))
+        touched.append(_table_key(_spelled_endpoint(to)))
     links.sort(
         key=lambda link: (
+            _fold(link["from"].get("schema")),
             _fold(link["from"]["table"]),
             _fold(link["from"]["column"]),
+            _fold(link["to"].get("schema")),
             _fold(link["to"]["table"]),
             _fold(link["to"]["column"]),
         )
     )
-    isolated = [name for name in tables if _fold(name) not in touched]
+    isolated = [
+        name
+        for name, key in zip(tables, members)
+        if not any(_same_member(key, seen) for seen in touched)
+    ]
     # The one cost fact a scene can state without asking the database: how many of
     # its joins point at a table that would be scanned whole. It is read off the
     # edge facts already on disk (index flag, row estimate, recent samples), so
@@ -498,21 +596,26 @@ def _described(scene: dict, edges: list[dict]) -> dict:
     for edge in edges:
         if str(edge.get("status") or "") not in LINK_STATUSES:
             continue
-        if _fold((edge.get("from") or {}).get("table")) not in members:
+        if not inside(edge.get("from")):
             continue
-        if _fold((edge.get("to") or {}).get("table")) not in members:
+        if not inside(edge.get("to")):
             continue
         cost = relations.cost_of(edge)
         if cost.get("needsConfirm"):
-            costly.append(
-                {
-                    "edge": edge.get("id"),
-                    "table": (edge.get("to") or {}).get("table"),
-                    "column": (edge.get("to") or {}).get("column"),
-                    "rowEstimate": cost.get("rowEstimate"),
-                    "reason": relations.why_confirm(edge),
-                }
-            )
+            target = edge.get("to") or {}
+            entry = {
+                "edge": edge.get("id"),
+                "table": target.get("table"),
+                "column": target.get("column"),
+                "rowEstimate": cost.get("rowEstimate"),
+                "reason": relations.why_confirm(edge),
+            }
+            # Same rule as the links: a schema-less source stays as it was, a
+            # multi-schema one names which `customer` this scan would hit.
+            owner = str(target.get("schema") or "").strip()
+            if owner:
+                entry["schema"] = owner
+            costly.append(entry)
     stages = _stage_list(scene.get("stages"))
     aliases = _alias_map(scene.get("aliases"))
     weak = _weak_match_list(scene.get("weakMatch"))
@@ -521,10 +624,9 @@ def _described(scene: dict, edges: list[dict]) -> dict:
     # on a table that is no longer a member, or a weak match whose fromStage is
     # gone. Column-level staleness (the column was dropped) needs a live read and
     # is reported by `describe_aliases`.
-    members = {_fold(name) for name in tables}
     for key, columns in aliases.items():
         for column in columns:
-            column["stale"] = _fold(column["table"]) not in members
+            column["stale"] = not _in_members(column["table"], column.get("schema"), members)
     for match in weak:
         match["stale"] = _fold(match["fromStage"]) not in stage_names
     return {
@@ -571,11 +673,27 @@ def resolve(profile: dict, target) -> dict | None:
     return find(load(profile), text)
 
 
-def table_set(scene: dict | None) -> set[str] | None:
-    """Folded table names of a scene; None means "no scene, the whole graph"."""
+def table_set(scene: dict | None) -> set[tuple[str, str]] | None:
+    """Folded (schema, table) pairs of a scene; None means "no scene, the whole graph".
+
+    The pair, not the bare name: a scene that lists `customer` must not silently
+    claim `archive.customer` as well when both exist. A scene entry written
+    without a schema keeps an empty schema, which `_same_table` treats as
+    "matches any schema" — so an older scene file still resolves.
+    """
     if not scene:
         return None
-    return {str(table).casefold() for table in scene.get("tables") or [] if str(table).strip()}
+    pairs: set[tuple[str, str]] = set()
+    for entry in scene.get("tables") or []:
+        text = str(entry or "").strip()
+        if not text:
+            continue
+        owner, _, rest = text.rpartition(".")
+        if owner and rest:
+            pairs.add((owner.strip().strip('"`[]').casefold(), rest.strip().strip('"`[]').casefold()))
+        else:
+            pairs.add(("", text.casefold()))
+    return pairs
 
 
 def _serialized(function):
@@ -632,8 +750,12 @@ def save_scene(
         stage_update = None
     else:
         stage_update = _stage_list(stages)
-        stage_names = {_fold(stage["table"]) for stage in stage_update}
-        stray = [name for name in stage_names if name not in {_fold(table) for table in chosen}]
+        members = [_table_key(table) for table in chosen]
+        stray = [
+            _fold(f"{stage['schema']}.{stage['table']}" if stage.get("schema") else stage["table"])
+            for stage in stage_update
+            if not _in_members(stage["table"], stage.get("schema"), members)
+        ]
         if stray:
             raise store.StoreError(
                 "user_error",
@@ -649,10 +771,14 @@ def save_scene(
     # make the panel unable to drop the input key, and removing that key would
     # then fail validation as an alias the scene no longer carries.
     input_update = (_input_alias(input_alias) or "") if input_alias is not None else None
-    members = {_fold(table) for table in chosen}
+    members = [_table_key(table) for table in chosen]
     if alias_update:
         for key, columns in alias_update.items():
-            stray = [f"{c['table']}.{c['column']}" for c in columns if _fold(c["table"]) not in members]
+            stray = [
+                f"{c['table']}.{c['column']}"
+                for c in columns
+                if not _in_members(c["table"], c.get("schema"), members)
+            ]
             if stray:
                 raise store.StoreError(
                     "user_error",
@@ -721,7 +847,7 @@ def save_scene(
         weak_now = scene.get("weakMatch") or []
         if weak_now:
             stage_names = {_fold(stage.get("name") or "") for stage in stages_now}
-            members_now = {_fold(table) for table in chosen}
+            members_now = [_table_key(table) for table in chosen]
             for match in weak_now:
                 source = str(match.get("fromStage") or "")
                 if _fold(source) not in stage_names:
@@ -737,11 +863,27 @@ def save_scene(
                         f"weak match target is not table.column: {target}",
                         "write the target as table.column, e.g. t_trans.paid_at",
                     )
-                target_table, _, _ = target.partition(".")
-                if _fold(target_table) not in members_now:
+                # `t_trans.paid_at`, or `sales.t_trans.paid_at` on a multi-schema
+                # source — the same two spellings a stage accepts. Split it the
+                # same way the walker does before comparing it with the members.
+                pieces = [piece.strip() for piece in target.split(".")]
+                if len(pieces) == 2:
+                    target_schema = str(match.get("toSchema") or "").strip() or None
+                    target_table = pieces[0]
+                elif len(pieces) == 3:
+                    target_schema = pieces[0] or None
+                    target_table = pieces[1]
+                else:
                     raise store.StoreError(
                         "user_error",
-                        f"weak match target table is not in the scene: {target_table}",
+                        f"weak match target is not table.column: {target}",
+                        "write the target as table.column, or schema.table.column",
+                    )
+                if not _in_members(target_table, target_schema, members_now):
+                    spelled = f"{target_schema}.{target_table}" if target_schema else target_table
+                    raise store.StoreError(
+                        "user_error",
+                        f"weak match target table is not in the scene: {spelled}",
                         "add that table to the scene, or point the match at a member",
                     )
         scene["updatedAt"] = now

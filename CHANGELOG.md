@@ -64,6 +64,33 @@ report of each version in more detail.
   ended. Deleting a source drops its folds with it.
 
 ### Fixed
+- **An ambiguous entry table is refused instead of reported as a missing value.** On a
+  two-schema source, `trace_by_key(value, entry_table="sales_order", entry_column="id")`
+  answered `no_entry: no row held '1001' in sales_order.id` while `sales.sales_order`
+  held exactly that row. The probe describes its table with `ask=False` so a walk never
+  dies on a catalogue question, and `describe_table` answers such a name with
+  `table not found`; `entry_candidates` swallowed that and returned no candidates, which
+  the trace read as "this value is nowhere". Nothing had been read at all, so the
+  advice — check the value — sent the caller looking in the wrong place. The probe now
+  asks the catalogue which schemas hold the name and reports `schema_ambiguous` with the
+  candidates and the qualified spelling to pass, and `no_entry` is not added on top of
+  it. Naming the schema (`sales.sales_order`) already worked and still does.
+  (`server/tracing.py`, `dev/trace.test.py`, `docs/reference.md`.)
+- **A join rediscovered with its schema no longer stands beside the copy the graph
+  already had.** The edge key includes the schema, so a graph written before it could
+  tell schemas apart holds `sales_order.customer_id -> customer.id` under its bare
+  names, and discovering the same join as `sales.sales_order.customer_id ->
+  sales.customer.id` added a second row instead of adopting the first. The join then
+  appeared twice in `list_edges`, and the half that had been walked and confirmed —
+  with its confirmations and timings — was the half a schema-qualified trace never
+  saw, because it looks the edge up by the qualified key. Discovery now adopts the
+  legacy row, writing the schema onto it and recomputing its id, and a graph that had
+  already grown both halves is folded back together the next time the join is
+  discovered: the qualified row keeps the join and whatever the bare row proved moves
+  onto it before it is dropped. A batch that declares the same join in two schemas
+  adopts nothing — the bare row cannot say which one it was confirmed against, and
+  crediting either would name the wrong tables. (`server/relations.py`,
+  `dev/relations.test.py`.)
 - **Mining the audit log asks for a schema only when there is something to orient.**
   Reading foreign keys is a whole-source read, so `6da1f4a` moved the schema question
   into the Host: a source holding two schemas used to answer from `public` and import

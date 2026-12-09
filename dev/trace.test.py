@@ -148,7 +148,7 @@ class TraceOnARealDatabase(_Walk):
         for step in result["steps"]:
             self.assertNotIn("'1'", step["sql"])
             self.assertIn("?", step["sql"])
-        self.assertEqual([str(item) for item in result["steps"][0]["condition"]["binds"]], ["1"])
+        self.assertEqual(result["steps"][0]["condition"]["binds"], [1])
 
     def test_a_quote_in_the_value_cannot_change_the_statement(self):
         self._chain()
@@ -336,7 +336,7 @@ class TraceOnARealDatabase(_Walk):
         first = result["steps"][0]
         self.assertEqual(first["table"], result["entry"]["table"])
         self.assertEqual(first["condition"]["column"], result["entry"]["column"])
-        self.assertEqual([str(item) for item in first["condition"]["binds"]], ["1"])
+        self.assertEqual(first["condition"]["binds"], [1])
         self.assertGreaterEqual(first["rows"], 1)
         # `candidates` lists what the probe actually tried before it hit, so the
         # picked column is always the last entry and the reasons are readable.
@@ -503,7 +503,7 @@ class TraceOnARealDatabase(_Walk):
         self.assertEqual(stopped["sql"], "", "nothing ran, so there is no statement to report")
         self.assertEqual(stopped["sample"], {"columns": [], "rows": []})
         self.assertEqual(stopped["cost"]["rowEstimate"], 5_000_000)
-        self.assertEqual([str(item) for item in stopped["condition"]["binds"]], ["1"], "the parent id the walk arrived with")
+        self.assertEqual(stopped["condition"]["binds"], [1], "the parent id the walk arrived with")
 
     def test_a_refused_scan_is_listed_as_a_target_to_confirm(self):
         # One trace collects every expensive hop it met, so the reader can decide
@@ -1160,7 +1160,7 @@ class PhaseCBusinessKeys(_Walk):
             "inputAlias": "serial",
         }
 
-        def describe(table):
+        def describe(table, schema=None):
             return {"columns": [{"name": "order_id", "type": "integer"}]} if table == "t_trans" else {}
 
         warnings = []
@@ -1541,13 +1541,13 @@ class TheTreeShape(_Walk):
         root = result["nodes"][0]
         self.assertIn("condition", root)
         self.assertIn("binds", root["condition"])
-        self.assertEqual(root["condition"]["binds"], ["1"])
+        # t_order.id is an integer column, so the text the caller typed is bound
+        # as the number it names (see `_bind_values`).
+        self.assertEqual(root["condition"]["binds"], [1])
         self.assertIn("sql", root)
         self.assertIn("sample", root)
         child = root["children"][0]
-        self.assertEqual(
-            [str(item) for item in child["condition"]["binds"]], [str(root["sample"]["rows"][0][0])]
-        )
+        self.assertEqual(child["condition"]["binds"], [root["sample"]["rows"][0][0]])
 
     def test_the_summary_counts_the_tables_outside_the_scene(self):
         self._fan()
@@ -1557,6 +1557,330 @@ class TheTreeShape(_Walk):
         )
         self.assertGreaterEqual(result["summary"]["outside"], 1)
         self.assertNotIn("repeated", result["summary"])
+
+
+class TwoSchemasThatShareAName(unittest.TestCase):
+    """A table name that exists in two schemas is two tables, not one.
+
+    A warehouse keeps `archive.customer` beside the live `sales.customer`, and
+    the graph declares `sales_order.customer_id -> customer.id` once per schema.
+    Keying any of that on the bare name merges two different joins and reports a
+    row found in one schema as if it had been found in the other — the walk then
+    looks complete while it read the wrong copy.
+
+    No database is needed here: identity is `_node_key`, and the one place a
+    schema can silently be dropped is the probe handing its candidate to
+    `fetch_matching`, which is what the last case pins down.
+    """
+
+    def setUp(self):
+        # The relation graph is a file, so the two cases that write one need a
+        # runtime directory of their own rather than the machine's.
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def test_two_schemas_are_two_tables(self):
+        self.assertFalse(tracing._same_table(("sales", "customer"), ("archive", "customer")))
+        self.assertTrue(tracing._same_table(("sales", "customer"), ("sales", "customer")))
+        self.assertFalse(tracing._same_table(("sales", "customer"), ("sales", "orders")))
+        # An unknown schema still matches: an edge written before the graph could
+        # tell schemas apart names none, and must keep resolving.
+        self.assertTrue(tracing._same_table(("", "customer"), ("sales", "customer")))
+        self.assertTrue(tracing._same_table(("archive", "customer"), ("", "customer")))
+
+    def test_a_scene_of_one_schema_does_not_claim_the_other(self):
+        inside = {("sales", "customer")}
+        self.assertTrue(tracing._in_scene("sales", "customer", inside))
+        self.assertFalse(tracing._in_scene("archive", "customer", inside))
+        self.assertTrue(tracing._in_scene("sales", "customer", None), "no scene means everything")
+        self.assertTrue(
+            tracing._in_scene("anything", "customer", {("", "customer")}),
+            "a scene entry written without a schema still matches",
+        )
+
+    def test_a_pending_edge_is_not_offered_for_the_other_schema(self):
+        pending = [
+            {
+                "id": "e_1",
+                "source": "fk",
+                "status": "pending",
+                "from": {"table": "sales_order", "column": "customer_id", "schema": "archive"},
+                "to": {"table": "customer", "column": "id", "schema": "archive"},
+            }
+        ]
+        self.assertEqual(
+            tracing._pending_hints(pending, {("sales", "customer")}),
+            [],
+            "the archive edge does not hang off sales.customer",
+        )
+        hints = tracing._pending_hints(pending, {("archive", "customer")})
+        self.assertEqual(len(hints), 1)
+        self.assertEqual(hints[0]["wouldReach"]["schema"], "archive")
+        self.assertEqual(hints[0]["wouldReach"]["table"], "sales_order")
+
+    def test_the_entry_tables_carry_the_schema_their_edge_names(self):
+        edges = [
+            {
+                "from": {"table": "sales_order", "column": "customer_id", "schema": "archive"},
+                "to": {"table": "customer", "column": "id", "schema": "archive"},
+            }
+        ]
+        self.assertEqual(tracing._entry_tables(edges), [("customer", "archive"), ("sales_order", "archive")])
+        self.assertEqual(tracing._known_columns(edges, "customer", "sales"), [])
+        self.assertEqual(tracing._known_columns(edges, "customer", "archive"), ["id"])
+
+    def _patched(self, table_candidates, rows=()):
+        """Point `_probe` at a fake catalogue and record which schema it read."""
+        calls = []
+        originals = (
+            tracing.engines.entry_candidates,
+            tracing.engines.fetch_matching,
+            tracing.engines.describe_table,
+        )
+
+        def entry_candidates(profile, connection, table, **kwargs):
+            return [
+                {
+                    "table": table,
+                    "schema": candidate["schema"],
+                    "column": candidate["column"],
+                    "reason": "named by the caller",
+                    "indexed": True,
+                    "type": "integer",
+                }
+                for candidate in table_candidates
+            ]
+
+        def fetch_matching(profile, connection, table, column, values, limit, **kwargs):
+            calls.append((table, kwargs.get("schema")))
+            found = list(rows)
+            return {
+                "columns": ["id"] if found else [],
+                "rows": found,
+                "truncated": False,
+                "sql": "",
+                "binds": list(values),
+            }
+
+        def describe_table(profile, connection, table, schema=None, *args, **kwargs):
+            return {
+                "table": table,
+                "schema": schema,
+                "columns": [
+                    {"name": "id", "type": "integer", "nullable": False, "primaryKey": True},
+                    {"name": "customer_id", "type": "integer", "nullable": True, "primaryKey": False},
+                ],
+                "primaryKey": ["id"],
+                "indexes": [],
+                "comment": None,
+                "rowEstimate": 10,
+            }
+
+        tracing.engines.entry_candidates = entry_candidates
+        tracing.engines.fetch_matching = fetch_matching
+        tracing.engines.describe_table = describe_table
+        self.addCleanup(setattr, tracing.engines, "entry_candidates", originals[0])
+        self.addCleanup(setattr, tracing.engines, "fetch_matching", originals[1])
+        self.addCleanup(setattr, tracing.engines, "describe_table", originals[2])
+        return calls
+
+    def test_the_probe_reads_the_schema_its_candidate_carries(self):
+        # This is the bug the two-schema sample database exposed: the candidate
+        # said `sales`, `fetch_matching` was called without it, the read fell back
+        # to `search_path` (public), and openGauss answered
+        # `relation "customer" does not exist` for a table the catalogue had just
+        # described.
+        calls = self._patched([{"schema": "sales", "column": "id"}])
+        picked, tried, _warnings = tracing._probe(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            [],
+            "1",
+            "customer",
+            "id",
+            entry_schema="sales",
+        )
+        self.assertEqual(calls, [("customer", "sales")], "the schema must reach the query")
+        self.assertEqual(tried[0]["schema"], "sales")
+        self.assertIsNone(picked, "no rows came back, so nothing was picked")
+
+    def test_a_qualified_entry_table_is_split_before_it_is_probed(self):
+        calls = self._patched([{"schema": "archive", "column": "id"}], rows=[[1]])
+        result = tracing.trace(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            "1",
+            entry_table="archive.customer",
+            entry_column="id",
+            direction="down",
+        )
+        self.assertEqual(result["entry"]["table"], "customer")
+        self.assertEqual(result["entry"]["schema"], "archive")
+        self.assertTrue(result["entry"]["picked"])
+        # The probe reads the entry, and the walk reads it again as step 0; what
+        # matters is that no read of this name ever left the schema behind.
+        self.assertTrue(calls, "the entry was read")
+        self.assertEqual(
+            [schema for _table, schema in calls],
+            ["archive"] * len(calls),
+            f"every read of customer must stay in archive, got {calls}",
+        )
+
+    def test_a_step_reports_the_schema_it_read(self):
+        # The step's own `schema` is what the panel prints and what a later hop
+        # inherits, so it has to be the schema the query carried — not whatever
+        # the catalogue happened to say when the table was first described.
+        calls = self._patched([{"schema": "sales", "column": "id"}], rows=[[1]])
+        edges = [
+            {
+                "id": "e_1",
+                "source": "fk",
+                "status": "confirmed",
+                "from": {"table": "sales_order", "column": "customer_id", "schema": "sales"},
+                "to": {"table": "customer", "column": "id", "schema": "sales"},
+            }
+        ]
+        self._graph([edges[0]])
+        result = tracing.trace(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            "1",
+            entry_table="sales.customer",
+            entry_column="id",
+            direction="down",
+        )
+        self.assertTrue(result["steps"], "the walk read something")
+        for step in result["steps"]:
+            self.assertEqual(step["schema"], "sales", f"{step['table']} lost its schema")
+        self.assertIn(("sales_order", "sales"), calls)
+
+    def test_an_ambiguous_name_is_refused_with_the_choices_spelled_out(self):
+        # Nothing in the graph or the call says which schema this hop means, and
+        # the catalogue says the name is in two. Reading either one would report
+        # rows from a table the caller never asked about, so the hop is refused —
+        # and it says which schemas were on offer instead of a driver error.
+        #
+        # The entry itself carries no schema either: with a qualified entry the
+        # walk would inherit `sales` from the step above and the name would not be
+        # ambiguous at all.
+        self._patched([{"schema": None, "column": "customer_id"}], rows=[[1]])
+        edge = {
+            "id": "e_2",
+            "source": "fk",
+            "status": "confirmed",
+            "from": {"table": "sales_order", "column": "customer_id"},
+            "to": {"table": "customer", "column": "id"},
+        }
+        self._graph([edge])
+        original = tracing._schema_candidates
+        tracing._schema_candidates = lambda *args, **kwargs: ["sales", "archive"]
+        self.addCleanup(setattr, tracing, "_schema_candidates", original)
+        result = tracing.trace(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            "1",
+            entry_table="sales_order",
+            entry_column="customer_id",
+            direction="up",
+        )
+        ambiguous = [warning for warning in result["warnings"] if warning["code"] == "schema_ambiguous"]
+        self.assertEqual(len(ambiguous), 1, result["warnings"])
+        self.assertIn("sales", ambiguous[0]["message"])
+        self.assertIn("archive", ambiguous[0]["message"])
+        refused = [step for step in result["steps"] if step["status"] == "error"]
+        self.assertTrue(refused, "the hop is reported, not silently dropped")
+        self.assertIn("2 schemas", refused[0]["failure"])
+        # The entry step is the one that cannot be read: the graph names no schema
+        # for it either, so the walk stops before it reads anything at all.
+        self.assertEqual(refused[0]["table"], "sales_order")
+        self.assertEqual(
+            result["stoppedAt"][0]["reason"],
+            "sales_order is in 2 schemas and this edge names none",
+        )
+
+    def test_an_ambiguous_entry_table_is_reported_as_ambiguous(self):
+        # The bug the two-schema sample database exposed on the entry path: a
+        # caller names `sales_order` and a column, the name lives in `sales` and
+        # `archive`, and nothing was probed at all — because `entry_candidates`
+        # describes with ask=False, which returns an empty list rather than
+        # refusing. The trace then reported `no_entry: no row held '1001' in
+        # sales_order.id`, sending the caller to check a value that was right
+        # there. The refusal has to name the schemas instead.
+        self._patched([])
+        original = tracing.engines.table_schemas
+        tracing.engines.table_schemas = lambda *args, **kwargs: ["archive", "sales"]
+        self.addCleanup(setattr, tracing.engines, "table_schemas", original)
+        picked, tried, warnings = tracing._probe(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            [],
+            "1001",
+            "sales_order",
+            "id",
+        )
+        self.assertIsNone(picked)
+        self.assertEqual(tried, [], "nothing was probed, and it says so")
+        ambiguous = [warning for warning in warnings if warning["code"] == "schema_ambiguous"]
+        self.assertEqual(len(ambiguous), 1, warnings)
+        self.assertIn("archive", ambiguous[0]["message"])
+        self.assertIn("sales", ambiguous[0]["message"])
+        # Whichever schema is offered as the example, the spelling has to be a
+        # qualified one — a bare name is the thing that just failed.
+        self.assertRegex(ambiguous[0]["message"], r"'(archive|sales)\.sales_order'")
+
+    def test_an_ambiguous_entry_is_not_reported_as_a_missing_value(self):
+        # Same case one level up: the walk must not also claim the value is
+        # absent. Nothing was read, so `no_entry` — "no row held ..." — would be
+        # a second, wrong answer to the same question.
+        self._patched([])
+        original = tracing.engines.table_schemas
+        tracing.engines.table_schemas = lambda *args, **kwargs: ["archive", "sales"]
+        self.addCleanup(setattr, tracing.engines, "table_schemas", original)
+        result = tracing.trace(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            "1001",
+            entry_table="sales_order",
+            entry_column="id",
+            direction="down",
+        )
+        codes = [warning["code"] for warning in result["warnings"]]
+        self.assertIn("schema_ambiguous", codes)
+        self.assertNotIn("no_entry", codes, "nothing was probed, so no row was found missing")
+        self.assertEqual(result["summary"]["tablesHit"], 0)
+        self.assertEqual(result["steps"], [])
+
+    def test_a_qualified_entry_is_probed_even_when_the_name_is_shared(self):
+        # The other side of the same coin: naming the schema settles the
+        # question, so the catalogue is never asked and no warning is produced.
+        calls = self._patched([{"schema": "sales", "column": "id"}], rows=[[1]])
+        result = tracing.trace(
+            {"id": "x", "name": "x", "kind": "sqlite", "config": {}},
+            None,
+            "1",
+            entry_table="sales.sales_order",
+            entry_column="id",
+            direction="down",
+        )
+        self.assertTrue(result["entry"]["picked"], result["entry"])
+        self.assertNotIn(
+            "schema_ambiguous", [warning["code"] for warning in result["warnings"]]
+        )
+        self.assertEqual(calls[0], ("sales_order", "sales"))
+
+    def _graph(self, edges):
+        """Write a relation graph without going through discovery."""
+        doc = relations.load({"id": "x", "name": "x", "kind": "sqlite", "config": {}})
+        doc["edges"] = list(edges)
+        relations.save({"id": "x", "name": "x", "kind": "sqlite", "config": {}}, doc)
 
 
 class TraceShape(unittest.TestCase):

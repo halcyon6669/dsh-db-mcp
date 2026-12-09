@@ -3,7 +3,7 @@
 -- =====================================================================
 -- dsh-db-mcp sample data for openGauss / GaussDB
 -- =====================================================================
--- Three schemas, each covering a different relation-graph scenario:
+-- Four schemas, each covering a different relation-graph scenario:
 --
 --   sales   declared foreign keys, a multi-hop chain, a self reference,
 --           a many-to-many junction, unique business keys
@@ -12,6 +12,8 @@
 --   public  awkward shapes: a cycle, values that point at nothing, one
 --           parent with hundreds of children, and a view that must be
 --           ignored by relation discovery
+--   archive the same table names a second time, so a bare name is ambiguous
+--           and a qualified one has to resolve to different data
 --
 -- Ids are explicit rather than generated so the scenarios are reproducible
 -- and so the values noted below are the ones worth pasting into trace_by_key.
@@ -19,6 +21,7 @@
 
 drop schema if exists sales cascade;
 drop schema if exists ops cascade;
+drop schema if exists archive cascade;
 drop view if exists public.warehouse_load;
 drop table if exists public.stock_move cascade;
 drop table if exists public.warehouse cascade;
@@ -284,10 +287,70 @@ select n,
   from generate_series(1, 304) as n;
 
 -- ---------------------------------------------------------------------
+-- archive: the same table names in a second schema
+-- ---------------------------------------------------------------------
+-- A warehouse keeps last year's copy beside the live one, so `customer` exists
+-- twice: `sales.customer` is current, `archive.customer` is the closed book.
+-- This is the shape that breaks every reader which assumes one schema per
+-- source name, and it is here on purpose:
+--
+--   * a bare `customer` is ambiguous — the tools must ask rather than read
+--     whichever schema `search_path` happens to name first
+--   * `sales.customer` and `archive.customer` must both resolve, to different
+--     data, so a qualified name is not just a spelling of the same table
+--   * the relation graph stores bare names, so a `customer` edge has to be
+--     resolvable per read instead of baked in at discovery time
+-- ---------------------------------------------------------------------
+
+create schema archive;
+
+-- the closed book: a customer id that exists in both schemas must not read the
+-- same row, or a "qualified name works" test could pass by accident
+create table archive.customer (
+  id         integer primary key,
+  code       varchar(20) not null,
+  name       varchar(80) not null,
+  region     varchar(20) not null,
+  created_at timestamp
+);
+create unique index archive_customer_code_key on archive.customer (code);
+
+create table archive.sales_order (
+  id          integer primary key,
+  order_no    varchar(24) not null,
+  customer_id integer not null references archive.customer (id),
+  status      varchar(12) not null,
+  placed_at   timestamp,
+  total       numeric(12,2) not null
+);
+
+-- a third name shared with public.ticket, so the ambiguity is not confined to
+-- one pair of schemas
+create table archive.ticket (
+  id      integer primary key,
+  subject varchar(80) not null,
+  status  varchar(12) not null
+);
+
+insert into archive.customer (id, code, name, region, created_at) values
+  (1, 'C-ARCH-1', 'Archived Customer One',   'NORTH', timestamp '2023-01-05 09:00:00'),
+  (2, 'C-ARCH-2', 'Archived Customer Two',   'SOUTH', timestamp '2023-02-11 14:30:00'),
+  (3, 'C-ARCH-3', 'Archived Customer Three', 'EAST',  timestamp '2023-03-19 08:15:00');
+
+insert into archive.sales_order (id, order_no, customer_id, status, placed_at, total) values
+  (9001, 'ARC-9001', 1, 'CLOSED', timestamp '2023-04-02 10:00:00', 1200.00),
+  (9002, 'ARC-9002', 2, 'CLOSED', timestamp '2023-04-08 16:45:00',  340.75);
+
+insert into archive.ticket (id, subject, status) values
+  (1, 'Archived ticket one', 'CLOSED'),
+  (2, 'Archived ticket two', 'CLOSED');
+
+-- ---------------------------------------------------------------------
 -- a summary, so the seed can be checked at a glance
 -- ---------------------------------------------------------------------
 
 select 'customer'    as table_name, count(*) as rows from sales.customer
+union all select 'archive.customer', count(*) from archive.customer
 union all select 'category',    count(*) from sales.category
 union all select 'product',     count(*) from sales.product
 union all select 'account',     count(*) from sales.account

@@ -229,25 +229,108 @@ def _serialized(function):
     return wrapper
 
 
-def _endpoint(table: str, column: str, side: str) -> dict:
+def _endpoint(table: str, column: str, side: str, schema: str | None = None) -> dict:
+    """One end of an edge, qualified by its schema when the caller knows it.
+
+    `schema` is left out of the dict entirely when it is unknown rather than
+    stored as None: an endpoint without a schema means "whichever schema holds
+    this table", which is the right reading for a single-schema source and for
+    every edge written before the graph could tell schemas apart. Writing an
+    explicit null would say "no schema", which is a different claim.
+
+    A `sales.customer` in `table` is split the same way every other read splits
+    it — the qualified spelling is what `list_tables` hands back, so it is what a
+    caller types. An explicit `schema` argument wins over the prefix.
+    """
     table = str(table or "").strip()
     column = str(column or "").strip()
+    if "." in table:
+        owner, _, rest = table.rpartition(".")
+        owner = owner.strip().strip('"`[]')
+        rest = rest.strip().strip('"`[]')
+        if owner and rest:
+            table = rest
+            schema = schema or owner
     if not table or not column:
         raise store.StoreError(
             "user_error",
             f"an edge needs a table and a column on both sides ({side} is incomplete)",
             "pass from_table, from_column, to_table and to_column",
         )
-    return {"table": table, "column": column}
+    endpoint = {"table": table, "column": column}
+    owner = str(schema or "").strip()
+    if owner:
+        endpoint["schema"] = owner
+    return endpoint
+
+
+def _spelled(endpoint: dict) -> str:
+    """`sales.customer.id`, or `customer.id` for an endpoint with no schema."""
+    owner = str(endpoint.get("schema") or "").strip()
+    name = f"{endpoint['table']}.{endpoint['column']}"
+    return f"{owner}.{name}" if owner else name
+
+
+def _bare(endpoint: dict) -> dict:
+    """The same endpoint with its schema dropped.
+
+    Only the two fields that make up an edge id are kept, so the result can be
+    handed straight to `edge_id` to ask "does the graph hold this join under its
+    bare names?".
+    """
+    return {"table": endpoint.get("table"), "column": endpoint.get("column")}
+
+
+def _bare_match(edge: dict, frm: dict, to: dict) -> bool:
+    """Whether `edge` is the unqualified spelling of this join.
+
+    The id already said the bare names agree; this checks that neither end of the
+    stored edge claims a schema, because an edge that names one is a different
+    join and must not be rewritten to another schema's.
+    """
+    for side, wanted in (("from", frm), ("to", to)):
+        stored = edge.get(side) or {}
+        if str(stored.get("schema") or "").strip():
+            return False
+        if str(stored.get("table") or "").casefold() != str(wanted.get("table") or "").casefold():
+            return False
+        if str(stored.get("column") or "").casefold() != str(wanted.get("column") or "").casefold():
+            return False
+    return True
+
+
+def _adopt_schema(edge: dict, frm: dict, to: dict) -> dict:
+    """Write a schema onto an edge that was stored without one.
+
+    The id is recomputed from the qualified endpoints, because the schema is part
+    of the key: leaving the old id would make the edge unfindable by the key the
+    walker computes from the same two endpoints.
+    """
+    edge["from"] = dict(edge.get("from") or {}, **{"table": frm.get("table"), "column": frm.get("column")})
+    edge["to"] = dict(edge.get("to") or {}, **{"table": to.get("table"), "column": to.get("column")})
+    for side, wanted in (("from", frm), ("to", to)):
+        owner = str(wanted.get("schema") or "").strip()
+        if owner:
+            edge[side]["schema"] = owner
+    edge["id"] = edge_id(edge["from"], edge["to"])
+    return edge
 
 
 def edge_id(frm: dict, to: dict) -> str:
-    """A stable id from the two endpoints.
+    """A stable id from the two endpoints, schema included.
 
     Proposing the same join twice must update one edge, not add a second; the
     case-folded key means `T_ORDER.id` and `t_order.ID` are the same edge.
+
+    The schema is part of the key because it is part of the join. A warehouse
+    that keeps `archive` beside the live `sales` declares
+    `sales_order.customer_id -> customer.id` twice, once per schema, and those
+    are two different joins over two different pairs of tables. Keying on the
+    bare names collapsed them into one edge: the second `discover_relations`
+    found the first schema's edge, counted it as `skipped`, and the archive copy
+    was never in the graph at all.
     """
-    seed = f"{frm['table']}.{frm['column']}->{to['table']}.{to['column']}".casefold()
+    seed = f"{_spelled(frm)}->{_spelled(to)}".casefold()
     return "e_" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:6]
 
 
@@ -416,6 +499,8 @@ def propose(
     source: str = "manual",
     indexed: bool | None = None,
     row_estimate: int | None = None,
+    from_schema: str | None = None,
+    to_schema: str | None = None,
 ) -> dict:
     """Add or update one hand-specified edge; it starts out `pending`.
 
@@ -427,9 +512,14 @@ def propose(
     them from the catalog when it can; a proposal made without a connection leaves
     both unknown, and the edge is simply not eligible for the "needs a full scan"
     warning until a trace fills them in.
+
+    `from_schema`/`to_schema` qualify the two ends. Leaving them out means
+    "whichever schema holds the table", which is what every edge written before
+    the graph could tell schemas apart says — so an unqualified proposal still
+    matches an unqualified edge instead of adding a look-alike.
     """
-    frm = _endpoint(from_table, from_column, "from")
-    to = _endpoint(to_table, to_column, "to")
+    frm = _endpoint(from_table, from_column, "from", from_schema)
+    to = _endpoint(to_table, to_column, "to", to_schema)
     if source not in SOURCES:
         raise store.StoreError("user_error", f"unknown source: {source}", "use one of: " + ", ".join(SOURCES))
     doc = load(profile)
@@ -545,19 +635,54 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
     """
     doc = load(profile)
     by_id = {edge.get("id"): edge for edge in doc["edges"]}
+    # Which schema variants this batch declares for each bare join. A legacy edge
+    # can only be adopted when the batch is unambiguous about where the join now
+    # lives: `sales` and `archive` both declaring it means the bare row cannot say
+    # which one it was, and handing it to either would credit the wrong tables.
+    variants: dict[str, set[tuple[str, str]]] = {}
+    for row in found:
+        try:
+            frm = _endpoint(row.get("table"), row.get("column"), "from", row.get("schema"))
+            to = _endpoint(row.get("refTable"), row.get("refColumn"), "to", row.get("refSchema"))
+        except store.StoreError:
+            continue
+        key = edge_id(_bare(frm), _bare(to))
+        owner = (str(frm.get("schema") or ""), str(to.get("schema") or ""))
+        variants.setdefault(key, set()).add(owner)
     imported = 0
     updated = 0
     skipped = 0
     for row in found:
         try:
-            frm = _endpoint(row.get("table"), row.get("column"), "from")
-            to = _endpoint(row.get("refTable"), row.get("refColumn"), "to")
+            frm = _endpoint(row.get("table"), row.get("column"), "from", row.get("schema"))
+            to = _endpoint(row.get("refTable"), row.get("refColumn"), "to", row.get("refSchema"))
         except store.StoreError:
             skipped += 1
             continue
         wanted = edge_id(frm, to)
         edge = by_id.get(wanted)
         if edge is None:
+            # A graph written before it could tell schemas apart holds this join
+            # under its bare names. Rediscovering it with a schema must adopt that
+            # row instead of standing a second edge beside it: two edges for one
+            # join show up twice in list_edges, and the confirmed one — with its
+            # confirmations and timings — is the half a schema-qualified trace
+            # never sees, because it looks the edge up by the qualified key.
+            legacy_key = edge_id(_bare(frm), _bare(to))
+            legacy = by_id.get(legacy_key)
+            if (
+                legacy is not None
+                and _bare_match(legacy, frm, to)
+                and len(variants.get(legacy_key) or ()) == 1
+            ):
+                by_id.pop(legacy["id"], None)
+                edge = _adopt_schema(legacy, frm, to)
+                by_id[wanted] = edge
+                updated += 1
+                _record(edge, "schema adopted", note=f"{_spelled(frm)} -> {_spelled(to)}")
+                _carry_cost(edge, row)
+                _carry_places(edge, row)
+                continue
             edge = _blank_edge(frm, to, source, None)
             edge["source"] = source
             edge["note"] = row.get("name") or None
@@ -570,6 +695,23 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
         # A rediscovery can still tell us something new about cost, even when it
         # changes nothing else about the edge.
         _carry_cost(edge, row)
+        # A graph that already grew both halves keeps them until they are folded
+        # back together. The qualified edge is the one to keep — it is the one a
+        # schema-qualified trace finds — so whatever the legacy row proved is moved
+        # onto it and the legacy row is dropped.
+        legacy_key = edge_id(_bare(frm), _bare(to))
+        legacy = by_id.get(legacy_key)
+        if (
+            legacy is not None
+            and legacy is not edge
+            and _bare_match(legacy, frm, to)
+            and len(variants.get(legacy_key) or ()) == 1
+        ):
+            _absorb(edge, legacy)
+            doc["edges"].remove(legacy)
+            by_id.pop(legacy_key, None)
+            updated += 1
+            _record(edge, "legacy duplicate merged", note=f"{_spelled(frm)} -> {_spelled(to)}")
         # ...and about where the join is written. This is deliberately outside the
         # branch below: a second file writing the same join adds evidence even when
         # the source rank does not change and nothing else about the edge moves.
@@ -602,6 +744,50 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
         "edges": [dict(edge, cost=cost_of(edge)) for edge in edges],
         "counts": counts(edges),
     }
+
+
+def _absorb(edge: dict, legacy: dict) -> None:
+    """Move what a legacy duplicate proved onto the edge that keeps its schema.
+
+    Two things decide how far a trace walks an edge: its status and its cost
+    figures. Both live on whichever row was written first, and the qualified row
+    is the newcomer — so without this the join silently loses its confirmation
+    and its timings when the duplicate is dropped.
+
+    A status only ever moves towards more trust here. A `rejected` legacy row is
+    not copied over a pending one: the rejection was a decision about the bare
+    name, and the qualified edge has not been judged yet.
+    """
+    order = {"pending": 0, "stale": 0, "confirmed": 1, "trusted": 2}
+    if order.get(legacy.get("status"), 0) > order.get(edge.get("status"), 0):
+        if legacy.get("status") in ("confirmed", "trusted"):
+            edge["status"] = legacy["status"]
+    mine = _stats_of(edge)
+    theirs = _stats_of(legacy)
+    if (theirs.get("confirmCount") or 0) > (mine.get("confirmCount") or 0):
+        mine["confirmCount"] = theirs["confirmCount"]
+    if theirs.get("lastVerifiedAt") and not mine.get("lastVerifiedAt"):
+        mine["lastVerifiedAt"] = theirs["lastVerifiedAt"]
+    if (theirs.get("hitCount") or 0) > (mine.get("hitCount") or 0):
+        mine["hitCount"] = theirs["hitCount"]
+    timings = [item for item in (theirs.get("timings") or []) if isinstance(item, dict)]
+    if timings and not mine.get("timings"):
+        mine["timings"] = timings
+    if mine.get("avgMs") is None and theirs.get("avgMs") is not None:
+        mine["avgMs"] = theirs["avgMs"]
+    if mine.get("lastMs") is None and theirs.get("lastMs") is not None:
+        mine["lastMs"] = theirs["lastMs"]
+    if mine.get("indexed") is None and theirs.get("indexed") is not None:
+        mine["indexed"] = theirs["indexed"]
+    if mine.get("rowEstimate") is None and theirs.get("rowEstimate") is not None:
+        mine["rowEstimate"] = theirs["rowEstimate"]
+    places = list(edge.get("places") or [])
+    for place in legacy.get("places") or []:
+        if place not in places:
+            places.append(place)
+    edge["places"] = places[:PLACES_LIMIT]
+    if legacy.get("condition") and not edge.get("condition"):
+        edge["condition"] = legacy["condition"]
 
 
 def _stats_of(edge: dict) -> dict:

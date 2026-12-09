@@ -215,6 +215,206 @@ class RelationGraph(unittest.TestCase):
         edge = relations.propose(source(), "t_trans", "order_id", "t_order", "id")["edge"]
         self.assertEqual(edge["places"], [])
 
+    # -- two schemas that share a table name -------------------------------
+
+    def test_the_same_join_in_two_schemas_is_two_edges(self):
+        # A warehouse keeps `archive.sales_order` beside the live `sales` one and
+        # declares `sales_order.customer_id -> customer.id` once per schema. Keying
+        # the edge on the bare names collapsed them: the second discovery found the
+        # first schema's edge, counted it `skipped`, and the archive copy was never
+        # in the graph at all.
+        result = relations.import_edges(
+            source(),
+            [
+                fk("sales_order", "customer_id", "customer", "id"),
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                },
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "archive",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "archive",
+                },
+            ],
+        )
+        self.assertEqual(result["imported"], 3, "an unqualified edge is its own edge")
+        self.assertEqual(result["skipped"], 0)
+        spelled = {f"{edge['from'].get('schema') or ''}.{edge['to'].get('schema') or ''}" for edge in result["edges"]}
+        self.assertEqual(spelled, {".", "sales.sales", "archive.archive"})
+
+    def test_a_schema_qualified_proposal_matches_its_imported_edge(self):
+        relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                }
+            ],
+        )
+        result = relations.propose(
+            source(), "sales_order", "customer_id", "customer", "id",
+            from_schema="sales", to_schema="sales",
+        )
+        self.assertFalse(result["created"], "proposing the join the catalog already declared updates it")
+        self.assertEqual(len(relations.list_edges(source())["edges"]), 1)
+
+    def test_a_qualified_table_name_is_split_on_propose(self):
+        # `sales.customer` is the spelling list_tables printed, so it is what a
+        # caller types; storing it as a table literally named `sales.customer`
+        # would never match the edge discovery wrote.
+        result = relations.propose(source(), "sales.sales_order", "customer_id", "sales.customer", "id")
+        edge = result["edge"]
+        self.assertEqual(edge["from"], {"table": "sales_order", "column": "customer_id", "schema": "sales"})
+        self.assertEqual(edge["to"], {"table": "customer", "column": "id", "schema": "sales"})
+        imported = relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                }
+            ],
+        )
+        self.assertEqual(imported["imported"], 0, "the qualified proposal and the imported edge are one edge")
+
+    def test_an_explicit_schema_argument_beats_a_prefix(self):
+        result = relations.propose(
+            source(), "other.sales_order", "customer_id", "customer", "id",
+            from_schema="sales", to_schema="archive",
+        )
+        self.assertEqual(result["edge"]["from"]["schema"], "sales")
+        self.assertEqual(result["edge"]["to"]["schema"], "archive")
+
+    def test_an_unqualified_edge_still_matches_an_unqualified_proposal(self):
+        # Every edge written before the graph could tell schemas apart names no
+        # schema; a proposal that names none must land on the same edge.
+        relations.import_edges(source(), [fk("t_trans", "order_id", "t_order", "id")])
+        result = relations.propose(source(), "t_trans", "order_id", "t_order", "id", note="seen in the mapper")
+        self.assertFalse(result["created"])
+        self.assertEqual(result["edge"]["note"], "seen in the mapper")
+
+    def test_a_legacy_edge_is_adopted_instead_of_duplicated(self):
+        # A graph written before schemas existed holds the join under its bare
+        # names, and someone confirmed it there. Discovering the same join with a
+        # schema used to stand a second, pending edge beside it: the join showed
+        # twice in list_edges, and the confirmed half — with its confirmations and
+        # timings — was invisible to a schema-qualified trace.
+        relations.import_edges(source(), [fk("sales_order", "customer_id", "customer", "id")])
+        doc = relations.load(source())
+        doc["edges"][0]["status"] = "confirmed"
+        doc["edges"][0]["stats"]["confirmCount"] = 3
+        relations.save(source(), doc)
+
+        result = relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                }
+            ],
+        )
+
+        self.assertEqual(result["imported"], 0, "the legacy row is adopted, not duplicated")
+        self.assertEqual(result["updated"], 1)
+        self.assertEqual(len(result["edges"]), 1)
+        edge = result["edges"][0]
+        self.assertEqual(edge["from"]["schema"], "sales")
+        self.assertEqual(edge["to"]["schema"], "sales")
+        self.assertEqual(edge["status"], "confirmed", "adopting a schema must not drop the confirmation")
+        self.assertEqual(edge["stats"]["confirmCount"], 3)
+        self.assertEqual(edge["id"], relations.edge_id(edge["from"], edge["to"]), "the id follows the new endpoints")
+        self.assertEqual(edge["history"][-1]["action"], "schema adopted")
+
+    def test_an_ambiguous_legacy_edge_is_not_handed_to_one_schema(self):
+        # `sales` and `archive` both declare the join. The bare row cannot say
+        # which one it was confirmed against, so handing it to either would credit
+        # the wrong tables; the variants stay separate edges.
+        relations.import_edges(source(), [fk("sales_order", "customer_id", "customer", "id")])
+        doc = relations.load(source())
+        doc["edges"][0]["status"] = "confirmed"
+        relations.save(source(), doc)
+
+        result = relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                },
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "archive",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "archive",
+                },
+            ],
+        )
+
+        self.assertEqual(result["imported"], 2)
+        self.assertEqual(result["updated"], 0)
+        self.assertEqual(len(result["edges"]), 3)
+        statuses = {edge["id"]: edge["status"] for edge in result["edges"]}
+        self.assertEqual(statuses[relations.load(source())["edges"][0]["id"]], "confirmed")
+        self.assertEqual(sorted(edge["status"] for edge in result["edges"]), ["confirmed", "pending", "pending"])
+
+    def test_an_edge_that_already_names_a_schema_is_never_rewritten(self):
+        # The bare lookup must not match an edge that already belongs to another
+        # schema: that is a different join over a different pair of tables.
+        relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "archive",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "archive",
+                }
+            ],
+        )
+        result = relations.import_edges(
+            source(),
+            [
+                {
+                    "table": "sales_order", "column": "customer_id", "schema": "sales",
+                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+                }
+            ],
+        )
+        self.assertEqual(result["imported"], 1)
+        schemas = sorted(edge["from"]["schema"] for edge in result["edges"])
+        self.assertEqual(schemas, ["archive", "sales"])
+
+    def test_a_graph_that_already_grew_both_halves_is_folded_back_together(self):
+        # The duplicate is what a graph looks like after the bug ran once: the bare
+        # row and the qualified row both exist. Rediscovering the join must merge
+        # them — the qualified row keeps the join, and what the bare row proved
+        # (a confirmation, its timings) moves onto it before it is dropped.
+        qualified = {
+            "table": "sales_order", "column": "customer_id", "schema": "sales",
+            "refTable": "customer", "refColumn": "id", "refSchema": "sales",
+        }
+        relations.import_edges(source(), [qualified])
+        relations.propose(source(), "sales_order", "customer_id", "customer", "id")
+        doc = relations.load(source())
+        for edge in doc["edges"]:
+            if not edge["from"].get("schema"):
+                edge["status"] = "confirmed"
+                edge["stats"]["confirmCount"] = 4
+                edge["stats"]["timings"] = [{"ms": 3, "fanout": 1.0}]
+                edge["places"] = ["mapper/Order.xml:7"]
+        relations.save(source(), doc)
+        self.assertEqual(len(relations.list_edges(source())["edges"]), 2, "the two halves exist")
+
+        result = relations.import_edges(source(), [qualified])
+
+        self.assertEqual(len(result["edges"]), 1, "one join, one edge")
+        edge = result["edges"][0]
+        self.assertEqual(edge["from"]["schema"], "sales")
+        self.assertEqual(edge["status"], "confirmed")
+        self.assertEqual(edge["stats"]["confirmCount"], 4)
+        self.assertEqual(edge["stats"]["timings"], [{"ms": 3, "fanout": 1.0}])
+        self.assertEqual(edge["places"], ["mapper/Order.xml:7"])
+        actions = [entry["action"] for entry in edge["history"]]
+        self.assertIn("legacy duplicate merged", actions)
+
     # -- filtering and counting --------------------------------------------
 
     def test_counts_cover_every_status_whatever_the_filter(self):

@@ -397,7 +397,18 @@ class ReadingScenes(unittest.TestCase):
 
     def test_table_set_is_folded(self):
         scene = scenes.find(scenes.load(self.profile), "order to cash")
-        self.assertEqual(scenes.table_set(scene), {"t_order", "t_trans"})
+        self.assertEqual(scenes.table_set(scene), {("", "t_order"), ("", "t_trans")})
+
+    def test_table_set_keeps_the_schema_a_member_names(self):
+        pairs = scenes.table_set({"tables": ["sales.customer", "archive.customer", "t_order"]})
+        self.assertEqual(pairs, {("sales", "customer"), ("archive", "customer"), ("", "t_order")})
+
+    def test_table_set_folds_case_and_quotes(self):
+        pairs = scenes.table_set({"tables": ['"Sales"."Customer"', "`archive`.`CUSTOMER`"]})
+        self.assertEqual(pairs, {("sales", "customer"), ("archive", "customer")})
+
+    def test_table_set_skips_blank_members(self):
+        self.assertEqual(scenes.table_set({"tables": ["", "  ", "t_order"]}), {("", "t_order")})
 
     def test_no_scene_means_the_whole_graph(self):
         self.assertIsNone(scenes.table_set(None))

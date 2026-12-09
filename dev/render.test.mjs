@@ -2004,6 +2004,116 @@ check(
 check('renderer: warnings and stop reasons are listed', walked.includes('warning [depth_limit]') && walked.includes('stopped at t_trans'), walked)
 check('renderer: the traced value is never printed', !walked.includes('A001'), walked)
 
+// A multi-schema source keeps the same table name in two schemas at once. A
+// rendered walk that dropped the schema would say `customer.id` for both, which
+// reads as if one table had been walked twice — so the schema travels with every
+// name the reader is shown, on both ends of an edge and on the entry point.
+const walkedTwoSchemas = renderResult({
+  ok: true,
+  value: '1',
+  direction: 'both',
+  elapsedMs: 9,
+  entry: { table: 'customer', column: 'id', schema: 'archive', picked: true, candidates: [] },
+  summary: { tablesHit: 2, tablesVisited: 2, rowsRead: 2, steps: 2, depthReached: 1 },
+  steps: [
+    {
+      index: 1,
+      depth: 0,
+      table: 'customer',
+      schema: 'archive',
+      condition: { column: 'id', operator: 'in', binds: ['1'], extra: null },
+      rows: 1,
+      truncated: false,
+      status: 'hit',
+      edge: null,
+      sample: { columns: ['id'], rows: [[1]] },
+      note: null,
+    },
+    {
+      index: 2,
+      depth: 1,
+      table: 'sales_order',
+      schema: 'archive',
+      condition: { column: 'customer_id', operator: 'in', binds: ['1'], extra: null },
+      rows: 1,
+      truncated: false,
+      status: 'hit',
+      edge: {
+        source: 'fk',
+        status: 'trusted',
+        from: { table: 'sales_order', column: 'customer_id', schema: 'archive' },
+        to: { table: 'customer', column: 'id', schema: 'archive' },
+      },
+      sample: { columns: ['id'], rows: [[1]] },
+      note: null,
+    },
+  ],
+  pending: [
+    {
+      edge: {
+        from: { table: 'sales_order', column: 'customer_id', schema: 'sales' },
+        to: { table: 'customer', column: 'id', schema: 'sales' },
+        status: 'pending',
+      },
+      wouldReach: { table: 'customer', column: 'id' },
+      reason: 'not confirmed',
+    },
+  ],
+  outside: [{ table: 'sales_order', schema: 'sales', rows: 5, reason: 'outside the scene' }],
+  warnings: [],
+  stoppedAt: [],
+})
+check('renderer: a two-schema entry names its schema', walkedTwoSchemas.includes('trace archive.customer.id'), walkedTwoSchemas)
+check(
+  'renderer: a two-schema step keeps its schema',
+  walkedTwoSchemas.includes('1. archive.customer.id') && walkedTwoSchemas.includes('2. archive.sales_order.customer_id'),
+  walkedTwoSchemas,
+)
+check(
+  'renderer: a pending edge keeps the schema on both ends',
+  walkedTwoSchemas.includes('sales.sales_order.customer_id -> sales.customer.id'),
+  walkedTwoSchemas,
+)
+check(
+  'renderer: an out-of-scene table keeps its schema',
+  walkedTwoSchemas.includes('outside the scene (not walked): sales.sales_order'),
+  walkedTwoSchemas,
+)
+
+// A single-schema answer must not grow `public.` in front of every line: the
+// field is absent, not empty, and the old text is exactly what the reader saw.
+const walkedOneSchema = renderResult({
+  ok: true,
+  value: '1',
+  direction: 'down',
+  elapsedMs: 3,
+  entry: { table: 'customer', column: 'id', picked: true, candidates: [] },
+  summary: { tablesHit: 1, tablesVisited: 1, rowsRead: 1, steps: 1, depthReached: 0 },
+  steps: [
+    {
+      index: 1,
+      depth: 0,
+      table: 'customer',
+      schema: null,
+      condition: { column: 'id', operator: 'in', binds: ['1'], extra: null },
+      rows: 1,
+      truncated: false,
+      status: 'hit',
+      edge: null,
+      sample: { columns: ['id'], rows: [[1]] },
+      note: null,
+    },
+  ],
+  pending: [],
+  warnings: [],
+  stoppedAt: [],
+})
+check(
+  'renderer: a schema-less step reads exactly as before',
+  walkedOneSchema.includes('trace customer.id') && walkedOneSchema.includes('1. customer.id') && !walkedOneSchema.includes('.customer'),
+  walkedOneSchema,
+)
+
 // A scene result is read before a question is asked: the agent sees the tables,
 // the joins among them and the members with no join at all.
 const sceneListing = renderResult({
@@ -2029,6 +2139,55 @@ check('renderer: a scene result teaches the agent how to use it', sceneListing.i
 check(
   'renderer: an empty scene list says what to do instead',
   renderResult({ ok: true, datasource: 'shop', scenes: [], total: 0 }).includes('trace the whole graph'),
+)
+
+// A scene may hold the same table name in two schemas. Its joins and its keys
+// have to be read per schema, or the listing says `customer -> sales_order` for
+// both books and the agent cannot tell which one a trace will walk.
+const sceneTwoSchemas = renderResult({
+  ok: true,
+  datasource: 'shop',
+  scenes: [
+    {
+      id: 's_1',
+      name: 'both books',
+      tableCount: 4,
+      tables: ['sales.sales_order', 'sales.customer', 'archive.sales_order', 'archive.customer'],
+      edges: [
+        {
+          id: 'e_1',
+          from: { table: 'sales_order', column: 'customer_id', schema: 'sales' },
+          to: { table: 'customer', column: 'id', schema: 'sales' },
+          status: 'confirmed',
+        },
+        {
+          id: 'e_2',
+          from: { table: 'sales_order', column: 'customer_id', schema: 'archive' },
+          to: { table: 'customer', column: 'id', schema: 'archive' },
+          status: 'confirmed',
+        },
+      ],
+      isolated: [],
+      stages: [{ name: 'Order', table: 'sales_order', schema: 'sales', locate: 'edge' }],
+      aliases: { order_no: [{ table: 'sales_order', column: 'order_no', schema: 'sales' }] },
+      inputAlias: 'order_no',
+      costly: [{ table: 'customer', column: 'id', schema: 'archive', rowEstimate: 9000, reason: 'no index' }],
+    },
+  ],
+  total: 1,
+})
+check(
+  'renderer: a scene reports each schema its joins live in',
+  sceneTwoSchemas.includes('sales.sales_order.customer_id -> sales.customer.id') &&
+    sceneTwoSchemas.includes('archive.sales_order.customer_id -> archive.customer.id'),
+  sceneTwoSchemas,
+)
+check(
+  'renderer: a scene spells the schema on its stages, keys and costly joins',
+  sceneTwoSchemas.includes('Order (sales.sales_order, edge)') &&
+    sceneTwoSchemas.includes('business key order_no [input]: sales.sales_order.order_no') &&
+    sceneTwoSchemas.includes('costly join: archive.customer.id'),
+  sceneTwoSchemas,
 )
 
 // Item 15: the agent-facing renderer must surface stages, weak matches, out-of-
@@ -2697,7 +2856,10 @@ check(
   mod.__test.TABS.map((tab) => tab.id).indexOf('graph') === 7,
   mod.__test.TABS.map((tab) => tab.id).join(','),
 )
-check('graph page: an edge reads left to right', /edge\.from\.table\}\.\$\{edge\.from\.column/.test(graphCard) && /edge\.to\.table\}\.\$\{edge\.to\.column/.test(graphCard))
+/* Both ends are spelled through `spellColumn`, which adds the schema only when
+   the edge carries one — so a single-schema source reads exactly as before and a
+   multi-schema one tells `sales.customer` from `archive.customer`. */
+check('graph page: an edge reads left to right', /spellColumn\(edge\.from\)/.test(graphCard) && /spellColumn\(edge\.to\)/.test(graphCard) && /function spellColumn\(endpoint\)/.test(source) && /function spellName\(schema, table\)/.test(source))
 check('graph page: the arrow says the direction', /dbmcp-edge-arrow/.test(graphCard) && /' → '/.test(graphCard))
 check('graph page: the status is a chip of its own', /edgeStatusClass\(status\)/.test(graphCard))
 check('graph page: the second line carries the evidence', /edgeMeta\(edge\)/.test(graphCard))
@@ -2720,7 +2882,8 @@ check(
 )
 check(
   'graph page: the search reads the join and the evidence around it',
-  /edge\.from && `\$\{edge\.from\.table\}\.\$\{edge\.from\.column\}`/.test(graphCard) &&
+  /spellColumn\(edge\.from\)/.test(graphCard) &&
+    /spellColumn\(edge\.to\)/.test(graphCard) &&
     /edge\.condition/.test(graphCard) &&
     /edge\.places/.test(graphCard),
 )
@@ -2846,7 +3009,7 @@ check(
   'trace page: the entry table and column are optional',
   /const entryTable = startAt && startAt\.table \? startAt\.table : traceTable\.trim\(\)/.test(traceLogic) &&
     /const entryColumn = startAt && startAt\.column \? startAt\.column : traceColumn\.trim\(\)/.test(traceLogic) &&
-    /entry_table: entryTable \|\| undefined/.test(traceLogic) &&
+    /entry_table: entrySchema \? `\$\{entrySchema\}\.\$\{entryTable\}` : entryTable \|\| undefined/.test(traceLogic) &&
     /entry_column: entryColumn \|\| undefined/.test(traceLogic),
 )
 check(
@@ -3148,7 +3311,8 @@ check(
   /trace\.outsideTitle/.test(source) &&
     /trace\.outsideNote/.test(source) &&
     /trace\.addToScene/.test(source) &&
-    /traceAddToScene\(item\.table\)/.test(traceCard) &&
+    /const name = spellName\(item\.schema, item\.table\)/.test(traceCard) &&
+    /traceAddToScene\(name\)/.test(traceCard) &&
     /apiPost\('\/scenes\/save'/.test(traceCard),
 )
 check(

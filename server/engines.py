@@ -589,6 +589,34 @@ def schema_sizes(profile: dict, connection, names: list[str]) -> dict[str, int]:
         cursor.close()
 
 
+def split_qualified(table: str, schema: str | None = None) -> tuple[str, str | None]:
+    """Split `sales.customer` into a table name and a schema.
+
+    A caller who has just read `list_tables` has the qualified spelling in hand
+    and types it back. Every read used to take that string as the table name, so
+    the catalogue looked for a table literally called `sales.customer`, found
+    nothing, fell back to `public`, and raised "table not found" for a table the
+    previous call had just listed. The qualified form is the natural thing to
+    pass, so it is accepted wherever a table is accepted.
+
+    An explicit `schema` argument wins over the prefix — the argument is the
+    caller's answer, the prefix is a guess read out of a string — but the prefix
+    is still stripped either way, so `sales.customer` with `schema="archive"`
+    means `archive.customer` rather than a table named `sales.customer`. A name
+    that cannot be split is left whole: a table name that genuinely contains a
+    dot is quoted by its owner, not guessed at here.
+    """
+    text = str(table or "").strip()
+    if "." not in text:
+        return text, schema
+    owner, _, rest = text.rpartition(".")
+    owner = owner.strip().strip('"`[]')
+    rest = rest.strip().strip('"`[]')
+    if not owner or not rest:
+        return text, schema
+    return rest, schema or owner
+
+
 def table_schemas(profile: dict, connection, table: str) -> list[str]:
     """Every schema that holds a table of this name, in catalogue order.
 
@@ -642,12 +670,14 @@ def pick_schema(profile: dict, connection, table: str, schema: str | None = None
                 ask: bool = True) -> str | None:
     """The schema a read of one table must use, asking rather than guessing.
 
-    `schema` wins, then the profile's pinned schema, then the catalogue. Two
-    candidates and no answer is a `user_error` naming both: asking is cheaper
-    than reading the wrong table. `ask=False` is for internal probes, which must
-    degrade to the old fallback instead of failing a whole walk.
+    `schema` wins, then a prefix in the table name (`sales.customer`), then the
+    profile's pinned schema, then the catalogue. Two candidates and no answer is a
+    `user_error` naming both: asking is cheaper than reading the wrong table.
+    `ask=False` is for internal probes, which must degrade to the old fallback
+    instead of failing a whole walk.
     """
-    chosen = schema or (profile.get("config") or {}).get("schema") or None
+    _, prefixed = split_qualified(table, schema)
+    chosen = prefixed or schema or (profile.get("config") or {}).get("schema") or None
     if chosen:
         return chosen
     candidates = table_schemas(profile, connection, table)
@@ -2588,6 +2618,10 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
     # yet at that point, hence the None guard in the finally.
     kind = profile.get("kind")
     config = profile.get("config") or {}
+    # A caller pastes the qualified spelling `list_tables` showed it back, so
+    # `sales.customer` has to mean the table `customer` in `sales` — not a table
+    # literally named `sales.customer`, which no schema holds.
+    table, schema = split_qualified(table, schema)
     columns: list[dict] = []
     primary: list[str] = []
     owner: str | None = None
@@ -2740,7 +2774,7 @@ def column_cost(profile: dict, connection, table: str, column: str, schema: str 
     rather than "fine".
     """
     try:
-        info = describe_table(profile, connection, table, schema, ask=False)
+        info = describe_table(profile, connection, *split_qualified(table, schema), ask=False)
     except DbError:
         return {"indexed": None, "rowEstimate": None}
     estimate = info.get("rowEstimate")
@@ -2765,7 +2799,7 @@ def indexed_columns(profile: dict, connection, table: str, schema: str | None = 
     which ones are indexed keeps that cheap.
     """
     try:
-        info = describe_table(profile, connection, table, schema, ask=False)
+        info = describe_table(profile, connection, *split_qualified(table, schema), ask=False)
     except DbError:
         return set()
     covered: set[str] = {name for name in (info.get("primaryKey") or [])}
@@ -2781,12 +2815,20 @@ def _relations_sql(kind: str) -> tuple[str, bool]:
     Returns the statement and whether it takes the owner as a parameter. Doing it
     in one round trip matters: the model asks this before writing joins, and a
     per-table loop turns one tool call into a hundred.
+
+    The statement selects both schemas as well as both table names, because the
+    schema is what tells two joins apart. A warehouse that keeps `archive` beside
+    the live `sales` has `sales_order.customer_id -> customer.id` twice — once in
+    each — and a row that carries only bare names makes them look like one join.
+    The relation graph keys an edge by its endpoints, so dropping the schema here
+    is what used to collapse the pair into a single edge (see `relations.edge_id`).
     """
     if kind == "sqlite":
         return "", False
     if kind in PG_LIKE:
         return (
-            "select tc.table_name, kcu.column_name, ccu.table_name, ccu.column_name, tc.constraint_name "
+            "select tc.table_schema, tc.table_name, kcu.column_name, "
+            "ccu.table_schema, ccu.table_name, ccu.column_name, tc.constraint_name "
             "from information_schema.table_constraints tc "
             "join information_schema.key_column_usage kcu "
             "  on kcu.constraint_name = tc.constraint_name and kcu.table_schema = tc.table_schema "
@@ -2799,7 +2841,8 @@ def _relations_sql(kind: str) -> tuple[str, bool]:
         )
     if kind == "mysql":
         return (
-            "select table_name, column_name, referenced_table_name, referenced_column_name, constraint_name "
+            "select table_schema, table_name, column_name, "
+            "referenced_table_schema, referenced_table_name, referenced_column_name, constraint_name "
             "from information_schema.key_column_usage "
             "where table_schema = %s and referenced_table_name is not null "
             "order by table_name, constraint_name, ordinal_position",
@@ -2810,7 +2853,8 @@ def _relations_sql(kind: str) -> tuple[str, bool]:
         # carry dozens of internal foreign keys. Join `all_objects` to keep only
         # the tables the user created.
         return (
-            "select c.table_name, cc.column_name, rc.table_name, rcc.column_name, c.constraint_name "
+            "select c.owner, c.table_name, cc.column_name, "
+            "c.r_owner, rc.table_name, rcc.column_name, c.constraint_name "
             "from all_constraints c "
             "join all_cons_columns cc on cc.owner = c.owner and cc.constraint_name = c.constraint_name "
             "join all_constraints rc on rc.owner = c.r_owner and rc.constraint_name = c.r_constraint_name "
@@ -2864,11 +2908,20 @@ def list_relations(profile: dict, connection, schema: str | None, limit: int = 5
             if not statement:
                 raise DbError("user_error", f"unsupported datasource kind: {kind}")
             cursor.execute(statement, (owner,) if kind in PG_LIKE or kind == "mysql" else [owner])
-            for table, column, ref_table, ref_column, name in cursor.fetchall():
+            for row in cursor.fetchall():
+                # Both schemas travel with the row. They are not decoration: the
+                # relation graph keys an edge by its endpoints, so a row carrying
+                # only bare names turns `sales.order -> customer` and
+                # `archive.order -> customer` into one edge and silently drops
+                # the second. `effective` is the fallback because SQLite-style
+                # engines and some drivers leave the schema column null.
+                table_schema, table, column, ref_schema, ref_table, ref_column, name = row
                 relations.append(
                     {
+                        "schema": table_schema or effective,
                         "table": table,
                         "column": column,
+                        "refSchema": ref_schema or effective,
                         "refTable": ref_table,
                         "refColumn": ref_column,
                         "name": name,
@@ -2992,6 +3045,11 @@ def entry_candidates(
         info = describe_table(profile, connection, table, schema, ask=False)
     except DbError:
         return []
+    # Every candidate carries the schema the catalogue actually resolved, so the
+    # caller can read the column it names. A bare table name that exists twice
+    # used to be probed in `public` — where it does not exist — and the empty
+    # candidate list read as "no column held this value".
+    owner = info.get("schema")
     columns = info.get("columns") or []
     primary = set(info.get("primaryKey") or [])
     indexed: set[str] = set(primary)
@@ -3003,6 +3061,7 @@ def entry_candidates(
                 return [
                     {
                         "table": table,
+                        "schema": owner,
                         "column": entry["name"],
                         "reason": "named by the caller",
                         "indexed": entry["name"] in indexed,
@@ -3033,6 +3092,7 @@ def entry_candidates(
         found.append(
             {
                 "table": table,
+                "schema": owner,
                 "column": name,
                 "reason": reason,
                 "indexed": name in indexed,
@@ -3070,6 +3130,7 @@ def fetch_matching(
     wanted = [value for value in values if value is not None]
     if not wanted:
         return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
+    table, schema = split_qualified(table, schema)
     if kind == "oracle":
         tokens = [f":{index + 1}" for index in range(len(wanted))]
     elif kind == "sqlite":
@@ -3142,6 +3203,10 @@ def count_matching(
     can say "at least this many" without a full COUNT(*).
     """
     kind = profile.get("kind")
+    # The scene file stores bare table names, and so does the catalogue behind
+    # `allowed`; a caller who passed `sales.customer` is asking about the same
+    # table, so the prefix is dropped before the allow-list is consulted.
+    table, schema = split_qualified(table, schema)
     folded = (str(table or "").strip().casefold(), str(column or "").strip().casefold())
     if folded not in allowed:
         return {
@@ -3209,6 +3274,7 @@ def sample_values(
     so a scene file cannot turn into an injection vector.
     """
     kind = profile.get("kind")
+    table, schema = split_qualified(table, schema)
     folded = (str(table or "").strip().casefold(), str(column or "").strip().casefold())
     if folded not in allowed:
         return {
@@ -3326,6 +3392,7 @@ def weak_candidates(
     wanted = [value for value in values if value is not None]
     if not wanted:
         return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
+    table, schema = split_qualified(table, schema)
     if kind == "oracle":
         tokens = [f":{index + 1}" for index in range(len(wanted))]
     elif kind == "sqlite":
@@ -3421,6 +3488,7 @@ def table_ddl(profile: dict, connection, table: str, schema: str | None = None) 
     keeps the four engines consistent.
     """
     kind = profile.get("kind")
+    table, schema = split_qualified(table, schema)
     if kind == "sqlite":
         cursor = connection.cursor()
         try:
@@ -3585,6 +3653,7 @@ def connection_autocommit(kind: str) -> bool:
 
 def sample_rows(profile: dict, connection, table: str, limit: int, schema: str | None) -> dict:
     kind = profile.get("kind")
+    table, schema = split_qualified(table, schema)
     owner = schema
     if kind == "oracle":
         # Resolve the spelling the catalog stores before quoting: `_quote` folds

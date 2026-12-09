@@ -653,6 +653,8 @@ connect". It starts at one column, then follows graph edges one hop at a time:
 - **Reported, not hidden.** A step with no rows is `status: "empty"` — the chain
   breaks there. `warnings` carries `no_edges` (nothing to follow yet), `edges_pending`
   (edges exist but all are still waiting for confirmation), `no_entry`,
+  `schema_ambiguous` (the entry table name lives in more than one schema and the
+  call named none, so nothing was probed — the message lists the candidates),
   `probe_timeout`, `probe_failed`, `step_failed`, `depth_limit`, and `step_limit`;
   `stoppedAt` names the table and reason for each dead end.
 - **The depth cap is one line, not one per table.** A graph with a cycle

@@ -662,6 +662,8 @@ def propose_relation(
     datasource: Optional[str] = None,
     condition: Optional[str] = None,
     note: Optional[str] = None,
+    from_schema: Optional[str] = None,
+    to_schema: Optional[str] = None,
 ) -> dict:
     """Record a join the catalog does not know about. It starts out `pending`.
 
@@ -673,6 +675,12 @@ def propose_relation(
     a soft-delete flag); it is kept with the edge so the walker can apply it.
     Proposing the same pair twice updates that one edge instead of adding a
     second, and reopens it if it had been rejected.
+
+    `from_schema`/`to_schema` qualify the two ends — on a source with
+    `sales.customer` next to `archive.customer` the bare name is ambiguous, and an
+    edge recorded without a schema is walked for whichever copy the walk reaches.
+    Leaving them out keeps the edge unqualified, which is what a single-schema
+    source wants; `sales.customer` in `from_table` also works.
 
     The edge records what searching the referenced column costs — whether an index
     can serve it and roughly how many rows the table holds. That is what lets a
@@ -686,7 +694,8 @@ def propose_relation(
         try:
             _profile, (connection, close) = _open(datasource)
             try:
-                cost = engines.column_cost(profile, connection, to_table, to_column)
+                to_name, to_owner = engines.split_qualified(to_table, to_schema)
+                cost = engines.column_cost(profile, connection, to_name, to_column, to_owner)
             finally:
                 close()
         except Exception:  # noqa: BLE001 - the edge stands without the figures
@@ -701,6 +710,8 @@ def propose_relation(
             note=note,
             indexed=cost.get("indexed"),
             row_estimate=cost.get("rowEstimate"),
+            from_schema=from_schema,
+            to_schema=to_schema,
         )
         return {"ok": True, "datasource": _source(profile), "cost": relations.cost_of(result["edge"]), **result}
     except Exception as error:  # noqa: BLE001
@@ -1179,13 +1190,15 @@ def preview_aliases(
                 except engines.DbError:
                     continue
                 for column in info.get("columns") or []:
-                    allowed.add((scenes._fold(table), scenes._fold(column.get("name"))))
+                    allowed.add((scenes._fold(info.get("table")), scenes._fold(column.get("name"))))
+            members = [scenes._table_key(table) for table in known]
             result = []
             for name, columns in chosen_aliases.items():
                 families = []
                 for item in columns:
                     table = item.get("table")
                     column = item.get("column")
+                    declared = str(item.get("schema") or "").strip() or None
                     entry = {
                         "alias": name,
                         "table": table,
@@ -1197,19 +1210,29 @@ def preview_aliases(
                         "warning": None,
                         "zeroHits": False,
                     }
-                    if scenes._fold(table) not in {scenes._fold(t) for t in known}:
+                    if declared:
+                        entry["schema"] = declared
+                    if not scenes._in_members(table, declared, members):
                         entry["warning"] = "stale — table left the scene"
                         result.append(entry)
                         continue
                     try:
                         # A preview annotates every declared column; an ambiguous
                         # table must read the same way it always did rather than
-                        # turning the whole preview into one question.
-                        info = engines.describe_table(profile, connection, table, None, ask=False)
+                        # turning the whole preview into one question. When the
+                        # alias names a schema, that copy is the one described —
+                        # the two copies of a name can differ in columns.
+                        info = engines.describe_table(profile, connection, table, declared, ask=False)
                     except engines.DbError as error:
                         entry["warning"] = f"stale — {error}"
                         result.append(entry)
                         continue
+                    # `describe_table` resolves the schema the catalogue actually
+                    # answered from, which is the only spelling the panel can use
+                    # to tell `sales.customer` from `archive.customer`.
+                    resolved = str(info.get("schema") or "").strip() or None
+                    if resolved:
+                        entry["schema"] = resolved
                     field = next(
                         (c for c in info.get("columns") or [] if scenes._fold(c.get("name")) == scenes._fold(column)),
                         None,
@@ -1234,7 +1257,8 @@ def preview_aliases(
                             )
                         else:
                             hits = engines.count_matching(
-                                profile, connection, table, column, bound, allowed, limit=capped
+                                profile, connection, table, column, bound, allowed,
+                                limit=capped, schema=resolved,
                             )
                             entry["hits"] = int(hits.get("hits") or 0)
                             entry["truncated"] = bool(hits.get("truncated"))
@@ -1242,7 +1266,8 @@ def preview_aliases(
                             # finding, independent of any warning attached later.
                             entry["zeroHits"] = entry["hits"] == 0
                             sample = engines.sample_values(
-                                profile, connection, table, column, allowed, limit=capped
+                                profile, connection, table, column, allowed,
+                                limit=capped, schema=resolved,
                             )
                             entry["samples"] = sample.get("values") or []
                     except engines.DbError as error:

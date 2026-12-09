@@ -144,6 +144,27 @@ export function renderScope(value) {
 }
 
 /**
+ * A table as the reader has to see it: `sales.customer` when the source keeps
+ * schemas, plain `customer` when it does not.
+ *
+ * On a multi-schema source the bare name is ambiguous — `customer` exists in
+ * `sales` and in `archive` at once — so a rendered walk that dropped the schema
+ * would read as if one table were the other. A single-schema answer keeps its
+ * old shape, because `public.` in front of every line is noise nobody asked for.
+ */
+function spell(schema, table) {
+  const name = table == null ? '' : String(table);
+  const owner = schema == null ? '' : String(schema);
+  return owner ? `${owner}.${name}` : name;
+}
+
+/** One join end as `schema.table.column`, or `table.column` without a schema. */
+function spellColumn(endpoint) {
+  const end = endpoint || {};
+  return `${spell(end.schema, end.table)}.${end.column == null ? '' : end.column}`;
+}
+
+/**
  * Render a trace as a walk: one line per step, with the branch that stopped.
  * The value itself is never printed — it may be personal data and the caller
  * already knows what it searched for.
@@ -153,7 +174,7 @@ function renderTrace(value) {
   const summary = value.summary || {}
   const steps = Array.isArray(value.steps) ? value.steps : []
   const head = []
-  const where = entry.table ? `${entry.table}.${entry.column}` : 'no entry point'
+  const where = entry.table ? spellColumn(entry) : 'no entry point'
   head.push(`trace ${where} — ${summary.tablesHit || 0} table(s) hit in ${value.elapsedMs || 0}ms`)
   const lines = steps.map((step) => {
     const edge = step.edge || {}
@@ -161,12 +182,22 @@ function renderTrace(value) {
     if (edge.source) notes.push(edge.source)
     if (edge.status) notes.push(edge.status)
     const when = step.condition && step.condition.extra ? `  where ${step.condition.extra}` : ''
-    const count = step.status === 'empty' ? '0 rows — the chain stops here' : `${step.rows} row(s)`
-    if (step.status === 'empty') notes.push('broken')
+    // A step that raised and a step that read nothing are different answers:
+    // `0 row(s)` for a failed read would say the chain was followed and broke,
+    // when in fact the table was never read at all.
+    const failed = step.status === 'error'
+    const count = failed
+      ? `failed — ${step.failure || 'the query raised'}`
+      : step.status === 'empty'
+      ? '0 rows — the chain stops here'
+      : `${step.rows} row(s)`
+    if (failed) notes.push(step.timedOut ? 'timed out' : 'not read')
+    else if (step.status === 'empty') notes.push('broken')
     if (step.truncated) notes.push('truncated')
     const fanout = typeof step.fanout === 'number' ? `  fanout ${step.fanout}` : ''
     const label = notes.filter(Boolean).join(' · ')
-    const line = `${step.index}. ${step.table}.${step.condition ? step.condition.column : ''}  ${count}${label ? `  [${label}]` : ''}${fanout}${when}`
+    const column = step.condition ? `.${step.condition.column}` : ''
+    const line = `${step.index}. ${spell(step.schema, step.table)}${column}  ${count}${label ? `  [${label}]` : ''}${fanout}${when}`
     return line
   })
   // The traced key itself never goes into the text: only the column names do.
@@ -230,16 +261,18 @@ function renderTrace(value) {
   }
   const outside = Array.isArray(value.outside) ? value.outside : []
   if (outside.length) {
-    lines.push(`outside the scene (not walked): ${outside.map((item) => item.table).join(', ')}`)
+    lines.push(
+      `outside the scene (not walked): ${outside
+        .map((item) => spell(item.schema, item.table))
+        .join(', ')}`
+    )
   }
 
   const tail = []
   const pending = Array.isArray(value.pending) ? value.pending : []
   for (const item of pending) {
     const edge = item.edge || {}
-    const frm = edge.from || {}
-    const to = edge.to || {}
-    tail.push(`pending: ${frm.table}.${frm.column} -> ${to.table}.${to.column} was not followed (${item.reason || 'not confirmed'})`)
+    tail.push(`pending: ${spellColumn(edge.from)} -> ${spellColumn(edge.to)} was not followed (${item.reason || 'not confirmed'})`)
   }
   for (const warning of value.warnings || []) {
     tail.push(`warning [${warning.code}]: ${warning.message}`)
@@ -347,19 +380,19 @@ export function renderResult(value) {
       const edges = scene.edges || [];
       lines.push(edges.length ? '  confirmed joins:' : '  no confirmed join between its members yet');
       for (const edge of edges) {
-        const frm = edge.from || {};
-        const to = edge.to || {};
-        lines.push(`    ${frm.table}.${frm.column} -> ${to.table}.${to.column}  [${edge.status}]`);
+        lines.push(`    ${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${edge.status}]`);
       }
       const isolated = scene.isolated || [];
       if (isolated.length) lines.push(`  no join reaches: ${isolated.join(', ')}`);
-      const stages = (scene.stages || []).map((s) => `${s.name} (${s.table}, ${s.locate || 'edge'})`);
+      const stages = (scene.stages || []).map(
+        (s) => `${s.name} (${spell(s.schema, s.table)}, ${s.locate || 'edge'})`
+      );
       if (stages.length) lines.push(`  stages: ${stages.join(', ')}`);
       const aliases = scene.aliases || {};
       const aliasNames = Object.keys(aliases);
       if (aliasNames.length) {
         for (const name of aliasNames) {
-          const cols = (aliases[name] || []).map((c) => `${c.table}.${c.column}`).join(', ');
+          const cols = (aliases[name] || []).map((c) => spellColumn(c)).join(', ');
           lines.push(`  business key ${name}${scene.inputAlias === name ? ' [input]' : ''}: ${cols}`);
         }
       }
@@ -372,7 +405,7 @@ export function renderResult(value) {
       const costly = scene.costly || [];
       if (costly.length) {
         for (const c of costly) {
-          lines.push(`  costly join: ${c.table}.${c.column}${typeof c.rowEstimate === 'number' ? ` (~${c.rowEstimate} rows)` : ''}${c.reason ? ` — ${c.reason}` : ''}`);
+          lines.push(`  costly join: ${spell(c.schema, c.table)}.${c.column}${typeof c.rowEstimate === 'number' ? ` (~${c.rowEstimate} rows)` : ''}${c.reason ? ` — ${c.reason}` : ''}`);
         }
       }
     }
@@ -406,8 +439,6 @@ export function renderResult(value) {
   }
   if (value.edge && value.previousStatus) {
     const edge = value.edge
-    const frm = edge.from || {}
-    const to = edge.to || {}
     const stats = edge.stats || {}
     const notes = [`${edge.source} · ${value.previousStatus} -> ${edge.status}`]
     if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
@@ -415,18 +446,16 @@ export function renderResult(value) {
     if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
     const last = stats.lastFailure
     const why = last ? `\nlast failure: ${last.verdict}${last.reason ? ` (${last.reason})` : ''}` : ''
-    return `${frm.table}.${frm.column} -> ${to.table}.${to.column}  [${notes.join(' · ')}]${why}`
+    return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.join(' · ')}]${why}`
   }
   if (value.edge && !Array.isArray(value.edges)) {
     const edge = value.edge
-    const frm = edge.from || {}
-    const to = edge.to || {}
     const stats = edge.stats || {}
     const notes = [edge.source, edge.status]
     if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
     if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
     const condition = edge.condition ? `  when ${edge.condition}` : ''
-    const headline = `${frm.table}.${frm.column} -> ${to.table}.${to.column}  [${notes.filter(Boolean).join(' · ')}]${condition}`
+    const headline = `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}`
     const changes = []
     if (value.created) changes.push('new edge — it starts out pending')
     if (value.reopened) changes.push('reopened — the earlier verdict was dropped')
@@ -450,7 +479,7 @@ export function renderResult(value) {
     if (value.ambiguous.length) {
       lines.push('could not tell which side is the parent:')
       for (const item of value.ambiguous.slice(0, 10)) {
-        lines.push(`  ${item.left.table}.${item.left.column} = ${item.right.table}.${item.right.column}  (${item.reason})`)
+        lines.push(`  ${spellColumn(item.left)} = ${spellColumn(item.right)}  (${item.reason})`)
       }
       if (value.ambiguous.length > 10) lines.push(`  … ${value.ambiguous.length - 10} more`)
       lines.push('propose_relation records the direction you know')
@@ -459,13 +488,11 @@ export function renderResult(value) {
   }
   if (value.deleted && value.counts) {
     const edge = value.deleted
-    const frm = edge.from || {}
-    const to = edge.to || {}
     const tally = ['pending', 'confirmed', 'trusted', 'stale', 'rejected']
       .filter((status) => value.counts[status])
       .map((status) => `${value.counts[status]} ${status}`)
     const left = tally.length ? `${tally.join(', ')} left` : 'the graph is empty now'
-    return `removed ${frm.table}.${frm.column} -> ${to.table}.${to.column}  (${left})`
+    return `removed ${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  (${left})`
   }
   if (Array.isArray(value.edges) && value.counts) {
     const counts = value.counts || {}
@@ -477,14 +504,12 @@ export function renderResult(value) {
       return `${none}\ncall discover_relations to import the declared foreign keys`
     }
     const lines = value.edges.map((edge) => {
-      const frm = edge.from || {}
-      const to = edge.to || {}
       const stats = edge.stats || {}
       const notes = [edge.source, edge.status]
       if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
       if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
       const condition = edge.condition ? `  when ${edge.condition}` : ''
-      return `${frm.table}.${frm.column} -> ${to.table}.${to.column}  [${notes.filter(Boolean).join(' · ')}]${condition}`
+      return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}`
     })
     const head = tally.length ? [`edges — ${tally.join(', ')}`] : []
     const more = value.truncated ? `\n… truncated (${value.total} total)` : ''

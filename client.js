@@ -8282,6 +8282,30 @@ function groupTables(tables) {
       return String(value || '').trim().toLowerCase()
     }
 
+    /* A source may hold the same table name in two schemas at once, so a name
+       the panel prints has to carry its schema or `customer.id` reads as one
+       table appearing twice. The schema is optional on every field that can
+       hold one: a single-schema source keeps the short name it always had,
+       and nothing grows a `public.` prefix. */
+    function spellName(schema, table) {
+      const name = String(table || '').trim()
+      const owner = String(schema || '').trim()
+      return owner && name ? `${owner}.${name}` : name
+    }
+
+    /** A `{table, column, schema?}` endpoint as `schema.table.column`. */
+    function spellColumn(endpoint) {
+      if (!endpoint || !endpoint.table) return ''
+      const name = spellName(endpoint.schema, endpoint.table)
+      return endpoint.column ? `${name}.${endpoint.column}` : name
+    }
+
+    /** A `{table, column, schema?}` pair as `from → to`, both sides spelled. */
+    function spellEdge(edge) {
+      if (!edge || !edge.from || !edge.to) return ''
+      return `${spellColumn(edge.from)} → ${spellColumn(edge.to)}`
+    }
+
     /* Which family a column type belongs to. Two columns can only be joined when
        their families match: `order_no` as varchar and as integer are different
        questions about the same order, and a join between them would compare text
@@ -11300,6 +11324,10 @@ function groupTables(tables) {
           : []
         const entryTable = startAt && startAt.table ? startAt.table : traceTable.trim()
         const entryColumn = startAt && startAt.column ? startAt.column : traceColumn.trim()
+        /* A candidate button names the schema the catalogue resolved, and the
+           server splits `schema.table` back out, so a two-schema source walks the
+           copy the reader picked instead of whichever one comes first. */
+        const entrySchema = startAt && startAt.schema ? String(startAt.schema) : ''
         setTraceBusy(true)
         setTraceError(null)
         setTraceOpen('')
@@ -11310,7 +11338,7 @@ function groupTables(tables) {
           const payload = await apiPost('/trace', {
             value,
             datasource: traceTarget,
-            entry_table: entryTable || undefined,
+            entry_table: entrySchema ? `${entrySchema}.${entryTable}` : entryTable || undefined,
             entry_column: entryColumn || undefined,
             direction: traceDirection,
             confirm_slow: approved.length ? approved : confirmSlow === true ? true : undefined,
@@ -12707,7 +12735,7 @@ function groupTables(tables) {
                         h(
                           'p',
                           { key: index, className: 'dbmcp-hint' },
-                          `${item.table}.${item.column} — ${downgradeReason[item.reason] || item.reason}`,
+                          `${spellColumn(item)} — ${downgradeReason[item.reason] || item.reason}`,
                           // `column_in_other_schema` names the schema that does
                           // hold the column: the answer still came from the
                           // configured schema, so the reader needs to know where
@@ -12726,7 +12754,7 @@ function groupTables(tables) {
                       null,
                       h('p', { className: 'dbmcp-label' }, t('share.conflicts')),
                       conflicts.map((item, index) =>
-                        h('p', { key: index, className: 'dbmcp-hint' }, `${item.table}.${item.column}`),
+                        h('p', { key: index, className: 'dbmcp-hint' }, spellColumn(item)),
                       ),
                     )
                   : null,
@@ -13778,9 +13806,9 @@ function groupTables(tables) {
             h(
               'code',
               { className: 'dbmcp-edge-path' },
-              h('span', null, `${edge.from.table}.${edge.from.column}`),
+              h('span', null, spellColumn(edge.from)),
               h('span', { className: 'dbmcp-edge-arrow' }, ' → '),
-              h('span', null, `${edge.to.table}.${edge.to.column}`),
+              h('span', null, spellColumn(edge.to)),
             ),
             h('span', { className: edgeStatusClass(status) }, edgeStatusLabel(status)),
           ),
@@ -13874,8 +13902,8 @@ function groupTables(tables) {
             typeof place === 'string' ? place : `${(place && place.file) || ''} ${(place && place.detail) || ''}`,
           )
           return [
-            edge.from && `${edge.from.table}.${edge.from.column}`,
-            edge.to && `${edge.to.table}.${edge.to.column}`,
+            spellColumn(edge.from),
+            spellColumn(edge.to),
             edge.condition,
             edge.source,
             edge.id,
@@ -14121,18 +14149,18 @@ function groupTables(tables) {
                 h(
                   'button',
                   {
-                    key: edge.id || `${edge.from.table}.${edge.from.column}`,
+                    key: edge.id || spellEdge(edge),
                     type: 'button',
                     className: 'dbmcp-scene-link',
-                    'aria-label': `${edge.from.table}.${edge.from.column} → ${edge.to.table}.${edge.to.column}`,
+                    'aria-label': spellEdge(edge),
                     onClick: () => openInGraph(edge.id, null),
                   },
                   h(
                     'code',
                     { className: 'dbmcp-edge-path' },
-                    `${edge.from.table}.${edge.from.column}`,
+                    spellColumn(edge.from),
                     h('span', { className: 'dbmcp-edge-arrow' }, ' → '),
-                    `${edge.to.table}.${edge.to.column}`,
+                    spellColumn(edge.to),
                   ),
                   h('span', { className: edgeStatusClass(edge.status) }, edgeStatusLabel(edge.status)),
                 ),
@@ -14603,11 +14631,11 @@ function groupTables(tables) {
                         h(
                           'tr',
                           {
-                            key: `${item.alias}.${item.table}.${item.column}`,
+                            key: `${item.alias}.${item.schema || ''}.${item.table}.${item.column}`,
                             className: item.alias && (item.zeroHits === true || (!item.hits && !item.warning)) ? 'is-zero' : null,
                           },
                           h('td', null, item.alias || ''),
-                          h('td', null, h('code', null, `${item.table}.${item.column}`)),
+                          h('td', null, h('code', null, spellColumn(item))),
                           h('td', null, item.type || ''),
                           h('td', null, item.zeroHits || item.hits ? String(item.hits || 0) : '—'),
                           h('td', null, (item.samples || []).join('、')),
@@ -15017,7 +15045,7 @@ function groupTables(tables) {
               { className: 'dbmcp-trace-mark' },
               node.index === 1 ? t('trace.root') : `d${node.depth}`,
             ),
-            h('code', { className: 'dbmcp-trace-name' }, node.table),
+            h('code', { className: 'dbmcp-trace-name' }, spellName(node.schema, node.table)),
             h('span', { className: 'dbmcp-pill' }, traceRowLabel(status, rows)),
             node.truncated ? h('span', { className: 'dbmcp-pill dbmcp-trace-cut' }, t('trace.truncated')) : null,
             slow ? h('span', { className: edgeStatusClass('pending') }, t('trace.needsConfirmChip')) : null,
@@ -15054,7 +15082,7 @@ function groupTables(tables) {
                 h(
                   'code',
                   null,
-                  edge ? `${edge.from.table}.${edge.from.column} → ${edge.to.table}.${edge.to.column}` : '',
+                  edge ? spellEdge(edge) : '',
                 ),
                 ' ',
                 traceEdgeChip(edge, sceneOn),
@@ -15358,10 +15386,11 @@ function groupTables(tables) {
           lane.forEach((node) => {
             const here = spots[node.index]
             if (!here) return
-            const name = String(node.table || '')
+            const name = spellName(node.schema, node.table)
             const short = name.length > 20 ? `${name.slice(0, 19)}…` : name
             const status = node.status || 'hit'
             const focused = node.index === current
+            const title = `${name} · ${traceRowLabel(status, node.rows || 0)}`
             boxes.push(
               h(
                 'g',
@@ -15374,7 +15403,7 @@ function groupTables(tables) {
                   },
                   tabIndex: 0,
                   role: 'button',
-                  'aria-label': `${node.table} · ${traceRowLabel(status, node.rows || 0)}`,
+                  'aria-label': title,
                 },
                 h('rect', {
                   className: `dbmcp-ov-node is-${status === 'needs_confirm' ? 'pending' : status === 'empty' ? 'stale' : status === 'error' ? 'rejected' : status}${focused ? ' is-focus' : ''}`,
@@ -15394,7 +15423,7 @@ function groupTables(tables) {
                   { className: 'dbmcp-ov-sub', x: here.x + BOX_W / 2, y: here.y + 31, textAnchor: 'middle' },
                   traceRowLabel(status, node.rows || 0),
                 ),
-                h('title', null, `${node.table} · ${traceRowLabel(status, node.rows || 0)}`),
+                h('title', null, title),
               ),
             )
             const parent = node.parent ? spots[node.parent] : null
@@ -15712,7 +15741,7 @@ function groupTables(tables) {
                           type: 'checkbox',
                           checked: ticked,
                           disabled: traceBusy,
-                          'aria-label': `${t('trace.confirmTick')}: ${item.table}.${item.column}`,
+                          'aria-label': `${t('trace.confirmTick')}: ${spellColumn(item)}`,
                           onChange: () =>
                             setTraceApproved(
                               ticked
@@ -15720,7 +15749,7 @@ function groupTables(tables) {
                                 : traceApproved.concat(item.edge),
                             ),
                         }),
-                        h('code', null, `${item.table}.${item.column}`),
+                        h('code', null, spellColumn(item)),
                         h(
                           'span',
                           { className: 'dbmcp-hint' },
@@ -15754,11 +15783,13 @@ function groupTables(tables) {
             : null
         const sceneOn = Boolean(traceScene)
         /* What "save as a scene" records: the tables this walk actually read.
-           A table reached from two parents is still one member. */
+           A table reached from two parents is still one member — but
+           `sales.customer` and `archive.customer` are two, so the name saved
+           carries the schema the walk read. */
         const traceSceneTables = []
         const traceSceneSeen = new Set()
         steps.forEach((step) => {
-          const name = String((step && step.table) || '')
+          const name = spellName(step && step.schema, step && step.table)
           const key = name.toLowerCase()
           if (!name || traceSceneSeen.has(key)) return
           traceSceneSeen.add(key)
@@ -15973,12 +16004,12 @@ function groupTables(tables) {
                   h(
                     'button',
                     {
-                      key: `${item.table}:${item.column}:${index}`,
+                      key: `${item.schema || ''}:${item.table}:${item.column}:${index}`,
                       type: 'button',
-                      className: `dbmcp-btn is-small${item.table === (entry && entry.table) && item.column === (entry && entry.column) ? ' is-primary' : ''}`,
-                      onClick: () => void runTrace(undefined, { table: item.table, column: item.column }),
+                      className: `dbmcp-btn is-small${item.table === (entry && entry.table) && item.column === (entry && entry.column) && (item.schema || '') === ((entry && entry.schema) || '') ? ' is-primary' : ''}`,
+                      onClick: () => void runTrace(undefined, { table: item.table, column: item.column, schema: item.schema }),
                     },
-                    `${item.table}.${item.column}${typeof item.matches === 'number' ? ` · ${fmt(t('trace.rows'), { n: item.matches })}` : ''}`,
+                    `${spellColumn(item)}${typeof item.matches === 'number' ? ` · ${fmt(t('trace.rows'), { n: item.matches })}` : ''}`,
                     /* The engine already says why this column is a candidate
                        ("primary key", "an edge of the relation graph points
                        here", …). It was computed and thrown away, leaving the
@@ -16118,12 +16149,16 @@ function groupTables(tables) {
                 { className: 'dbmcp-trace-aside' },
                 h('p', { className: 'dbmcp-label' }, t('trace.outsideTitle')),
                 h('p', { className: 'dbmcp-hint' }, t('trace.outsideNote')),
-                outside.map((item, index) =>
-                  h(
+                outside.map((item, index) => {
+                  /* The table is out of the scene, and on a two-schema source it
+                     is one specific copy of that name — adding "customer" would
+                     adopt whichever copy the catalogue happens to resolve. */
+                  const name = spellName(item.schema, item.table)
+                  return h(
                     'div',
-                    { key: `${item.table}:${index}`, className: 'dbmcp-trace-outside' },
+                    { key: `${name}:${index}`, className: 'dbmcp-trace-outside' },
                     h('div', { className: 'dbmcp-trace-node-head' },
-                      h('code', { className: 'dbmcp-trace-name' }, item.table),
+                      h('code', { className: 'dbmcp-trace-name' }, name),
                       h('span', { className: 'dbmcp-pill dbmcp-edge-chip is-outside' }, t('trace.outsideChip')),
                     ),
                     h('p', { className: 'dbmcp-hint' }, item.reason),
@@ -16134,13 +16169,13 @@ function groupTables(tables) {
                             type: 'button',
                             className: 'dbmcp-btn is-small',
                             disabled: traceBusy,
-                            onClick: () => void traceAddToScene(item.table),
+                            onClick: () => void traceAddToScene(name),
                           },
                           t('trace.addToScene'),
                         )
                       : null,
-                  ),
-                ),
+                  )
+                }),
               )
             : null,
           steps.length > 0
@@ -16156,7 +16191,7 @@ function groupTables(tables) {
                 { className: 'dbmcp-trace-aside' },
                 h('p', { className: 'dbmcp-label' }, t('trace.stopped')),
                 stopped.map((item, index) =>
-                  h('p', { key: `${item.table}:${index}`, className: 'dbmcp-hint dbmcp-edge-why' }, `${item.table} — ${item.reason}`),
+                  h('p', { key: `${item.table}:${index}`, className: 'dbmcp-hint dbmcp-edge-why' }, `${spellName(item.schema, item.table)} — ${item.reason}`),
                 ),
               )
             : null,

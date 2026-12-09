@@ -1302,14 +1302,22 @@ class Relations(unittest.TestCase):
         self.assertFalse(result["truncated"])
 
     def test_postgres_asks_once_for_the_whole_schema(self):
-        cursor = RoutingCursor({"FOREIGN KEY": [("orders", "customer_id", "customers", "id", "orders_customer_fkey")]})
+        cursor = RoutingCursor(
+            {
+                "FOREIGN KEY": [
+                    ("public", "orders", "customer_id", "public", "customers", "id", "orders_customer_fkey")
+                ]
+            }
+        )
         result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
         self.assertEqual(
             result["relations"],
             [
                 {
+                    "schema": "public",
                     "table": "orders",
                     "column": "customer_id",
+                    "refSchema": "public",
                     "refTable": "customers",
                     "refColumn": "id",
                     "name": "orders_customer_fkey",
@@ -1624,7 +1632,7 @@ class WholeSchemaQuestions(unittest.TestCase):
 
     def test_one_schema_answers_itself(self):
         cursor = RoutingCursor(
-            {"information_schema.tables": [("sales",)], "FOREIGN KEY": [("orders", "cid", "customers", "id", "fk")]}
+            {"information_schema.tables": [("sales",)], "FOREIGN KEY": [("sales", "orders", "cid", "sales", "customers", "id", "fk")]}
         )
         result = engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
         self.assertEqual(result["schema"], "sales")
@@ -1708,6 +1716,51 @@ class BusinessKeyLookups(unittest.TestCase):
         self.assertEqual(engines.bind_value("007", "char"), "007", "leading zeros survive")
         self.assertEqual(engines.bind_value("A001", "date"), "A001")
         self.assertIsNone(engines.bind_value("not a number", "number"))
+
+    # -- a qualified name is a name plus a schema -------------------------
+
+    def test_a_qualified_table_name_splits_into_a_table_and_a_schema(self):
+        # `list_tables` prints `sales.customer`; a caller pastes that back. Taking
+        # the whole string as the table name made the catalogue search for a table
+        # literally called `sales.customer`, find nothing, and raise "table not
+        # found" for a table the previous call had just listed.
+        self.assertEqual(engines.split_qualified("sales.customer"), ("customer", "sales"))
+        self.assertEqual(engines.split_qualified("public.warehouse"), ("warehouse", "public"))
+        self.assertEqual(engines.split_qualified('"sales"."customer"'), ("customer", "sales"))
+        self.assertEqual(engines.split_qualified("customer"), ("customer", None))
+
+    def test_an_explicit_schema_beats_the_prefix(self):
+        # The argument is the caller's explicit answer, so it wins over a guess
+        # read out of the string.
+        self.assertEqual(
+            engines.split_qualified("sales.customer", "archive"), ("customer", "archive")
+        )
+
+    def test_a_dotted_name_is_left_alone_when_it_cannot_be_split(self):
+        # A table name that genuinely contains a dot has no schema half; guessing
+        # would read a table nobody named.
+        self.assertEqual(engines.split_qualified(".customer"), (".customer", None))
+        self.assertEqual(engines.split_qualified("sales."), ("sales.", None))
+
+    def test_a_qualified_name_reaches_the_catalogue_as_two_parts(self):
+        # The describe path is where the bug bit: the query must ask for
+        # table_name='customer' and table_schema='sales', not for the joined string.
+        class Recording(FakeCursor):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                self.bound: list = []
+
+            def execute(self, sql, params=None):
+                self.bound.append(params)
+                super().execute(sql, params)
+
+        cursor = Recording(description=[("id", "integer", "NO", None, None, None, None)], rows=[])
+        try:
+            engines.describe_table(profile("gauss"), FakeConnection(cursor), "sales.customer", None)
+        except engines.DbError:
+            pass
+        self.assertTrue(cursor.executed, "the catalogue must have been asked")
+        self.assertEqual(cursor.bound[0], ("customer", "sales"))
 
     def test_a_column_outside_the_catalogue_is_refused_before_any_sql(self):
         cursor = FakeCursor()
@@ -2691,7 +2744,7 @@ class RelationTruncation(unittest.TestCase):
     """
 
     def _rows(self, count: int):
-        return [(f"t{index}", "fk", "parent", "id", f"fk_{index}") for index in range(count)]
+        return [("public", f"t{index}", "fk", "public", "parent", "id", f"fk_{index}") for index in range(count)]
 
     def test_a_schema_under_the_limit_is_not_truncated(self):
         cursor = RoutingCursor({"FOREIGN KEY": self._rows(2)})
