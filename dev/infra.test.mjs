@@ -12,9 +12,9 @@
  *   2. Line-anchored regexes must tolerate a trailing `\r`. Windows checkouts
  *      with `core.autocrlf` hand the reader CRLF files, and an anchored `$`
  *      then matches nothing at all — the parser returns zero statements for a
- *      project full of joins. The `\r` half of that lives in
- *      `dev/sources.test.py` (a CRLF mapper has to scan the same as an LF one);
- *      the built artifact is guarded by `dev/build-client.mjs --check`.
+ *      project full of joins. Every parser that reads a text file here splits
+ *      on `\r?\n` for that reason; the built artifact is guarded by
+ *      `dev/build-client.mjs --check`.
  *
  * Run through `npm test`.
  */

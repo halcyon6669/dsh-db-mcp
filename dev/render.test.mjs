@@ -1557,7 +1557,7 @@ check(
     /HTTP endpoint still sees every tool/.test(source) &&
     /接入 HTTP 端点的客户端仍然能看到全部工具/.test(source),
 )
-/* Six headings and twenty-two rows is a page you scroll rather than read. A
+/* Six headings and twenty-one rows is a page you scroll rather than read. A
    folded group keeps its switch, its name and its count — those are what a
    reader checks without opening it — and drops only the rows. Folding is a
    browser preference, never a Host setting, so it lives in the panel store. */
@@ -1937,57 +1937,6 @@ check('renderer: an ambiguous pair points at the way to decide it', minedAmbiguo
 
 const minedEmpty = renderResult({ ok: true, mined: 0, ambiguous: [], imported: 0, updated: 0, skipped: 0, edges: [], counts: {} })
 check('renderer: an empty log says so instead of pretending', minedEmpty.includes('holds no statement that joined two tables'), minedEmpty)
-
-const scannedClean = renderResult({
-  ok: true,
-  root: 'E:/project/backend/Record',
-  scanned: 12,
-  mined: 2,
-  ambiguous: [],
-  imported: 1,
-  updated: 0,
-  skipped: 1,
-  edges: [],
-  counts: { pending: 1, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
-})
-check('renderer: a scanned project says how much it read', scannedClean.includes('scanned 12 statement(s) under E:/project/backend/Record'), scannedClean)
-check('renderer: scanning reports what was new and what was already known', scannedClean.includes('mined 2 join(s), 1 new, 1 already known'), scannedClean)
-check('renderer: scanning shows the graph it left behind', scannedClean.includes('graph now: 1 pending'), scannedClean)
-
-const scannedAmbiguous = renderResult({
-  ok: true,
-  root: 'E:/project/backend/Record',
-  scanned: 3,
-  mined: 1,
-  imported: 0,
-  updated: 0,
-  skipped: 0,
-  edges: [],
-  counts: { pending: 0, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
-  ambiguous: [
-    { left: { table: 'account', column: 'id' }, right: { table: 'warehouse', column: 'id' }, hits: 1, reason: 'both unique' },
-  ],
-})
-check(
-  'renderer: a scanned undecidable direction names both columns and why',
-  scannedAmbiguous.includes('account.id = warehouse.id  (both unique)'),
-  scannedAmbiguous,
-)
-
-const scannedEmpty = renderResult({
-  ok: true,
-  root: 'E:/project/backend/Record',
-  scanned: 1,
-  mined: 0,
-  ambiguous: [],
-  imported: 0,
-  updated: 0,
-  skipped: 0,
-  edges: [],
-  counts: {},
-})
-check('renderer: a project with no join says so instead of pretending', scannedEmpty.includes('no mapper XML, @Select/@Update annotation'), scannedEmpty)
-check('renderer: a BaseMapper-only project is not reported as a failure', scannedEmpty.includes('that is not a failure'), scannedEmpty)
 
 const walked = renderResult({
   ok: true,
@@ -2812,28 +2761,6 @@ check(
 )
 check('graph page: a new join is added from a form', /renderEdgeForm\(\)/.test(graphCard) && /graph\.addHint/.test(source))
 check('graph page: the foreign keys can be imported', /discoverEdges\(\)/.test(graphCard) && /graph\.discover/.test(graphCard))
-/* A Spring Boot project is the third source of joins, next to the catalog and
-   the audit log. The tool existed with no way to reach it, so the panel grows one
-   door: a path, a picker when the host has one, and the counts the tool returns. */
-check(
-  'graph page: a Spring Boot project can be scanned from the panel',
-  /const scanEdges = async \(\) =>/.test(source) &&
-    /'\/relations\/scan'/.test(source) &&
-    /String\(graphRoot \|\| ''\)\.trim\(\)/.test(source) &&
-    /renderScanForm\(\)/.test(graphCard) &&
-    /graph\.scan/.test(source),
-)
-check(
-  'graph page: the source path can be picked instead of typed',
-  /__DSH_DIRECTORY_PICKER__/.test(source) && /graph\.pickRoot/.test(source) && /pickRoot/.test(graphCard),
-)
-check(
-  'graph page: a scan reports what it read and what it could not decide',
-  /graph\.scanDone/.test(source) &&
-    /result && result\.ambiguous/.test(graphCard) &&
-    /graph\.scanAmbiguous/.test(source) &&
-    /graph\.scanUnread/.test(source),
-)
 check('graph page: the datasource is picked, not typed', /className: 'dbmcp-input dbmcp-select'/.test(graphCard))
 check(
   'graph page: a datasource is required before anything is read',
@@ -2842,12 +2769,10 @@ check(
 check('graph page: an empty graph explains what to do next', /graph\.empty/.test(graphCard) && /graph\.emptyFiltered/.test(graphCard))
 check('graph page: the row border carries the status colour', /\.dbmcp-edge\.is-pending \{/.test(source) && /\.dbmcp-edge\.is-trusted \{/.test(source))
 
-/* A join read out of a source tree is only actionable if the reader can open the
-   file it was written in. The row therefore carries every place the scan found it,
-   not just the first: the same join is often written once in a mapper and once in
-   an annotation. */
+/* A join that arrived from a shared bundle still carries the places it was read
+   from. The row shows every one of them, not just the first. */
 check(
-  'graph page: a scanned edge names the file it was read from',
+  'graph page: an edge names the file it was read from',
   /edgePlaces/.test(graphCard) &&
     /graph\.readFrom/.test(graphCard) &&
     /edge\.places/.test(graphCard) &&

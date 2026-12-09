@@ -6194,7 +6194,7 @@ export function createHost(options = {}) {
         /* One missing field used to travel all the way down and come back as the
            Python side's "unknown edge: " with the id interpolated blank — a 200
            that says nothing about what the caller forgot. Checked here instead,
-           next to `/relations/scan`'s "root is required". */
+           the way the scene routes check the fields they need. */
         const edgeId = trimmed(payload.edge_id);
         if (!edgeId)
           return sendJson(response, 400, {
@@ -6248,17 +6248,6 @@ export function createHost(options = {}) {
         // see: asking first refused a mine that had nothing to mine. The tool
         // asks its own question, and its `schemas` reaches the picker.
         const result = await callTool("mine_relations", {
-          datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
-          limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/scan") {
-        const root = trimmed(payload.root);
-        if (!root) return sendJson(response, 400, { ok: false, error: "root is required" });
-        const result = await callTool("scan_code_relations", {
-          root,
           datasource: trimmed(payload.datasource) || undefined,
           schema: trimmed(payload.schema) || undefined,
           limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,

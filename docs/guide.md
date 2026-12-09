@@ -109,7 +109,7 @@ tabs:
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit) |
 | Audit log | the last dozen tool calls, converted to your time zone |
-| Relations | the join graph: scan a project for the joins its code writes, propose one by hand, confirm, reject or withdraw one |
+| Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, confirm, reject or withdraw one |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
@@ -440,36 +440,17 @@ statement applies per shard, and `count(*)` comes back as one count per source, 
 total has to be added up outside the merge. See
 *[multi-source runs](reference.md#multi-source-runs)* for the whole contract.
 
-## Scanning a Spring Boot project
+## The relations page
 
-The **Relations** page has three ways to fill the graph, and the third one reads
-code instead of a database. **Scan a project** asks for a folder — type it, or press
-*Pick a folder…* to use the host's own directory dialog — and reads the MyBatis
-mapper XML, the `@Select`-style annotations and the MyBatis-Plus `.apply(...)`
-fragments under it. Nothing is executed and nothing leaves the machine; the files
-are read, and the joins they spell out become edges.
-
-Read the result as two lists, not one number. The count line says how many
-statements were read, how many joins were found and how many edges were recorded.
-Under it, **pairs the catalog could not orient** lists the joins whose direction is
-undecidable (neither side unique, or both), and **files the scanner could not read**
-names the ones it had to skip. Both are always shown: a scan that quietly dropped
-half a project would otherwise look exactly like a scan that found nothing.
-
-Every edge a scan creates arrives **pending**, with source `audit_mined` — a
-statement in a repository is evidence that the join exists, not proof, so it still
-needs confirming on the same page. An edge remembers where it was read from: the
-join path is followed by a `read from` line with the `file:line` places, up to ten,
-merged when a later scan finds the same join written somewhere else.
-
-A project that only uses `BaseMapper` and single-table wrappers has no join in it.
-Zero is the correct answer there, not an error.
+The **Relations** page shows the join graph of one data source and the ways to fill
+it: **Import foreign keys** reads the catalog, **Mine the log** reads the statements
+already audited, and **Add a join** records one the catalog does not declare.
 
 The list under the toolbar is read two different ways. The four status filters —
 all, pending, confirmed, broken — narrow it and each one prints its own count, so
 the size of the graph is visible without opening every row. Next to them, the
 search box looks inside the rows: a table name, a column, a `where` condition, the
-edge id, or one of the `file:line` places a scan recorded. Both apply together, and
+edge id, or one of the `file:line` places an edge carries. Both apply together, and
 a search that matches nothing says so rather than showing the filter's empty state.
 Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
 which is what makes a graph of fifty joins readable in one screenful.

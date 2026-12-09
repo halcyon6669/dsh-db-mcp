@@ -60,8 +60,8 @@ try {
   check('initialize handshake', client.serverInfo !== null, JSON.stringify(client.serverInfo))
   const names = client.tools.map((tool) => tool.name).sort()
   check(
-    'twenty-two tools listed',
-    names.length === 22 && names.includes('test_connection') && names.includes('get_ddl'),
+    'twenty-one tools listed',
+    names.length === 21 && names.includes('test_connection') && names.includes('get_ddl'),
     names.join(', '),
   )
   check(
@@ -75,7 +75,6 @@ try {
       'propose_relation',
       'discover_relations',
       'mine_relations',
-      'scan_code_relations',
       'trace_by_key',
       'feedback_relation',
       'list_scenes',

@@ -68,8 +68,6 @@ CLAUSE_END = re.compile(
 # query.
 JOIN_WORDS = re.compile(r"\bjoin\b", re.IGNORECASE)
 
-FROM_WORDS = re.compile(r"\bfrom\b", re.IGNORECASE)
-
 # Oracle's outer-join marker rides on one operand: `p.order_no (+) = o.order_no`.
 # It is a flavour of join, not part of the column name, so it is dropped first.
 OUTER_MARK = re.compile(r"\(\s*\+\s*\)")
@@ -274,24 +272,6 @@ def _rank(seen: dict[tuple[str, str, str, str], int], limit: int) -> list[dict]:
             }
         )
     return mined
-
-
-def statements_candidates(statements, limit: int = 500) -> list[dict]:
-    """Candidate column pairs mined from statements that were never run.
-
-    The source-tree scanner feeds this: a mapper XML or an `@Select` holds SQL
-    nobody has executed yet, but it is still a person's statement that the join
-    exists. Everything else is the same as `candidates` — pairs are counted and
-    returned in a canonical order, because the child side is the catalog's call.
-    """
-    seen: dict[tuple[str, str, str, str], int] = {}
-    for sql in statements:
-        if not isinstance(sql, str) or not FROM_WORDS.search(sql):
-            continue
-        for left, right in _joins(sql):
-            key = _key(left, right)
-            seen[key] = seen.get(key, 0) + 1
-    return _rank(seen, limit)
 
 
 def candidates(rows, datasources=(), include_anonymous: bool = False, limit: int = 500) -> list[dict]:

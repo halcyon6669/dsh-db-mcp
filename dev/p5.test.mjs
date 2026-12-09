@@ -1041,7 +1041,6 @@ try {
     ['POST', '/relations/condition'],
     ['POST', '/relations/delete'],
     ['POST', '/relations/mine'],
-    ['POST', '/relations/scan'],
     ['POST', '/scenes/save'],
     ['POST', '/scenes/delete'],
     ['POST', '/trace'],
@@ -1229,23 +1228,6 @@ try {
       argsOf({ confirm_no_transaction: false }).confirm_no_transaction,
       argsOf({}).confirm_no_transaction,
     ]),
-  )
-
-  /* `/relations/scan` reads files, so the path is the one argument it cannot
-     invent: an empty root must be refused before any tool call, and the route
-     must not accept SQL either — it imports joins, it does not run them. */
-  const scanNoRoot = await post('/relations/scan', { datasource: 'alpha' })
-  check('the scan route refuses an empty root', scanNoRoot.status === 400, JSON.stringify(scanNoRoot.body).slice(0, 160))
-  const scanArgs = await post('/relations/scan', {
-    root: 'C:/nope',
-    datasource: 'alpha',
-    sql: 'select 1',
-    statement: 'select 1',
-  })
-  check(
-    'the scan route takes a root and no SQL',
-    scanArgs.status !== 404 && !/sql|statement/.test(JSON.stringify(scanArgs.body?.error || '')),
-    JSON.stringify(scanArgs.body).slice(0, 160),
   )
 
   /* A scene is a table list, so the route must forward `tables` as an array and

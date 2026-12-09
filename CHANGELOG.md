@@ -74,7 +74,7 @@ report of each version in more detail.
   one refuses with `needs_schema` and the candidate `schemas`, which fills the picker
   beside the button. The panel's failure body keeps the tool's own keys, since without
   them that list was dropped on the way out and the refusal named a choice it never
-  offered. The same holds for **Scan a project's SQL**. (`server/engines.py`,
+  offered. (`server/engines.py`,
   `server/main.py`, `src/host.js`, `dev/main.test.py`, `dev/schema-listing.test.mjs`.)
 - **The "failing only" chip no longer disappears with the last failure it was
   filtering.** The chip was drawn only while some source was failing, but the filter
@@ -95,6 +95,21 @@ report of each version in more detail.
   the reader typed is still never touched, and the box says why it emptied itself
   instead of leaving a blank field to read as an oversight. (`client.parts/app.js`,
   `client.parts/dict.js`, `client.js`, `dev/render.test.mjs`.)
+
+### Removed
+- **Scanning a project for the joins its code writes is gone.** `scan_code_relations`
+  read a Spring Boot source tree — MyBatis mapper XML, `@Select`/`@Insert` annotations,
+  MyBatis-Plus fragments — and proposed the pairs it found as `pending` edges, which
+  made the relations page a place to point at a checkout. Reading a repository is the
+  agent's job, not the panel's: the tool, its `POST /relations/scan` route, the
+  **Scan a project** button and its directory picker are all removed, and the page now
+  offers the three ways that start from the database — import the declared keys, mine
+  the audited statements, or add a join by hand. Edges already mined this way stay in
+  the graph with the `file:line` places they carry; only the way to make new ones is
+  gone. (`server/main.py`, `server/engines.py`, `src/host.js`, `client.parts/app.js`,
+  `client.parts/dict.js`, `client.js`, `dev/*`, `README.md`, `README.zh.md`,
+  `docs/guide.md`, `docs/guide.zh.md`, `docs/reference.md`, `docs/design-notes.md`,
+  `docs/development.md`.)
 
 ## [3.2.0] - 2026-12-07
 

@@ -15,7 +15,7 @@ client.js           browser half, generated from client.parts/ — do not edit d
 client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
 locale/{en,zh}.json package metadata (title/description) shown by the plugin card
-server/main.py      FastMCP server: twenty-two tools
+server/main.py      FastMCP server: twenty-one tools
 server/engines.py   per-engine connect / introspect / query / DDL
 server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
 server/writes.py    write guard: refuses DDL unless the source's allowDdl switch is on
@@ -136,7 +136,7 @@ is never reached. The counted skip is the SQLite one (`11 passed, 0 failed, 1 sk
 
 What those eleven checks do cover is the half that needs no server: the stdio handshake, the
 published tool list and names, `trace_by_key`'s routing to scenes, the argument shape of every
-relations/scenes/trace/scan route, the bundle routes' wiring and preview-before-import rule,
+relations/scenes/trace routes, the bundle routes' wiring and preview-before-import rule,
 and `list_datasources` on an empty registry. That is a real regression net for the protocol
 and the tool surface — it is not a test of any query.
 
@@ -167,12 +167,7 @@ the suite continues with its database-free checks, and with `DB_MCP_TEST_STRICT=
 Both of those traps now have a regression test, because a fix nobody tests is a fix that
 comes undone. `dev/infra.test.mjs` runs `selftest.mjs` with `--dir=<path>` into a scratch
 directory and asserts the directory exists afterwards (and that no folder named `--dir=…`
-was created beside the checkout) — that is the path-handling half. `dev/sources.test.py`
-class `CarriageReturns` writes the same mapper and Java fixtures with CRLF line endings
-and asserts the scanner finds identical joins and the same line numbers — that is the
-`\r` half. Note what the CRLF test does and does not claim: the scanner normalises
-whitespace rather than anchoring on line ends, so it is CRLF-insensitive by construction
-today, and the test locks that property in rather than repairing a live bug.
+was created beside the checkout) — that is the path-handling half.
 
 ### A runtime directory the suites refuse
 
@@ -487,7 +482,7 @@ server.**
 What that leaves covered, and it is not nothing:
 
 - the protocol and the tool surface — the stdio handshake, the published tool list and names,
-  the argument shape of every relations / scenes / trace / scan route, the bundle routes and
+  the argument shape of every relations / scenes / trace route, the bundle routes and
   their preview-before-import rule, and `list_datasources` on an empty registry;
 - packaging — `npm pack`, install the tarball globally, run the command it installed, uninstall
   it and check nothing survived;

@@ -106,7 +106,6 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | `mcp__db__propose_relation` | 记下目录里没有声明的 join |
 | `mcp__db__discover_relations` | 把声明的外键导入关系图 |
 | `mcp__db__mine_relations` | 从审计日志里已有的语句挖掘 join |
-| `mcp__db__scan_code_relations` | 从项目的 mapper XML、`@Select` 注解与 MyBatis-Plus 片段里挖掘 join |
 | `mcp__db__trace_by_key` | 查一个值落在哪里，以及它沿已确认的 join 跨表走到哪 |
 | `mcp__db__list_scenes` | 一个数据源的场景：命名的表集合，追踪可以限定在里面走 |
 | `mcp__db__save_scene` | 新建或更新一个场景 |
@@ -127,7 +126,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 
 ## 关系图
 
-目录里记的是有人声明过的外键。真实数据库常常没声明，或者声明在登录看不到的地方——所以「什么连什么」存成一张你可以修正的图：`discover_relations` 导入声明的键，`mine_relations` 从审计日志里已有的语句挖出 join，`scan_code_relations` 读 Spring Boot 项目里已经写下的 join（mapper XML、`@Select` 注解、MyBatis-Plus 片段），`propose_relation` 手工补一条。每条边带状态，`trace_by_key` 只沿你确认过的边走，猜测不会悄悄变成事实。
+目录里记的是有人声明过的外键。真实数据库常常没声明，或者声明在登录看不到的地方——所以「什么连什么」存成一张你可以修正的图：`discover_relations` 导入声明的键，`mine_relations` 从审计日志里已有的语句挖出 join，`propose_relation` 手工补一条。每条边带状态，`trace_by_key` 只沿你确认过的边走，猜测不会悄悄变成事实。
 
 **关系图**标签按数据源展示这张图：join 路径、状态角标、边的来源、被确认过几次、目标列是否有索引，以及走一步平均要多久。待确认的边可以确认、带原因否定，或加条件；已失效的边会显示上次失败的原因并给出重检入口；被拒绝的边可以重新打开。已确认与自动信任的边保留确认记录，没有黑箱。图上方的两个按钮负责把图填起来：**导入外键**读目录，**从日志挖掘**读已经审计过的语句。图下方还有一张**代价阈值**卡，用来定「一步最多花多少代价」：慢步骤的阈值、计时窗口留几次、信任需要几次样本、多大的表算大表——决定信任的规则由你调，而不是写死在源码里。
 
