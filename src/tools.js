@@ -454,6 +454,9 @@ export function renderResult(value) {
     const notes = [edge.source, edge.status]
     if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
     if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
+    /* A fresh edge is pending, so the very next thing the caller wants is
+       feedback_relation — which takes this id. */
+    if (edge.id) notes.push(edge.id)
     const condition = edge.condition ? `  when ${edge.condition}` : ''
     const headline = `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}`
     const changes = []
@@ -461,6 +464,16 @@ export function renderResult(value) {
     if (value.reopened) changes.push('reopened — the earlier verdict was dropped')
     if (value.changed === true) changes.push(edge.condition ? 'condition set' : 'condition cleared')
     if (value.changed === false) changes.push('nothing changed')
+    /* `cost` is the one thing worth knowing before confirming a join: an
+       unindexed column on a big table is why the next trace will stop and ask. */
+    const cost = value.cost || {}
+    if (cost.indexed === false) {
+      changes.push(
+        `the referenced column has no index${typeof cost.rowEstimate === 'number' ? `, on a table of ~${cost.rowEstimate} row(s)` : ''} — the trace will ask before it scans`,
+      )
+    } else if (cost.indexed === true && typeof cost.rowEstimate === 'number') {
+      changes.push(`the referenced column is indexed (~${cost.rowEstimate} row(s))`)
+    }
     return [headline, ...changes].join('\n')
   }
   if (typeof value.mined === 'number' && Array.isArray(value.ambiguous)) {
@@ -508,8 +521,18 @@ export function renderResult(value) {
       const notes = [edge.source, edge.status]
       if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
       if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
+      /* The id is what feedback_relation, delete_edge and set_relation_condition
+         take; without it on the line the only place it surfaced was the error a
+         wrong guess produced, so a caller had to fail first to learn it. */
+      if (edge.id) notes.push(edge.id)
       const condition = edge.condition ? `  when ${edge.condition}` : ''
-      return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}`
+      /* `note` is where a caller records the evidence a join came from — a
+         `file:line`, a class name — and `places` is what a scan used to fill.
+         Reading the graph back without them hides why an edge is there. */
+      const why = edge.note ? `\n    ${edge.note}` : ''
+      const places = Array.isArray(edge.places) ? edge.places.filter(Boolean) : []
+      const seen = places.length ? `\n    seen at ${places.slice(0, 5).join(', ')}` : ''
+      return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}${why}${seen}`
     })
     const head = tally.length ? [`edges — ${tally.join(', ')}`] : []
     const more = value.truncated ? `\n… truncated (${value.total} total)` : ''

@@ -991,9 +991,11 @@ def trace_by_key(
     the one you meant instead of the first one found. Naming the table and column
     skips that search and is faster on a large schema.
 
-    `direction` is `down` (follow foreign keys: child to parent), `up` (parent to
-    children) or `both`. `max_depth` is clamped to 6 and `max_rows_per_table` to
-    200.
+    `direction` is `down` (from the parent to the rows that reference it — the
+    direction data flows), `up` (from a child to the row it names) or `both`.
+    That is the sense the walker implements: standing on `customers` and going
+    `down` reaches `orders`, while standing on `orders` and going `up` reaches
+    `customers`. `max_depth` is clamped to 6 and `max_rows_per_table` to 200.
 
     A step that would scan a whole table — no index on a big target, or a window of
     consistently slow walks — is not paid for on its own: it comes back with

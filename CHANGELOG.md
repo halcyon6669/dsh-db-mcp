@@ -129,6 +129,27 @@ report of each version in more detail.
   rejection, so a proxy sitting on 5060 failed `npm test` on a machine where nothing
   was wrong with the code. Both answers are the same answer: try the next number, and
   only give up when the rounds run out. (`dev/port.mjs`, `dev/port.test.mjs`.)
+- **An edge line in `list_edges` carries the id the write tools take.** `feedback_relation`,
+  `delete_edge` and `set_relation_condition` all key on `edge_id`, and the rendered graph
+  never showed one — so an agent that had just proposed a join could only confirm it by
+  guessing, and learned the real id from the `unknown edge` error it got back. The panel
+  never had the problem because it reads the JSON, which has always carried `id`. The id
+  is now one of the bracketed notes on each line, beside the source, the status and the
+  fan-out, and `propose_relation`'s own answer prints it too, since a fresh edge is
+  pending and the next thing a caller wants is to confirm it. (`src/tools.js`,
+  `dev/render.test.mjs`.)
+- **`list_edges` shows the note and the places an edge was recorded from.** `note` is
+  where a caller writes the evidence — `src/main/java/demo/Order.java:31`,
+  `mapper/OrderMapper.xml:18` — and `places` is the list a scan used to fill. Both were
+  in the JSON and neither was rendered, so a graph read back through the tool said a
+  join existed and never said why; the panel's search box has been matching on them all
+  along, which is how the gap went unnoticed. (`src/tools.js`, `dev/render.test.mjs`.)
+- **`propose_relation` reports the cost of the column it just recorded.** The tool has
+  always returned `cost` — whether the referenced column is indexed and roughly how many
+  rows its table holds — and the rendered answer dropped it, so the one fact that decides
+  "confirm this now" versus "add a condition first" only reached the panel. It is now a
+  line of its own when the column has no index, because that is the case that makes the
+  next trace stop and ask for permission to scan. (`src/tools.js`, `dev/render.test.mjs`.)
 
 ### Removed
 - **Scanning a project for the joins its code writes is gone.** `scan_code_relations`

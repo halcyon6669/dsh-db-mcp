@@ -1808,6 +1808,52 @@ const related = renderResult({
 })
 check('renderer: edges read as join paths', related.includes('orders.customer_id -> customers.id'), related)
 check('renderer: an edge carries its source and status', related.includes('fk · confirmed'), related)
+/* The id has to be on the line: feedback_relation, delete_edge and
+   set_relation_condition all take one, and the renderer was the only place a
+   caller could not read it. */
+check('renderer: an edge names the id the write tools take', related.includes('e_9c1f2a'), related)
+/* The note is the evidence the join was recorded from, and a graph read back
+   without it hides why the edge is there. */
+const annotated = renderResult({
+  ok: true,
+  edges: [
+    {
+      id: 'e_1a2b3c',
+      from: { table: 'orders', column: 'customer_id' },
+      to: { table: 'customers', column: 'id' },
+      source: 'manual',
+      status: 'confirmed',
+      condition: null,
+      note: 'src/main/java/demo/Order.java:31',
+      places: ['mapper/OrderMapper.xml:18'],
+      stats: { confirmCount: 2 },
+    },
+  ],
+  counts: { pending: 0, confirmed: 1, trusted: 0, stale: 0, rejected: 0 },
+  total: 1,
+  truncated: false,
+})
+check('renderer: an edge carries the note that says where it came from', annotated.includes('src/main/java/demo/Order.java:31'), annotated)
+check('renderer: an edge lists the places it was seen at', annotated.includes('seen at mapper/OrderMapper.xml:18'), annotated)
+check(
+  'renderer: an edge with no id still renders',
+  renderResult({
+    ok: true,
+    edges: [
+      {
+        from: { table: 'a', column: 'b_id' },
+        to: { table: 'b', column: 'id' },
+        source: 'fk',
+        status: 'pending',
+        condition: null,
+        stats: {},
+      },
+    ],
+    counts: { pending: 1, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
+    total: 1,
+    truncated: false,
+  }).includes('a.b_id -> b.id'),
+)
 check('renderer: the edge header counts every status', related.includes('2 pending') && related.includes('1 rejected'), related)
 check(
   'renderer: a filtered graph with no rows still counts what exists',
@@ -1877,6 +1923,53 @@ check(
       stats: {},
     },
   }).includes('new edge — it starts out pending'),
+)
+/* The line right after a proposal is the one that gets confirmed, and the id is
+   the only handle feedback_relation takes. */
+check(
+  'renderer: a proposed edge hands back the id to confirm it with',
+  renderResult({
+    ok: true,
+    created: true,
+    edge: {
+      id: 'e_5f2c81',
+      from: { table: 'a', column: 'b_id' },
+      to: { table: 'b', column: 'id' },
+      source: 'manual',
+      status: 'pending',
+      stats: {},
+    },
+  }).includes('e_5f2c81'),
+)
+/* The cost is why a caller decides whether to confirm now or add a condition. */
+check(
+  'renderer: a proposal on an unindexed column warns about the scan',
+  renderResult({
+    ok: true,
+    created: true,
+    cost: { indexed: false, rowEstimate: 4200000 },
+    edge: {
+      id: 'e_77aa01',
+      from: { table: 't_trans', column: 'order_id' },
+      to: { table: 't_order', column: 'order_no' },
+      source: 'manual',
+      status: 'pending',
+      stats: {},
+    },
+  }).includes('no index') &&
+    renderResult({
+      ok: true,
+      created: true,
+      cost: { indexed: false, rowEstimate: 4200000 },
+      edge: {
+        id: 'e_77aa01',
+        from: { table: 't_trans', column: 'order_id' },
+        to: { table: 't_order', column: 'order_no' },
+        source: 'manual',
+        status: 'pending',
+        stats: {},
+      },
+    }).includes('~4200000 row(s)'),
 )
 check(
   'renderer: clearing a condition says so',
