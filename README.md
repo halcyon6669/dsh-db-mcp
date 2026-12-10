@@ -41,10 +41,16 @@ source exists.
 
 ## Screenshots
 
-**The source list.** A health strip across the top, sources grouped the way you
-grouped them, engine badges, the identifier each tool call needs, and a failed probe
-stays inline with its full error and a copy button. The **Import from DBeaver** tab
-sits right next to it.
+**The source list.** One health strip across the top reports the MCP service, the total
+number of connections, how many are healthy, and offers a filter that jumps straight to
+the ones that are not. Below it, a row per source: engine badge, the read-only /
+writable switch (`DDL` appears once writes are on), the target, the banner the last
+probe came back with, and the **identifier every tool call needs**, one click to copy. A
+failed probe stays inline with its full error and a copy button. The tab strip above runs
+from **New source** and **Import from DBeaver** through runtime diagnostics, tools and
+the audit log to the relation graph, scenes, trace, SQL and share. The card at the
+bottom says which sessions are limited to which sources. (The panel follows the UI
+language; this capture is the Chinese one.)
 
 ![Data source list](https://raw.githubusercontent.com/halcyon6669/dsh-db-mcp/main/asset/source-list.png)
 

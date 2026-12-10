@@ -80,6 +80,16 @@ report of each version in more detail.
   groups you open are kept per source, so the next visit starts where the last one
   ended. Deleting a source drops its folds with it.
 
+- **The README screenshot shows the panel as it ships now.** `asset/source-list.png`
+  was still the 0.9.7 page: seven tabs, a `test` group, two sources, `总连接 2`. It is
+  now a real capture of 3.2.0 taken off the live panel — twelve tabs, six sources, and
+  every probe green — showing the health strip counts, the read-only / writable switch
+  with `DDL` beside it, the engine badge, the banner each probe returned and the
+  identifier chip a tool call needs. The caption in both READMEs was rewritten to name
+  those parts instead of the old picture, and the English one says the capture follows
+  the panel's UI language (Chinese), so nobody mistakes the labels for English copy.
+  (`asset/source-list.png`, `README.md`, `README.zh.md`.)
+
 ### Fixed
 - **An ambiguous entry table is refused instead of reported as a missing value.** On a
   two-schema source, `trace_by_key(value, entry_table="sales_order", entry_column="id")`
