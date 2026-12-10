@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-10
+
 ### Added
 - **The package ships the `db-relations-from-code` skill.** A schema with no declared
   foreign keys, or one whose application never writes a SQL join, is the case this
@@ -2841,7 +2843,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.2.0...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.2.0...v3.3.0
 [3.2.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.1.0...v3.2.0
 [3.1.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.0.0...v3.1.0
 [3.0.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v2.0.1...v3.0.0
