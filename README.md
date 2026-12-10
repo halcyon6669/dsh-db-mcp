@@ -242,6 +242,27 @@ are bound server-side. The **SQL** tab is the one place a statement is yours —
 [the reference's multi-source section](docs/reference.md#multi-source-runs) for what
 that call does with it.
 
+## The skill it ships
+
+A datasource with no declared foreign keys is the case this plugin exists for, and also
+the one an agent gets wrong most often: `discover_relations` imports nothing,
+`trace_by_key` has nothing to walk, and the obvious next move — guessing joins from
+column names — produces a graph that answers a different question.
+
+So the package ships a skill for it, **`db-relations-from-code`**, in `skills/`. It is
+the reading list: find the joins in the application (MyBatis mappings, JPA entities,
+hand-written DAOs, a `WHERE a.x = b.y`), prove each candidate against the data with an
+orphan count before proposing it, qualify both ends so a duplicate table name cannot
+resolve to the wrong schema, and drive `propose_relation` + `feedback_relation` until
+the edges are `trusted` rather than left `pending`.
+
+Installing the plugin is all it takes — no second copy to keep in sync. The body stays
+in this package and is read from there on every invocation, and a copy you keep yourself
+under `.dsh/skills` or `.agents/skills` outranks it, so an edited copy is the one that
+wins. On a host without a skill registry (the standalone `dsh-db-mcp ui`, a bare MCP
+client) the provider is simply not registered and everything else still works. See
+[the reference](docs/reference.md#the-bundled-skill) for the provider contract.
+
 ## Trace by value, and scenes
 
 The **Trace** tab starts from one value and walks confirmed joins; the **Scenes** tab

@@ -11,6 +11,8 @@ src/host.js         Host half: registry, DBeaver import, probes, settings, audit
 src/mcp.js          minimal MCP client over stdio (newline-delimited JSON-RPC)
 src/secretbox.js    AES-256-GCM envelopes for secrets.json, plus the secret.key file
 src/tools.js        spawns the Python server, publishes its tools on the host tools service
+src/skill.js        the skill provider: reads skills/ and registers it on the host skills service
+skills/             the bundled db-relations-from-code skill: SKILL.md plus references/
 client.js           browser half, generated from client.parts/ — do not edit directly
 client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
@@ -31,7 +33,12 @@ asset/              screenshots and diagram exports used by the READMEs
 The package ships `index.js`, `src/*.js`, `client.js`, `locale/*.json`, `icon.svg`,
 `icon.png` (the same artwork as a raster copy; the svg stays the manifest icon),
 `cordis.patch.yml`, `server/*.py`, `server/requirements.txt`, `docs/*.md`, both
-READMEs and the license. `client.parts/` and `dev/` stay out of the tarball: the browser
+READMEs and the license. It also ships `skills/`: the skill body is a file the installed
+package reads at run time, so it has to be in the tarball rather than only in this
+checkout. `skills/*/evals/` stays out — those fixtures drive this repository's own
+scoring runs, not the shipped skill.
+
+`client.parts/` and `dev/` stay out of the tarball: the browser
 loads the generated `client.js` alone (DSH cannot resolve sibling relative requires),
 so edit a part, run `node dev/build-client.mjs`, and commit both the part and the
 regenerated file. `asset/` and `docs/*.drawio` stay out of the npm tarball on
@@ -93,6 +100,7 @@ npm run test:manual-probe # only the panel's own press skips the retry window
 npm run test:ui-server # the standalone page: token, Host, Origin, one port, one instance
 npm run test:cli      # the dsh-db-mcp command line, offline
 npm run test:manual   # the two offline probes' --self-check verdict rules
+npm run test:skill    # the bundled skill: frontmatter, provider contract, host registration
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
 npm run test:changelog # the changelog's structure and its per-version sections
 ```
@@ -107,6 +115,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, the shared limit file is the one both readers use, every file in a shipped directory is matched by `files` (so a new `server/*.json` cannot be left out of the tarball), and the port list in `dev/port.mjs` is re-measured against the running Node in both directions |
 | `dev/port.test.mjs` | `dev/port.mjs`: the retry in `listenForFetch` drops a refused port and asks again, running out of rounds rejects instead of hanging or leaving a listener behind, the seventeen refused ports inside the Windows dynamic range are on the list while the numbers Node accepts are not, and a port this OS cannot bind is still listed when Node refuses it |
 | `dev/shims.test.mjs` | mounts `index.js`, checks both routes, `/reload`, tool publication, and that `package.json` has no BOM |
+| `dev/skill.test.mjs` | the bundled `db-relations-from-code` skill: the frontmatter parser (flat keys, a folded value joined back together, CRLF, an unclosed block, a file with none), that the shipped `SKILL.md` parses into a name and a description the registry will accept, and the provider contract — one candidate, rank 600 so a local copy wins, `provider` equal to the registered name, `path` and `resourceBase` both pointing at the shipped directory so `references/entry-points.md` resolves, `get()` returning the body with the frontmatter stripped. A broken file (no description, an empty body, an invalid name) yields nothing rather than throwing, because a throw in `list()` would fail the whole skill catalog. It also mounts `index.js` twice: on a host with a `skills` service it registers a provider that serves the shipped skill while the panel routes still register, and on a host without one the panel still mounts and the skill request simply goes unanswered |
 | `dev/parse.test.mjs` | the connection-string parser (DSN, JDBC, TNS, SID, paths) |
 | `dev/render.test.mjs` | components rendered with a stub React: tab bar, form fields, list, bulk bar, breadcrumbs |
 | `dev/i18n.test.mjs` | en/zh key parity, no dead keys, no stray copy outside the dictionaries |

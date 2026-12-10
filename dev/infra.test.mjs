@@ -169,9 +169,12 @@ const mustShip = [
   'bin/dsh-db-mcp.js',
   'src/cli.js',
   'src/host.js',
+  'src/skill.js',
   'server/catalog-limits.json',
   'server/main.py',
   'server/requirements.txt',
+  'skills/db-relations-from-code/SKILL.md',
+  'skills/db-relations-from-code/references/entry-points.md',
   'docs/cli.md',
   'docs/cli.zh.md',
 ]
@@ -189,7 +192,7 @@ check(
    here: every file this checkout would ship from a shipped directory has to be
    named by a `files` pattern, and npm has to agree — a glob that reads correctly
    but that npm matches differently is the same bug one layer down. */
-const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui']
+const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui', 'skills']
 
 /* The working tree keeps files that must not reach a user. Each rule is here so
    that a new exclusion has to be justified instead of being smuggled in by
@@ -200,6 +203,10 @@ const notShipped = [
   {
     rule: /^docs\/superpowers\//,
     why: 'implementation plans are working documents for this repository, not for a user',
+  },
+  {
+    rule: /^skills\/[^/]+\/evals\//,
+    why: 'skill eval fixtures drive this repository\'s own scoring runs, not the shipped skill',
   },
   { rule: /(^|\/)__pycache__\//, why: 'bytecode is generated' },
   { rule: /\.pyc$/, why: 'bytecode is generated' },

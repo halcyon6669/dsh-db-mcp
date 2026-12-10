@@ -54,6 +54,7 @@
     "server/*.py",
     "server/*.json",
     "server/requirements.txt",
+    "skills",
     "docs/*.md",
     "CHANGELOG.md",
     "LICENSE",
@@ -61,8 +62,8 @@
     "README.zh.md"
   ],
   "scripts": {
-    "test": "node dev/build-client.mjs --check && node dev/engines.test.mjs && node dev/mcp.test.mjs && node dev/audit-entries.test.mjs && node dev/manual-probe.test.mjs && node dev/password-target.test.mjs && node dev/target-change-permissions.test.mjs && node dev/setup-stream.test.mjs && node dev/ui-server.test.mjs && node dev/cli.test.mjs && node dev/manual.test.mjs && node dev/selftest.mjs && node dev/port.test.mjs && node dev/infra.test.mjs && node dev/shims.test.mjs && node dev/parse.test.mjs && node dev/schema-listing.test.mjs && node dev/render.test.mjs && node dev/scope.test.mjs && node dev/i18n.test.mjs && node dev/p5.test.mjs && node dev/docs.check.mjs && node dev/changelog.mjs check",
-    "test:ci": "node dev/build-client.mjs --check && node dev/shims.test.mjs && node dev/parse.test.mjs && node dev/schema-listing.test.mjs && node dev/render.test.mjs && node dev/i18n.test.mjs && node dev/p5.test.mjs && node dev/port.test.mjs && node dev/infra.test.mjs && node dev/manual-probe.test.mjs && node dev/password-target.test.mjs && node dev/target-change-permissions.test.mjs && node dev/setup-stream.test.mjs && node dev/ui-server.test.mjs && node dev/cli.test.mjs && node dev/manual.test.mjs && node dev/selftest.mjs && node dev/docs.check.mjs && node dev/changelog.mjs check",
+    "test": "node dev/build-client.mjs --check && node dev/engines.test.mjs && node dev/mcp.test.mjs && node dev/audit-entries.test.mjs && node dev/manual-probe.test.mjs && node dev/password-target.test.mjs && node dev/target-change-permissions.test.mjs && node dev/setup-stream.test.mjs && node dev/ui-server.test.mjs && node dev/cli.test.mjs && node dev/manual.test.mjs && node dev/selftest.mjs && node dev/port.test.mjs && node dev/infra.test.mjs && node dev/skill.test.mjs && node dev/shims.test.mjs && node dev/parse.test.mjs && node dev/schema-listing.test.mjs && node dev/render.test.mjs && node dev/scope.test.mjs && node dev/i18n.test.mjs && node dev/p5.test.mjs && node dev/docs.check.mjs && node dev/changelog.mjs check",
+    "test:ci": "node dev/build-client.mjs --check && node dev/shims.test.mjs && node dev/parse.test.mjs && node dev/schema-listing.test.mjs && node dev/render.test.mjs && node dev/i18n.test.mjs && node dev/p5.test.mjs && node dev/port.test.mjs && node dev/infra.test.mjs && node dev/skill.test.mjs && node dev/manual-probe.test.mjs && node dev/password-target.test.mjs && node dev/target-change-permissions.test.mjs && node dev/setup-stream.test.mjs && node dev/ui-server.test.mjs && node dev/cli.test.mjs && node dev/manual.test.mjs && node dev/selftest.mjs && node dev/docs.check.mjs && node dev/changelog.mjs check",
     "test:engines": "node dev/engines.test.mjs",
     "test:mcp": "node dev/mcp.test.mjs",
     "test:audit-entries": "node dev/audit-entries.test.mjs",
@@ -73,7 +74,8 @@
     "test:manual": "node dev/manual.test.mjs",
     "test:docs": "node dev/docs.check.mjs",
     "test:changelog": "node dev/changelog.mjs check",
-    "test:setup-stream": "node dev/setup-stream.test.mjs"
+    "test:setup-stream": "node dev/setup-stream.test.mjs",
+    "test:skill": "node dev/skill.test.mjs"
   },
   "dsh": {
     "bundle": {

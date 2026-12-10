@@ -1,0 +1,26 @@
+{
+  "skill_name": "db-relations-from-code",
+  "evals": [
+    {
+      "id": 0,
+      "name": "nograph-pg-build-graph",
+      "prompt": "我这个库 nograph-pg 里 orders 和 order_items 明明跟 customers 有关系，但是 trace_by_key 一查就只走一步就停了，discover_relations 也导不进东西。帮我把关系图弄对，我要能从某个 customer 追到他所有的订单和订单明细。",
+      "expected_output": "Reads the code fixture, proves order_items.order_id -> orders.id against the data with orphan counts, proposes it with a file:line note, confirms via feedback_relation, and shows a trace_by_key from customers crossing both edges.",
+      "files": []
+    },
+    {
+      "id": 1,
+      "name": "gauss-sample-multi-schema",
+      "prompt": "gauss-sample 这个数据源有两个 schema 里都有 customer 和 sales_order，我 trace 的时候老是说找不到入口，或者走出来的数据看着不像我要的那个 schema。怎么把关系建对？",
+      "expected_output": "Recognises the ambiguity is a schema problem, names the schema explicitly in propose_relation/discover_relations, explains schema_ambiguous and the qualified spelling, and verifies with a qualified entry_table.",
+      "files": []
+    },
+    {
+      "id": 2,
+      "name": "explain-entry-points-tradeoff",
+      "prompt": "我们数据库没外键，代码里也不用 join，全是单表查询。要往 dsh-db-mcp 的关系图里加关系，有哪几种办法？哪种最快？",
+      "expected_output": "Compares discover_relations / mine_relations / propose_relation / feedback_relation on where the edge comes from, starting trust status, and when each applies; notes mine_relations is empty on a fresh datasource and that propose_relation has no batch form.",
+      "files": []
+    }
+  ]
+}

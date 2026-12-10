@@ -22,6 +22,23 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Added
+- **The package ships the `db-relations-from-code` skill.** A schema with no declared
+  foreign keys, or one whose application never writes a SQL join, is the case this
+  plugin exists for and the case an agent gets wrong: it proposes the obvious
+  `id`-to-`id` pair, the trace comes back empty, and nothing in the tool output says
+  what to read instead. The skill is that reading list — MyBatis statements, JPA
+  entities, hand-written DAOs, entry points worth grepping first — and it now travels
+  with the plugin, so an install has it without a second copy to keep in step. It is
+  served by a provider this package registers on the host's `skills` service, reading
+  `skills/db-relations-from-code/SKILL.md` in place; the relative `references/…` links
+  in its body resolve against that directory. The provider is registered on a nested
+  fiber and never in this plugin's own `inject`, so a host with no skill registry — the
+  standalone page, a plain MCP client — still mounts the panel and the tools. Its rank
+  is 600, below every local root, so a copy in `.agents/skills` or `.dsh/skills` wins
+  and the bundled one is only the fallback. A missing or malformed file makes the
+  provider serve nothing rather than throw, because a throw in `list()` fails the whole
+  catalog and not just this entry. (`src/skill.js`, `index.js`,
+  `skills/db-relations-from-code/`, `dev/skill.test.mjs`.)
 - **A Web UI button opens the panel as a page of its own.** The panel inside DSH is a
   side view: it shares the window's width with a conversation and goes away with it.
   The masthead now carries **Web UI** beside the docs link, and pressing it asks the

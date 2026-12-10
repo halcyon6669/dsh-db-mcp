@@ -11,6 +11,8 @@
 import { join } from 'node:path'
 import { homedir } from 'node:os'
 
+import { createProvider as createSkillProvider } from './src/skill.js'
+
 const API_PREFIX = '/plugins/db-mcp/api'
 const RELOAD_PATH = `${API_PREFIX}/reload`
 
@@ -57,6 +59,20 @@ export function apply(ctx, config = {}) {
   // Warm the implementation so a broken edit fails at mount time, not on the
   // first request, but never block the loader on it.
   loadHost().catch(() => {})
+
+  /* The skill this package ships. Registered on a nested fiber rather than by
+     putting `skills` in this plugin's own `inject`, so a host without a skill
+     registry (the standalone `dsh-db-mcp ui`, a bare MCP client) still gets the
+     panel and the tools. Cordis unloads the nested fiber when `skills` goes
+     away, which unregisters the provider with it.
+
+     The `typeof` guard is for embedders that call `apply()` with a hand-built
+     context — the shim suites do — rather than a real Cordis one. */
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['skills'], (skillsCtx) => {
+      skillsCtx.skills.registerProvider(() => createSkillProvider())
+    })
+  }
 
   ctx.effect(() =>
     ctx.webServer.register({

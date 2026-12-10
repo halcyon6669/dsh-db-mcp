@@ -382,6 +382,51 @@ string the driver produced. A code the installed page has never heard of falls b
 `message` rather than showing the code, which is what keeps an old page working against
 a newer server.
 
+## The bundled skill
+
+The package ships one skill, `db-relations-from-code`, under `skills/`. It is the
+reading list for the case this plugin exists for: a datasource whose engine declares no
+foreign keys, so `discover_relations` imports nothing and `trace_by_key` has no edges to
+walk. The body explains how to find the joins in the application instead — MyBatis
+mappings, JPA entities, hand-written DAOs, a `WHERE a.x = b.y` in a query — how to prove
+each candidate against the data before proposing it, and how to drive
+`propose_relation` and `feedback_relation` until the edges are `trusted`.
+
+`src/skill.js` registers it as a skill provider on the host's `skills` service. Three
+properties of that registration are deliberate:
+
+- **One copy.** The body is the file in this package, read at invocation time, not a
+  second copy written into a skill root on install. A copy under `.dsh/skills` or
+  `.agents/skills` would take precedence (rank 100/500 against this provider's 600), so
+  two copies would mean an edit to the shipped file silently doing nothing.
+- **Registered on a nested fiber.** `skills` is not in this plugin's own `inject`, so a
+  host without a skill registry — the standalone `dsh-db-mcp ui`, a bare MCP client —
+  still gets the panel and the tools; the provider simply is not registered there.
+- **It fails quiet.** A missing or malformed `SKILL.md` makes `list()` return no
+  candidates instead of throwing, because a throw inside `list()` fails the whole skill
+  catalog, taking every other skill down with it.
+
+| Detail | Value |
+| ------ | ----- |
+| Provider name | `db-mcp` |
+| Skill name | `db-relations-from-code` |
+| Rank | 600 (a packaged provider; local roots win) |
+| Source | `bundled` |
+| Path | `skills/db-relations-from-code/SKILL.md` |
+| `resourceBase` | the same directory, so the body's `references/entry-points.md` resolves |
+| Invocation | model and user, both |
+
+The file keeps its YAML frontmatter — `name`, `description`, `compatibility` — so it is
+still a valid standalone skill for anyone who copies it into a skill root. The provider
+strips the frontmatter from the body it serves, because `name` and `description` already
+reach the model through the catalog. The flat `key: value` subset is parsed by hand; a
+wrapped value (continuation lines indented under its key) is joined back into one line,
+and a YAML parser is not a dependency this plugin takes on for one file.
+
+What does not refresh: a change to the *description* reaches the catalog at the next
+`skills/change` or restart. The body is re-read on every `get()`, so an edit to the
+instructions takes effect on the next invocation.
+
 ## Files
 
 All under `$DSH_HOME/db-mcp` (override with the `runtimeDir` option), mode `0600`,
