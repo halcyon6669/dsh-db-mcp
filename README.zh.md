@@ -151,7 +151,7 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 - **默认只读**，三道互相独立的闸门：数据源列表标题行上的全局写开关 + 单源标记 + 单独的 DDL 开关，全部打开才允许写入。
 - **可写的数据源可以写登录能看到的每一个模式。** 边界就是数据库本身：一个登录被授予了哪个模式，就能写哪个模式。读取不受限制。拦截发生在 Python 服务里，面板、智能体和 HTTP 接口一视同仁。
 - **DDL 需要显式开启。** `create`、`alter`、`drop`、`truncate`、`rename`、`grant`、`revoke` 在数据源的 DDL 开关打开之前一律拒绝；`insert`、`update`、`delete` 不受影响。
-- **口令不出本机，且加密落盘。** `secrets.json` 里每个数据源存的是 AES-256-GCM 信封，密钥在旁边的 `secret.key`（`0600`）；任何 HTTP 接口都不返回它，Python 子进程拿到的也只是很短的环境变量白名单，而不是整个 DSH 环境。
+- **口令不出本机，且加密落盘——除非你把它导出去。** `secrets.json` 里每个数据源存的是 AES-256-GCM 信封，密钥在旁边的 `secret.key`（`0600`），Python 子进程拿到的也只是很短的环境变量白名单，而不是整个 DSH 环境。任何接口都不返回口令，*除非你要求*：*分享* 页的 **导出列表** 写出的数据源包里，每条都带着它已存的口令，明文，所以那个文件得按口令对待。别处不会要求——这个标志是每次请求单独传的、永远不是默认值，而且导出是个按钮不是工具，智能体够不到它。
 - **每次工具调用都有审计**，写入 `logs/audit.jsonl`——工具、数据源、耗时、行数、SQL；结果行永不记录。
 - **有一页会跑你自己写的语句，但它照样受上面每一道闸门约束。** **SQL** 标签是「面板替你拼语句」的例外：你粘一条语句、勾上它可以跑的数据源，页面背后那一条路由把它交给 `execute_sql_many`——智能体用的同一个工具，同样的开关、行数上限和审计。这里不是第二条更松的 SQL 通路。追踪页和场景页依旧不跑自己的 SQL：它们的语句由关系图生成、在服务端绑定参数。结构浏览只转发 `list_tables` 与 `describe_table`。
 
@@ -160,8 +160,8 @@ dsh plugin --profile web add dsh-db-mcp       # Web 端
 | 文档 | 内容 |
 | ---- | ---- |
 | [CHANGELOG.md](CHANGELOG.md) | 每个版本改了什么 —— 一版一段、带日期，外加 `main` 上还没来得及发布的部分 |
-| [docs/guide.zh.md](docs/guide.zh.md) | 面板操作：安装、连接串、导入、分组、结构浏览（中文） |
-| [docs/safety.zh.md](docs/safety.zh.md) | 三道闸门、DDL 开关，以及外部客户端仍受哪些约束（中文） |
+| [docs/guide.zh.md](docs/guide.zh.md) | 面板操作：安装、连接串、导入、分组、结构浏览、十二个标签、分享关系图与数据源列表（中文） |
+| [docs/safety.zh.md](docs/safety.zh.md) | 三道闸门、DDL 开关、外部客户端仍受哪些约束，以及导出的清单里有什么（中文） |
 | [docs/clients.zh.md](docs/clients.zh.md) | HTTP 端点、接入其它客户端、工具清单（中文） |
 | [docs/cli.zh.md](docs/cli.zh.md) | `dsh-db-mcp` 命令行——`setup`、`ui`、`mcp`、`client-config`——以及 `ui` 打开的那张管理页，数据源都在那里管（中文） |
 | [docs/runtime.zh.md](docs/runtime.zh.md) | 运行时目录、Python 依赖、Docker 测试库、排错（中文） |

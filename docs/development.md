@@ -12,17 +12,29 @@ src/mcp.js          minimal MCP client over stdio (newline-delimited JSON-RPC)
 src/secretbox.js    AES-256-GCM envelopes for secrets.json, plus the secret.key file
 src/tools.js        spawns the Python server, publishes its tools on the host tools service
 src/skill.js        the skill provider: reads skills/ and registers it on the host skills service
+src/cli.js          the standalone-page command line (dsh-db-mcp ui)
+bin/dsh-db-mcp.js   the npm bin shim that hands over to src/cli.js
 skills/             the bundled db-relations-from-code skill: SKILL.md plus references/
 client.js           browser half, generated from client.parts/ — do not edit directly
 client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
+ui/                 the standalone page: server.mjs, shell.html/js/css, assets/ (React copies)
 locale/{en,zh}.json package metadata (title/description) shown by the plugin card
 server/main.py      FastMCP server: twenty-one tools
 server/engines.py   per-engine connect / introspect / query / DDL
+server/store.py     reads the registry written by the Host
 server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
+server/relations.py the relation graph: edges, discovery, proposals, conditions
+server/scenes.py    saved table sets, stages, aliases and the alias preview
+server/tracing.py   the trace walker over confirmed and trusted edges
+server/mining.py    joins mined out of the audit log
+server/audit.py     reads and appends logs/audit.jsonl
+server/bundle.py    the shareable relation-graph bundle: export, preview, import
+server/bundle_cli.py the bundle command line behind the bin shim
 server/writes.py    write guard: refuses DDL unless the source's allowDdl switch is on
 server/secretbox.py opens the envelopes written by src/secretbox.js
-server/store.py     reads the registry written by the Host
+server/catalog-limits.json default timeouts for the catalog listing
+samples/            the gauss-sample SQL used by the docs and the manual test
 cordis.patch.yml    one Loader row with id "db-mcp"
 dev/                test suites and the version bump script
 dev/fixtures/       small JSON payloads a browser pass renders (checked, so it can be repeated)
@@ -30,15 +42,16 @@ docs/               this documentation
 asset/              screenshots and diagram exports used by the READMEs
 ```
 
-The package ships `index.js`, `src/*.js`, `client.js`, `locale/*.json`, `icon.svg`,
+The package ships `index.js`, `src/*.js`, `bin/*.js`, `client.js`, `ui/*.mjs`, `ui/*.js`,
+`ui/*.html`, `ui/*.css`, `ui/assets/*`, `locale/*.json`, `icon.svg`,
 `icon.png` (the same artwork as a raster copy; the svg stays the manifest icon),
-`cordis.patch.yml`, `server/*.py`, `server/requirements.txt`, `docs/*.md`, both
-READMEs and the license. It also ships `skills/`: the skill body is a file the installed
-package reads at run time, so it has to be in the tarball rather than only in this
-checkout. `skills/*/evals/` stays out — those fixtures drive this repository's own
-scoring runs, not the shipped skill.
+`cordis.patch.yml`, `server/*.py`, `server/*.json`, `server/requirements.txt`,
+`docs/*.md`, both READMEs and the license. It also ships `skills/`: the skill body is a
+file the installed package reads at run time, so it has to be in the tarball rather than
+only in this checkout. `skills/*/evals/` stays out — those fixtures drive this
+repository's own scoring runs, not the shipped skill.
 
-`client.parts/` and `dev/` stay out of the tarball: the browser
+`client.parts/`, `dev/` and `samples/` stay out of the tarball: the browser
 loads the generated `client.js` alone (DSH cannot resolve sibling relative requires),
 so edit a part, run `node dev/build-client.mjs`, and commit both the part and the
 regenerated file. `asset/` and `docs/*.drawio` stay out of the npm tarball on
@@ -49,9 +62,9 @@ purpose: they are read from the repository (the READMEs link them over `raw.gith
 `docs/architecture.drawio` holds three pages — the file layout, the call graph and the
 runtime picture. The call graph and the runtime page are also exported to
 `asset/architecture-calls.png` and `asset/architecture-runtime.png` for places that
-cannot render draw.io. Line numbers inside the diagrams are the ones measured in this
-checkout, so refresh them when a release moves those functions: open the file, edit the
-labels, re-export the PNGs.
+cannot render draw.io. Line numbers and file sizes inside the diagrams are the ones
+measured in this checkout, so refresh them when a release moves those functions: open
+the file, edit the labels, re-export the PNGs.
 
 ![Call graph: panel route, agent tool route, startup and hot reload](../asset/architecture-calls.png)
 
@@ -96,6 +109,7 @@ npm run test:mcp      # real Python server, real SQLite; Oracle when its contain
 npm run test:engines  # the Python suites: engines.py, writes.py and secretbox.py
 npm run test:audit-entries # one audit line per entry point, three real Python processes
 npm run test:password-target # a password never follows a connection it was not meant for
+npm run test:setup-stream # `setup` streams pip's output while it runs, and stops a run past its budget
 npm run test:manual-probe # only the panel's own press skips the retry window
 npm run test:ui-server # the standalone page: token, Host, Origin, one port, one instance
 npm run test:cli      # the dsh-db-mcp command line, offline
@@ -118,11 +132,16 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/skill.test.mjs` | the bundled `db-relations-from-code` skill: the frontmatter parser (flat keys, a folded value joined back together, CRLF, an unclosed block, a file with none), that the shipped `SKILL.md` parses into a name and a description the registry will accept, and the provider contract — one candidate, rank 600 so a local copy wins, `provider` equal to the registered name, `path` and `resourceBase` both pointing at the shipped directory so `references/entry-points.md` resolves, `get()` returning the body with the frontmatter stripped. A broken file (no description, an empty body, an invalid name) yields nothing rather than throwing, because a throw in `list()` would fail the whole skill catalog. It also mounts `index.js` twice: on a host with a `skills` service it registers a provider that serves the shipped skill while the panel routes still register, and on a host without one the panel still mounts and the skill request simply goes unanswered |
 | `dev/parse.test.mjs` | the connection-string parser (DSN, JDBC, TNS, SID, paths) |
 | `dev/render.test.mjs` | components rendered with a stub React: tab bar, form fields, list, bulk bar, breadcrumbs |
+| `dev/tool-groups.test.mjs` | every published tool lands in exactly one `TOOL_GROUPS` entry: the leftover bucket is empty for the real catalog, a tool added to the server but not to the groups is caught instead of silently disappearing from the tools card, a group counts only the tools that are on, and a group whose members are all unpublished is dropped |
 | `dev/i18n.test.mjs` | en/zh key parity, no dead keys, no stray copy outside the dictionaries |
+| `dev/schema-listing.test.mjs` | the structure reply carries every schema of the catalogue, not just the ones whose tables survived the 500-table cut — a pure function on the Host side, so no database is needed |
+| `dev/scope.test.mjs` | a conversation pinned to a subset of sources: the Host refuses an out-of-scope identifier before the call leaves, including a shard named by the multi-source fan-out, and the wording is the one the single-`datasource` path has always produced |
 | `dev/p5.test.mjs` | settings, audit rotation, Python environment discovery |
 | `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
 | `dev/password-target.test.mjs` | a stored password belongs to one connection: a save that changes engine, host, port, database or user deletes the envelope from `secrets.json` and reports `cleared`/`moved`/`needsPassword`, a password sent with that save is the one stored, and the probe is handed the typed password rather than the stored one. It asserts both halves — the file on disk and the password that reaches a recording `remote` — because a fix that only stopped writing the envelope would still send it on the next test |
+| `dev/target-change-permissions.test.mjs` | write access belongs to one connection the way the password does: pointing a writable source at another host, database or account drops `readOnly: false` and `allowDdl: true` instead of carrying them to a target nobody has looked at. Every case saves through `POST /datasources/save` in both modes (the DSH panel and the standalone page), because that route is what the panel, the page and the CLI all use |
+| `dev/setup-stream.test.mjs` | `setup` says what it is doing while it runs: pip's lines reach the console while the child is still alive rather than after it exits, a run past its budget is stopped instead of waited on, and a failure hands back the line that names the problem rather than the tail of the chatter |
 | `dev/ui-server.test.mjs` | the standalone page in `ui/server.mjs`, run as a real process and over real HTTP: it refuses to start without an explicit runtime directory (no silent fallback to the one you actually use), a request without a session token is refused including `GET`, a ticket is good once, a wrong `Host` is refused outright while a missing `Origin` is refused for writes, the DSH-only routes answer `404 dsh_only`, only one port is listening, a second `ui` on the same directory is refused while a dead process's record is not, and the page's two `/mcp/call`s leave exactly two audit lines |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. It also asserts the *shape* of what is left: every retired command (`add`, `list`, `edit`, `remove`, `import`, `test`, `allow-write`, `read-only`, `allow-ddl`, `audit`) exits 2 as `unknown command: <word>` followed by the help text, and an old whole line (`add --kind postgres …`, `list --json`, `audit --limit 5`) is answered about the command rather than about a flag inside it, an unknown flag is refused without echoing its value, a flag belonging to another command names its owner, and a surplus positional word is refused before the runtime is opened. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/manual.test.mjs` | the two offline probes' verdict rules: `catalog-smoke.py --self-check` over its four recorded summaries (nothing read, fewer than asked, one table failed, all read) and `catalog-blackhole.py --self-check` over its three (raised, returned without timing out, reached the deadline). Exit code and case count are both asserted, so a rule that stops covering a case fails here. No database, no socket, no driver import |
@@ -413,11 +432,12 @@ the packed tarball globally, starts the command it installed, and uninstalls it 
 
 Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
 copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
-includes the command line, `selftest`, the password-target, manual-probe and
-standalone-page (`ui-server`) suites, the two manual probes' `--self-check` verdicts, the
-docs check and the changelog check, so those have no step of their own. Anything that
-starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because a failure
-there is best read on its own.
+includes the command line, `selftest`, the password-target, target-change-permissions,
+`setup-stream`, manual-probe and standalone-page (`ui-server`) suites, the render,
+tool-groups, schema-listing and scope checks, the two manual probes' `--self-check`
+verdicts, the docs check and the changelog check, so those have no step of their own.
+Anything that starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because
+a failure there is best read on its own.
 
 The three platforms are the point. The parts that differ per platform are exactly the parts
 the command line owns: `.venv/Scripts/python.exe` against `.venv/bin/python`, the executable

@@ -11,7 +11,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 
 | Route | Purpose |
 | ----- | ------- |
-| `GET /health` | plugin version, Host facts, Python discovery, runtime paths, registry state, MCP status, settings |
+| `GET /health` | plugin version, Host facts, Python discovery, runtime paths, registry state, MCP status, settings. `GET /` answers the same body — the standalone page's own root |
 | `GET /datasources` | registry, credentials projected away |
 | `GET /schema?datasource=…&table=…[&schema=…]` | tables, or the columns of one table |
 | `GET /groups` | declared groups plus every group label in use |
@@ -25,7 +25,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, trustSamples?, bigTableRows? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone |
 | `GET /scopes` · `POST /scopes` | per-conversation data-source limits (`{ session, datasources }`; an empty list lifts the limit). `GET` returns `{ sessions, archived }`, each row `{ session, ids, updatedAt, title }` — `title` is the conversation's folded title when the host can read it, else `null`; `archived` holds the limits parked by archiving |
 | `POST /scopes/delete` · `POST /scopes/clear` | drop one conversation's limit (`{ session }`) or every limit at once; both return what they removed. Deleting also drops the parked copy, so unarchiving cannot resurrect it |
-| `GET /audit?limit=N` | tail of the tool-call audit log (default 20, max 200) |
+| `GET /audit?limit=N` | tail of the tool-call audit log (default 20, max 200), plus `file` (the path it read) and `rotated` (the `audit.1.jsonl` beside it, or `null` when nothing has rotated). The panel shows `rotated` as a note rather than silently dropping what is in it |
 | `GET /python/env` · `GET /python/status` | interpreter, venv path, installed driver versions |
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
@@ -49,10 +49,15 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /scenes?datasource=…` | the scenes of one datasource: `{ scenes, total }`; each scene also carries `edges` and `isolated` (see `list_scenes` above). `datasource` is required, like `GET /relations` |
 | `POST /scenes/save` | create or update a scene (`{ name, tables, datasource?, note?, scene_id? }`) |
 | `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay; `scene_id` is required (`400` when empty) |
+| `POST /scenes/preview-aliases` | trial-run business-key aliases against a live value before they are saved (`{ scene_id?, value, datasource?, aliases?, tables?, limit? }`); sending `aliases` or `tables` previews a draft instead of the saved scene, and an explicitly empty `aliases` object still means "the draft". Reads the catalogue only — no scene file is written and nothing is logged |
+| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, scenes, datasource }` with its fingerprint. It carries no passwords — a graph file and a datasource file are two different kinds and cannot be mistaken for one another |
+| `POST /bundle/preview` · `POST /bundle/import` | read a graph bundle against one datasource (`{ datasource?, payload, respectStatus?, expectedRevision? }`); preview counts what would arrive and writes nothing, import applies it and refuses a bundle that changed since the preview. `respectStatus: false` imports edges at whatever status the file carries instead of keeping the local one |
+| `POST /bundle/undo` | remove exactly the joins and scenes one import added (`{ datasource?, importId }`) and leave everything else alone |
+| `POST /bundle/refresh-catalog` | re-read the directory for one datasource (`{ datasource?, schema?, timeoutMs? }`): metadata only, never row data |
 | `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, scene?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `scene` narrows it to that scene's tables and reports the rest under `outside`; `confirm_slow` allows a step that would scan a whole table |
 | `POST /sql` | run one written statement on the ticked sources (`{ sql, datasources?, group?, max_rows?, full_text?, merge?, order_by?, confirm_no_transaction? }`) — the route behind the SQL tab, and the only one the panel posts user-written SQL to; it forwards those eight keys and nothing else to `execute_sql_many`, whose answer is returned unwrapped; an empty `sql` is `400 sql is required` |
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
-| `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH |
+| `POST /reload` | dev helper: re-import `src/host.js` without restarting DSH. It is not in `src/host.js` — `index.js` registers it, and only a development install answers it |
 
 ### Which key names the row
 
@@ -468,7 +473,10 @@ A registry from the earlier builds carries `schemas: { mode, names }` or a
 any more, so nothing is carried over.
 
 `secrets.json` holds `{ "schemaVersion": 1, "secrets": { "<id>": { "password": "v1.…" } } }`
-and is read only by the Host and its Python child, never sent to the page.
+and is read only by the Host and its Python child. It is never sent to the page, with
+one exception: a datasource bundle exported with `plaintext: true` — the *Share* tab's
+**Export the list** — writes each saved password onto its entry in the clear, so that
+file is a password and has to be handled as one. See [safety.md](safety.md#exporting-the-list).
 
 Each password is an AES-256-GCM envelope:
 
@@ -1166,6 +1174,51 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   everything went back. A preview carries a `revision`; if the graph
   changes between preview and import, the import detects the stale revision,
   refuses to write, and asks the reader to preview again.
+
+### Sharing the data-source list between machines
+
+The second card on the Share page moves the registry itself, and it is a different
+file from a graph bundle: `kind` is `dsh-db-mcp/datasources`, and its fingerprint
+covers endpoints and accounts rather than edge endpoints, so the two cannot be
+confused for one another. Unlike the graph path this is not a Python CLI — the
+whole thing lives in `src/host.js` and calls nothing.
+
+- `datasourceBundleFingerprint(sources)` is the SHA-1, first 12 hex characters, of
+  each source's `sourceIdentity` (kind + endpoint + account) sorted and joined. It
+  is a hint about whether two files describe the same list, never an identity.
+- `buildDatasourceBundle(profiles, secrets, opened, passphrase, plaintext)` writes
+  one entry per source through `publicProfile`, so a profile is never dumped
+  wholesale. `plaintext` puts each saved password on its own entry; otherwise a
+  passphrase seals them into a `vault` section whose AAD is the kind plus the
+  fingerprint, so editing the source list of a sealed file breaks the vault
+  instead of moving a password to another endpoint. The two are mutually
+  exclusive: a plaintext export carries no vault, because a file that is both
+  encrypted and readable says nothing about what it protects.
+- `parseDatasourceBundle(payload, passphrase)` accepts the raw JSON and the older
+  `{ ok, bundle }` wrapper, refuses a file whose `kind` names something else, an
+  empty `sources` list, more than `MAX_SOURCES`, and any entry `normalizeInput`
+  rejects. It reads a plaintext `password` off an entry exactly where it reads a
+  vault's contents, so preview and import see one shape either way. A `vault`
+  with no passphrase answers `passphrase_required`; one that does not open
+  answers `passphrase_rejected`. The plan's `fingerprintMatches` compares the
+  file's own fingerprint with the one recomputed from its sources.
+- `planDatasourceBundle(sources, registry)` decides add / update / unchanged by
+  **identity, not id**: the received id belongs to the sender's registry, so a
+  match keeps the local id and compares `name`, `readOnly`, `allowDdl`, `group`,
+  `tags` and the public config. `readOnly` and `allowDdl` are compared against
+  what a missing field already means, so an old registry does not report a change
+  nobody made. A source the registry does not hold gets its id from the file when
+  it matches `ID_PATTERN`, otherwise from a slug of its name, with `-2`, `-3`…
+  appended while it collides.
+- `importDatasourceBundleUnlocked(payload)` refuses a bundle whose fingerprint
+  moved since the preview (`409`), applies the plan under the registry lock, and
+  writes a password the file carried through `writeSecrets`, so it lands sealed.
+  A password this machine already holds is kept unless the endpoint moved — the
+  old one belonged to the old endpoint. A source that previews as *unchanged* is
+  still offered its password, because "unchanged" is about settings: a machine
+  that copied `datasources.json` but lost `secrets.json` previews everything as
+  unchanged and the file is the only thing that still knows. An update keeps the
+  local `createdAt` and `lastProbe`, which an export does not carry.
 
 ### The panel remembers where it was
 

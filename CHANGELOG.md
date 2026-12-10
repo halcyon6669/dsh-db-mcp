@@ -21,6 +21,18 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Fixed
+- **The tools card's grouping is now covered by `npm test`.** `dev/tool-groups.test.mjs`
+  existed and passed, but no npm script ran it — so a tool the server grew without a
+  `TOOL_GROUPS` entry would have vanished from the page and no CI job would have noticed.
+  It is part of both `test` and `test:ci` now.
+
+### Documentation
+- **`docs/development.md` lists the suites it was missing.** The command list had no
+  `test:setup-stream`, and the suite table had no row for `tool-groups`, `schema-listing`,
+  `scope` or `target-change-permissions` — four suites that `npm test` runs and that the
+  table silently skipped.
+
 ## [3.3.0] - 2026-12-10
 
 ### Added

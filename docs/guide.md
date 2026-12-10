@@ -108,7 +108,7 @@ tabs:
 | Connect | the HTTP endpoint and the outside agents it can be written into |
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit) |
-| Audit log | the last dozen tool calls, converted to your time zone |
+| Audit log | the last dozen tool calls, converted to your time zone: filter by outcome (all / failed / ok) and by the client that made the call, a failed row drawn in red, a call slower than 500 ms flagged and one over a second flagged harder, **Load more**, and a note when the log has rotated or cannot be read |
 | Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, confirm, reject or withdraw one |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
@@ -468,7 +468,9 @@ and the timings stay as they were. Pending rows carry **Confirm** again, which i
 
 The **Share** page moves a whole graph — the joins and all the scenes of one data
 source — to another machine as a single JSON file. It carries no passwords,
-connection details or result rows, so it is safe to paste into a ticket.
+connection details or result rows, so it is safe to paste into a ticket. The
+second card on the same page moves the data-source list instead, and that file is
+a different thing: see [Sharing data sources](#sharing-data-sources).
 
 - **Export a bundle** downloads that JSON. The count line tells you how many
   joins and scenes went in.

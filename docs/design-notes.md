@@ -74,7 +74,7 @@
 ┌──────────────────────── DSH Web GUI（端口每次启动不同）──────────────────────┐
 │  Client 半边（dsh.client, platform: web）                                  │
 │    · sidebar.panellist: id=db-mcp, order=25, label 走 locale              │
-│    · main: id=db-mcp → 数据源管理页（七个标签）                            │
+│    · main: id=db-mcp → 数据源管理页（十二个标签，见 header.js）            │
 │    · 通过 ctx.connection 的 exact route / RPC 调 Host                     │
 └────────────────────────────────┬───────────────────────────────────────────┘
                                  │ 本机回环 HTTP + 登录 Cookie
@@ -94,7 +94,9 @@
 │            describe_table / list_edges / propose_relation /                 │
 │            discover_relations / feedback_relation /                        │
 │            set_relation_condition / delete_edge / trace_by_key /           │
-│            sample_rows / execute_sql / explain_query / get_ddl              │
+│            sample_rows / execute_sql / explain_query / get_ddl /            │
+│            mine_relations / list_scenes / save_scene / delete_scene /      │
+│            preview_aliases / execute_sql_many                              │
 │    · 三道闸门、行数上限、超时、错误分级                                     │
 └────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -182,7 +184,7 @@
 | FR-DS-7 | 每个字段有样例占位（如 `localhost:5432`、`ORCLPDB1`） | P1 |
 | FR-DS-8 | ~~设默认源时自动取消其它，列表有「默认」徽标~~ **已删除**（0.8.0 的 `67c697c`，3.0.0 起连回落也去掉了）：省略 `datasource` 仅在恰好一条数据源时可用，多条则报错要求点名 | — |
 | FR-DS-9 | 复制为新数据源（同实例多库场景） | P2 |
-| FR-DS-10 | 导出/导入数据源清单（**不含密码**） | P2 |
+| FR-DS-10 | ~~导出/导入数据源清单（不含密码）~~ **已实现且改了主意**（3.2.0 起）：*分享* 页第二张卡导出 `dsh-db-mcp/datasources` 包，`plaintext: true` 时每条带自己的明文口令（无口令框；`GET /datasources/export` 与不带标志的 `POST` 仍只带设置）；导入先预览按端点+账号匹配，指纹不符 409，收到的口令经 `writeSecrets` 封存落盘 | P2 |
 | FR-DS-11 | 进入页面即体检：`/health` 返回每个源的 `problems[]`（类型未知、缺库名/文件、端口非法、Oracle 缺服务名/SID、口令无法解密），列表上方按条列出并可点名字进编辑；最近一次探测失败只算提醒，留在行上不重复 | P0 |
 
 ### 4.3 连接测试（FR-TEST）
@@ -254,9 +256,11 @@
 | FR-MCP-11 | 超时 | MCP 行 `toolCallTimeoutMs=60000`；Python 内 `timeout_ms` 上限 120s | P0 |
 | FR-MCP-12 | 并发 | 进程内串行；不同数据源不共享连接；单源连接池上限 4 | P0 |
 
-> 前二十项是 Python 服务发布的工具（`server/main.py` 的 `@mcp.tool()`），`session_scope`
-> 由 `src/tools.js` 注册在 Host 上 —— 它改的是 Host 的 `sessions.json`，Python 看不到，
-> 因此也只对 DSH 智能体生效。工具页可以逐个关掉前二十项，`session_scope` 故意不可关。
+> 表里除 FR-MCP-7e / 7f 两行（那是面板的两个页面）之外，其余各行列出的都是 Python 服务发布的
+> 工具（`server/main.py` 的 `@mcp.tool()`，共 21 个，含后来补上的 `mine_relations`、
+> `preview_aliases`、`execute_sql_many` 与三个场景工具）；`session_scope` 由 `src/tools.js`
+> 注册在 Host 上 —— 它改的是 Host 的 `sessions.json`，Python 看不到，因此也只对 DSH 智能体
+> 生效。工具页可以逐个关掉那二十一个，`session_scope` 故意不可关。
 
 **方言要点（实现约束）**
 
@@ -275,7 +279,7 @@
 | FR-DIAG-1 | 显示 Python 解释器路径、版本、是否满足最低版本（≥3.10） | P0 |
 | FR-DIAG-2 | 显示依赖状态：`mcp`、`psycopg`、`PyMySQL`、`oracledb` 是否就绪 | P0 |
 | FR-DIAG-3 | 「一键初始化运行时」：建插件内 venv + 装依赖，带进度与失败详情 | P1 |
-| FR-DIAG-4 | 显示 MCP 行是否加载、已注册工具数（Python 发布 8 个，加上 Host 原生的 `session_scope` 共 9 个；工具页关掉的会从 DSH 的目录里消失） | P0 |
+| FR-DIAG-4 | 显示 MCP 行是否加载、已注册工具数（Python 发布 21 个，加上 Host 原生的 `session_scope` 共 22 个；工具页关掉的会从 DSH 的目录里消失） | P0 |
 | FR-DIAG-5 | 「重新加载 MCP」按钮，替代手工改 YAML | P1 |
 | FR-DIAG-6 | 最近 N 行服务端 stderr 日志（脱敏）可查看 | P1 |
 | FR-DIAG-7 | 一键自检：解释器 → 依赖 → 配置 → 各源连通性，输出清单 | P2 |
@@ -376,7 +380,7 @@ Host `Config` 只剩引导阶段需要的几项：
 ### 7.5 可观测（NFR-OBS）
 
 - Host 结构化日志：`datasource.create/update/delete`、`probe`、`mcp.reload`、`runtime.init`。
-- 审计（可选）：时间、源 id、操作类型、SQL 摘要（≤200 字符）、影响行数、结果码。
+- 审计（可选）：时间、源 id、操作类型、SQL 摘要（≤2000 字符）、影响行数、结果码、客户端名、耗时。
 
 ---
 
@@ -467,7 +471,7 @@ Host `Config` 只剩引导阶段需要的几项：
 | D1 | v1 数据库 | **SQLite + PostgreSQL + openGauss + MySQL + Oracle**（openGauss 自 0.7.5） |
 | D2 | 写权限 | **默认只读**；三道闸门：全局写开关 + 单源只读 + DDL 开关（白名单已移除：可写=写登录可见的全部模式），全程带审计 |
 | D3 | Python 运行时 | **插件内 venv + 官方 `mcp` SDK + 五种驱动** |
-| D4 | 页面查询台 | **只此一页**：SQL 执行页，一条路由（`POST /sql`），跑勾选数据源的同一语句；不做数据浏览、不做数据编辑（3.0.0 时的决定是「不做」，现已在 Unreleased 中推翻，见 §4.5） |
+| D4 | 页面查询台 | **只此一页**：SQL 执行页，一条路由（`POST /sql`），跑勾选数据源的同一语句；不做数据浏览、不做数据编辑（3.0.0 时的决定是「不做」，3.2.0 推翻了它，见 §4.5） |
 | D5 | 包名 / 侧栏 id / MCP 服务名 | **`dsh-db-mcp` / `db-mcp` / `db`**（已确认） |
 | D6 | 结构概览 | **保留**，作为数据源列表的子视图（原 P2 可选项） |
 | D7 | 凭据存放 | **不用 `ctx.credentials`**；插件自持 AES-256-GCM 加密的 `secrets.json` + `secret.key` |

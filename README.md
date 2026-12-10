@@ -296,10 +296,14 @@ that finds nothing is visible before the scene is saved.
 - **DDL is opt-in.** `create`, `alter`, `drop`, `truncate`, `rename`, `grant` and
   `revoke` are refused unless the source's DDL switch is on; `insert`, `update` and
   `delete` are unaffected.
-- **Passwords stay local, encrypted at rest.** `secrets.json` holds an AES-256-GCM
-  envelope per source, the key lives beside it in `secret.key` (mode `0600`); no HTTP
-  route ever returns a password, and the Python child receives a short environment
-  allowlist rather than the whole DSH environment.
+- **Passwords stay local, encrypted at rest — until you export them.** `secrets.json`
+  holds an AES-256-GCM envelope per source, the key lives beside it in `secret.key`
+  (mode `0600`), and the Python child receives a short environment allowlist rather
+  than the whole DSH environment. No route returns a password *unless you ask for it*:
+  **Export the list** on the *Share* page writes a datasource bundle whose entries
+  carry their saved passwords in the clear, so that file has to be handled like a
+  password. Nothing else asks — the flag is per request, never a default, and
+  exporting is a button rather than a tool, so the agent cannot reach it.
 - **Every tool call is audited** to `logs/audit.jsonl` — tool, source, duration, row
   count, SQL — a multi-source call names its `sources` list and reports the merged row
   count (or the sum, when every source reported one). Result rows are never logged.
@@ -316,8 +320,8 @@ that finds nothing is visible before the scene is saved.
 | Document | Contents |
 | -------- | -------- |
 | [CHANGELOG.md](CHANGELOG.md) | Every release and what it changed — one dated section per version, plus what is on `main` but not yet published |
-| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, structure browser |
-| [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client |
+| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, the structure browser, the twelve tabs, sharing a graph and the data-source list |
+| [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client, and what an exported list carries |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
 | [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line — `setup`, `ui`, `mcp`, `client-config` — and the page `ui` opens, which is where sources are managed |
 | [docs/runtime.md](docs/runtime.md) | Runtime directory, Python dependencies, Docker test databases, troubleshooting |

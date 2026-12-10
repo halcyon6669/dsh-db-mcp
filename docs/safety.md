@@ -72,6 +72,7 @@ the host half can apply to one. That line is the whole table:
 | Audit log | Python, one line per call from the process that ran it | yes | yes — the HTTP child and the stdio child an outside client starts both write the same file, and name the client that connected |
 | Row-count defaults (`sample_rows`, `execute_sql` in the panel) | Host injects them for the agent; Python re-reads the same file as its own default | yes | yes — the server applies the same number when the caller names none |
 | Rows switched off on the *Tools* tab | Host, filtered when the tools are registered | yes | no — the Python server still publishes every tool |
+| Passwords leaving in an exported list | Host, and only when `plaintext` is asked for explicitly | yes — the *Share* tab's button asks for it | no — exporting is not a tool, so no MCP client can request one |
 
 One consequence worth knowing: turning a tool off on the *Tools* tab trims what the
 model can see. It does not take the capability away: an outside client can still call
@@ -128,6 +129,42 @@ Anything running as your user can still read both files, so the panel tells you
 when a stored password cannot be decrypted (*stored password unreadable* on the
 row) and asks you to type it again. Deleting `secret.key` makes every stored
 password unreadable at once, which is the fastest way to revoke them all.
+
+## Exporting the list
+
+The rule above — a password is never returned by an HTTP route — has exactly one
+exception, and it is one you have to ask for. **Export the list** on the *Share*
+page writes a datasource bundle whose entries carry their saved passwords in the
+clear. There is no passphrase box: an earlier version sealed them into a vault at
+the end of the file, which only moved the problem, since the passphrase then had
+to travel in the same message as the file. The file is now exactly one thing —
+the configuration, passwords included — and the page says so where the passphrase
+box used to be. Treat it the way you treat a password, because that is what it
+carries.
+
+What keeps that from being a hole:
+
+- **It is a second, explicit choice on the request.** `POST /datasources/export`
+  takes `plaintext: true`; the panel sends it, and nothing else does. `GET
+  /datasources/export` — no body, no switches — is unchanged and still returns the
+  settings with no password on any entry. So does `POST` without the flag. A file
+  sealed by an older version is still recognised on import and answered with
+  "this file is locked" rather than being read as empty.
+- **Exporting is not a tool.** No MCP client can ask for one: the agent has no
+  `export_datasources` to call, so this is a button in a page a person is looking
+  at, not a capability the model can reach on its own.
+- **The page never renders a password.** The bundle is written by the Host and
+  downloaded; the preview after a file is chosen says which sources the file
+  brought a password for, without printing it, and an import reports those ids in
+  `withPassword` the same way.
+- **What arrives is sealed on the way in.** A password that came with the file is
+  written through `writeSecrets`, so it lands in `secrets.json` as an AES-256-GCM
+  envelope like any other. A working local password is kept unless the endpoint
+  moved — the old one belonged to the old endpoint and cannot open the new one.
+
+The bundle's own fingerprint covers the endpoints and accounts, not the relation
+graph, so a graph bundle and a datasource bundle cannot be mistaken for one
+another, and an import refuses a file that changed since the preview.
 
 ## The SQL page
 
