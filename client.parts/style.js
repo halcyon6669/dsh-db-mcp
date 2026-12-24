@@ -3274,10 +3274,16 @@
         background: var(--dsw-alias-bg-layer-2);
       }
       /* The left border is the status, so a list of edges reads at a glance. */
-      .dbmcp-edge.is-pending {
+      .dbmcp-edge.is-pending,
+      .dbmcp-edge.is-candidate {
         border-left-color: var(--dsw-alias-state-warn-primary);
       }
-      .dbmcp-edge.is-confirmed {
+      .dbmcp-edge.is-verified {
+        border-left-color: var(--dsw-alias-brand-primary);
+      }
+      .dbmcp-edge.is-confirmed,
+      .dbmcp-edge.is-approved,
+      .dbmcp-edge.is-declared {
         border-left-color: var(--dsw-alias-state-idle-primary);
       }
       .dbmcp-edge.is-trusted {
@@ -3311,11 +3317,18 @@
         flex: 0 0 auto;
         text-transform: lowercase;
       }
-      .dbmcp-edge-chip.is-pending {
+      .dbmcp-edge-chip.is-pending,
+      .dbmcp-edge-chip.is-candidate {
         border-color: var(--dsw-alias-state-warn-primary);
         color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-label-primary));
       }
-      .dbmcp-edge-chip.is-confirmed {
+      .dbmcp-edge-chip.is-verified {
+        border-color: var(--dsw-alias-brand-primary);
+        color: color-mix(in srgb, var(--dsw-alias-brand-primary) 70%, var(--dsw-alias-label-primary));
+      }
+      .dbmcp-edge-chip.is-confirmed,
+      .dbmcp-edge-chip.is-approved,
+      .dbmcp-edge-chip.is-declared {
         border-color: var(--dsw-alias-state-idle-primary);
         color: color-mix(in srgb, var(--dsw-alias-state-idle-primary) 55%, var(--dsw-alias-label-primary));
       }

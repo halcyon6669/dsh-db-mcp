@@ -1,0 +1,310 @@
+"""Data-driven relation candidates: strict keys, aggregate evidence, plans, trust.
+
+Every test uses a throwaway runtime directory and SQLite file. No real
+datasource, audit log or relation graph is touched.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+PACKAGE = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import runtimedir as _runtimedir  # noqa: E402
+
+_runtimedir.require_test_runtime(__file__)
+sys.path.insert(0, str(PACKAGE / "server"))
+
+import engines  # noqa: E402
+import profiling  # noqa: E402
+import relations  # noqa: E402
+import store  # noqa: E402
+
+
+def source(db_file: str) -> dict:
+    return {
+        "id": "profiled-demo", "name": "Profiled demo", "kind": "sqlite",
+        "config": {"file": db_file}, "readOnly": True,
+    }
+
+
+class ProfilingTests(unittest.TestCase):
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        profiling.clear_pending()
+        self.db_file = str(Path(self.tmp.name) / "profile-demo.sqlite")
+        conn = sqlite3.connect(self.db_file)
+        conn.executescript(
+            "CREATE TABLE customers(id INTEGER PRIMARY KEY, email TEXT UNIQUE, note TEXT);"
+            "CREATE TABLE clean_orders(id INTEGER PRIMARY KEY, customer_id INTEGER, memo TEXT);"
+            "CREATE TABLE orphan_orders(id INTEGER PRIMARY KEY, customer_id INTEGER);"
+            "CREATE TABLE empty_orders(id INTEGER PRIMARY KEY, customer_id INTEGER);"
+            "CREATE TABLE low_orders(id INTEGER PRIMARY KEY, customer_id INTEGER);"
+        )
+        conn.executemany(
+            "INSERT INTO customers VALUES (?,?,?)",
+            [(i, f"alice{i}@example.test", f"SECRET-CUSTOMER-{i}") for i in range(1, 101)],
+        )
+        conn.executemany(
+            "INSERT INTO clean_orders VALUES (?,?,?)",
+            [(i, (i % 30) + 1, f"SECRET-MEMO-{i}") for i in range(1, 61)],
+        )
+        conn.executemany(
+            "INSERT INTO orphan_orders VALUES (?,?)",
+            [(i, ((i % 30) + 1) if i <= 50 else 999) for i in range(1, 61)],
+        )
+        conn.executemany("INSERT INTO low_orders VALUES (?,?)", [(i, (i % 3) + 1) for i in range(1, 60)])
+        conn.commit()
+        conn.close()
+        self.profile = source(self.db_file)
+        self.connection, self.close = engines.connect(self.profile, None)
+
+    def tearDown(self):
+        self.close()
+        profiling.clear_pending()
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        shutil.rmtree(self.tmp.name, ignore_errors=True)
+
+    def _shallow(self, tables=None, limit=None):
+        return profiling.profile_relations(
+            self.profile, self.connection,
+            tables=tables or ["customers", "clean_orders", "orphan_orders", "empty_orders", "low_orders"],
+            limit=limit,
+        )
+
+    @staticmethod
+    def _candidate(result, child, parent):
+        return next((item for item in result["candidates"] if item["from"] == {"table": child[0], "column": child[1]} and item["to"] == {"table": parent[0], "column": parent[1]}), None)
+
+    def test_shallow_grades_and_strict_contract(self):
+        result = self._shallow()
+        self.assertEqual(result["depth"], "shallow")
+        self.assertEqual(result["method"], "server_profile")
+        clean = self._candidate(result, ("clean_orders", "customer_id"), ("customers", "id"))
+        self.assertIsNotNone(clean)
+        self.assertEqual(clean["grade"], "B")
+        self.assertTrue(clean["needsConfirmation"])
+        self.assertEqual(clean["status"], "candidate")
+        self.assertEqual(clean["source"], "profiled")
+        self.assertEqual(clean["from"], {"table": "clean_orders", "column": "customer_id"})
+        self.assertEqual(clean["to"], {"table": "customers", "column": "id"})
+        self.assertEqual(clean["profile"]["sampling"]["observedRows"], 60)
+        self.assertFalse(clean["profile"]["coverage"]["complete"])
+        self.assertEqual(clean["profile"]["observed"]["unmatchedDistinct"], 0)
+
+        orphan = self._candidate(result, ("orphan_orders", "customer_id"), ("customers", "id"))
+        self.assertEqual(orphan["grade"], "D")
+        self.assertFalse(orphan["needsConfirmation"])
+        self.assertGreater(orphan["profile"]["observed"]["unmatchedDistinct"], 0)
+
+        empty = self._candidate(result, ("empty_orders", "customer_id"), ("customers", "id"))
+        self.assertEqual(empty["grade"], "C")
+        self.assertEqual(empty["profile"]["coverage"]["reason"], "empty_sample")
+
+        low = self._candidate(result, ("low_orders", "customer_id"), ("customers", "id"))
+        self.assertEqual(low["grade"], "D")
+        self.assertIn("commonDomain", low["profile"]["flags"])
+
+        for item in result["candidates"]:
+            self.assertEqual(item["status"], "candidate")
+            self.assertEqual(item["source"], "profiled")
+            self.assertNotIn("SECRET-", json.dumps(item))
+            self.assertNotIn("alice", json.dumps(item))
+
+    def test_text_columns_never_pair_with_numeric_keys(self):
+        result = self._shallow()
+        for item in result["candidates"]:
+            if item["to"] == {"table": "customers", "column": "id"}:
+                self.assertNotIn(item["from"]["column"], {"email", "note", "memo"})
+        graph = relations.load(self.profile)
+        self.assertFalse(any(edge["from"]["column"] in ("memo", "note", "email") for edge in graph["edges"]))
+
+    def test_evidence_on_disk_is_aggregate_only(self):
+        result = self._shallow()
+        self.assertTrue(result["candidates"])
+        graph_file = relations.path_of(self.profile)
+        raw = graph_file.read_text(encoding="utf-8")
+        for secret in ("SECRET-CUSTOMER", "SECRET-MEMO", "alice1@example.test", "orders WHERE", "customer_id = ?"):
+            self.assertNotIn(secret, raw)
+        saved = json.loads(raw)
+        clean = next(edge for edge in saved["edges"] if edge["from"]["table"] == "clean_orders" and edge["from"]["column"] == "customer_id" and edge["to"]["table"] == "customers")
+        self.assertEqual(clean["profile"]["grade"], "B")
+        self.assertEqual(clean["profile"]["sampling"]["observedRows"], 60)
+        self.assertEqual(list((Path(self.tmp.name) / "audit").glob("*")) if (Path(self.tmp.name) / "audit").exists() else [], [])
+
+    def test_confirm_runs_only_the_named_plan_and_cannot_be_reused(self):
+        shallow = self._shallow()
+        plan = next(item for item in shallow["needsConfirm"] if item["pair"]["from"]["table"] == "clean_orders")
+        self.assertTrue(plan["probeId"].startswith("probe_"))
+        self.assertEqual(plan["reason"], "sample_only")
+
+        result = profiling.profile_relations(self.profile, self.connection, confirm=[plan["probeId"]])
+        self.assertEqual(result["depth"], "full")
+        self.assertEqual(result["testedPairs"], 1)
+        self.assertEqual(result["needsConfirm"], [])
+        done = result["candidates"][0]
+        self.assertEqual(done["from"], {"table": "clean_orders", "column": "customer_id"})
+        self.assertEqual(done["grade"], "A")
+        self.assertTrue(done["profile"]["coverage"]["complete"])
+        self.assertEqual(done["profile"]["observed"]["orphanRows"], 0)
+        self.assertEqual(done["status"], "candidate")
+        self.assertEqual(done["source"], "profiled")
+
+        with self.assertRaises(store.StoreError) as caught:
+            profiling.profile_relations(self.profile, self.connection, confirm=[plan["probeId"]])
+        self.assertEqual(caught.exception.code, "user_error")
+
+    def test_full_probe_finds_orphans_even_when_sample_looked_clean(self):
+        profiling._PENDING.clear()
+        # The sample misses the orphan hidden after the head cap.
+        conn = sqlite3.connect(self.db_file)
+        conn.execute("DROP TABLE low_orders")
+        conn.execute("DROP TABLE empty_orders")
+        conn.execute("DROP TABLE orphan_orders")
+        conn.execute("DROP TABLE clean_orders")
+        conn.execute("CREATE TABLE late_orphans(id INTEGER PRIMARY KEY, customer_id INTEGER)")
+        conn.executemany("INSERT INTO late_orphans VALUES (?,?)", [(i, (i % 15) + 1 if i <= 30 else (i % 30) + 1) for i in range(1, 501)])
+        conn.execute("INSERT INTO late_orphans VALUES (1000, 999999)")
+        conn.commit()
+        conn.close()
+        (Path(self.tmp.name) / "settings.json").write_text(json.dumps({"profiling": {"rowCap": 30, "minSample": 20}}), encoding="utf-8")
+        shallow = profiling.profile_relations(self.profile, self.connection, tables=["customers", "late_orphans"])
+        late = self._candidate(shallow, ("late_orphans", "customer_id"), ("customers", "id"))
+        self.assertEqual(late["grade"], "B")
+        late_plan = next(item for item in shallow["needsConfirm"] if item["pair"]["from"]["table"] == "late_orphans")
+        late_full = profiling.profile_relations(self.profile, self.connection, confirm=[late_plan["probeId"]])
+        self.assertEqual(late_full["candidates"][0]["grade"], "D")
+        self.assertTrue(late_full["candidates"][0]["profile"]["coverage"]["complete"])
+        self.assertEqual(late_full["candidates"][0]["profile"]["observed"]["orphanRows"], 1)
+
+    def test_expired_or_changed_catalog_plan_is_rejected(self):
+        shallow = self._shallow(tables=["customers", "clean_orders"])
+        plan = next(item for item in shallow["needsConfirm"] if item["pair"]["from"]["table"] == "clean_orders")
+        profiling._PENDING[plan["probeId"]]["expiresAt"] = time.time() - 1
+        with self.assertRaises(store.StoreError) as expired:
+            profiling.profile_relations(self.profile, self.connection, confirm=[plan["probeId"]])
+        self.assertEqual(expired.exception.code, "user_error")
+
+        profiling.clear_pending()
+        fresh = self._shallow(tables=["customers", "clean_orders"])
+        plan = next(item for item in fresh["needsConfirm"] if item["pair"]["from"]["table"] == "clean_orders")
+        conn = sqlite3.connect(self.db_file)
+        conn.execute("ALTER TABLE clean_orders ADD COLUMN extra TEXT")
+        conn.commit()
+        conn.close()
+        with self.assertRaises(store.StoreError) as changed:
+            profiling.profile_relations(self.profile, self.connection, confirm=[plan["probeId"]])
+        self.assertEqual(changed.exception.code, "user_error")
+        self.assertIn("catalog changed", changed.exception.message)
+
+    def test_failed_batch_does_not_consume_any_plan(self):
+        shallow = self._shallow(tables=["customers", "clean_orders", "orphan_orders"])
+        plans = [item["probeId"] for item in shallow["needsConfirm"] if item["pair"]["from"]["table"] in ("clean_orders", "orphan_orders")]
+        self.assertGreaterEqual(len(plans), 1)
+        if len(plans) >= 2:
+            profiling._PENDING[plans[1]]["expiresAt"] = time.time() - 1
+            with self.assertRaises(store.StoreError):
+                profiling.profile_relations(self.profile, self.connection, confirm=plans)
+            self.assertIn(plans[0], profiling._PENDING)
+        else:
+            self.skipTest("only one eligible plan in this scope")
+
+    def test_plan_is_bound_to_its_datasource_and_foreign_ids_fail(self):
+        shallow = self._shallow(tables=["customers", "clean_orders"])
+        plan = shallow["needsConfirm"][0]["probeId"]
+        other = dict(self.profile, id="another-source")
+        with self.assertRaises(store.StoreError) as wrong:
+            profiling.profile_relations(other, self.connection, confirm=[plan])
+        self.assertIn("another datasource", wrong.exception.message)
+        with self.assertRaises(store.StoreError):
+            profiling.profile_relations(self.profile, self.connection, confirm=["probe_invented"])
+
+    def test_limit_and_scope_are_bounded(self):
+        result = self._shallow(tables=["customers", "clean_orders"], limit=1)
+        self.assertEqual(result["testedPairs"], 1)
+        self.assertGreater(result["untestedPairs"], 0)
+        with self.assertRaises(store.StoreError):
+            self._shallow(tables=["not_a_table"])
+        with self.assertRaises(store.StoreError):
+            self._shallow(tables=[f"t{i}" for i in range(101)])
+
+    def test_rejected_edge_stays_rejected_and_other_trust_is_untouched(self):
+        shallow = self._shallow(tables=["customers", "clean_orders"])
+        edge = next(item for item in shallow["candidates"] if item["from"]["table"] == "clean_orders")
+        relations.reject(self.profile, edge["edgeId"], reason="profiling is only a hint", reviewer="human")
+        again = self._shallow(tables=["customers", "clean_orders"])
+        rejected = next(item for item in again["candidates"] if item["edgeId"] == edge["edgeId"])
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertFalse(rejected["needsConfirmation"])
+        self.assertFalse([need for need in again["needsConfirm"] if need["edgeId"] == edge["edgeId"]])
+        # record_profile reports the skip and leaves the rejected edge unchanged.
+        stored = next(item for item in relations.load(self.profile)["edges"] if item["id"] == edge["edgeId"])
+        self.assertEqual(stored["status"], "rejected")
+        self.assertNotEqual(stored.get("profile", {}).get("profiledAt"), rejected["profile"]["profiledAt"] if stored.get("profile") else None)
+
+        # Approved edges keep their trust when only observations change.
+        shallow2 = self._shallow(tables=["customers", "clean_orders"])
+        target = next(
+            item for item in shallow2["candidates"]
+            if item["from"]["table"] == "clean_orders" and item["edgeId"] != edge["edgeId"] and item["status"] == "candidate"
+        )
+        relations.record_verification(
+            self.profile, target["edgeId"],
+            {"valid": True, "reasons": [], "provenance": ["live catalog"]},
+        )
+        relations.approve(self.profile, target["edgeId"], reviewer="human")
+        changed = self._shallow(tables=["customers", "clean_orders"])
+        still = next(item for item in changed["candidates"] if item["edgeId"] == target["edgeId"])
+        self.assertEqual(still["status"], "approved")
+
+    def test_read_only_persist_false_writes_no_graph(self):
+        result = profiling.profile_relations(
+            self.profile, self.connection, tables=["customers", "clean_orders"], persist=False,
+        )
+        self.assertTrue(result["candidates"])
+        self.assertEqual(result["candidates"][0]["status"], "not_saved")
+        self.assertFalse(relations.path_of(self.profile).exists())
+        plan = next(item for item in result["needsConfirm"] if item["pair"]["from"]["table"] == "clean_orders")
+        self.assertTrue(plan["probeId"].startswith("probe_"))
+
+    def test_unsupported_engine_is_a_user_error(self):
+        bogus = dict(self.profile, kind="oracle")
+        with self.assertRaises(store.StoreError) as caught:
+            profiling.profile_relations(bogus, self.connection)
+        self.assertEqual(caught.exception.code, "user_error")
+
+    def test_ranked_pairs_keep_each_tables_own_schema(self):
+        infos = [
+            {
+                "schema": "public", "table": "customers",
+                "columns": [{"name": "id", "type": "integer"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+            {
+                "schema": "sales", "table": "orders",
+                "columns": [{"name": "customer_id", "type": "integer"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+        ]
+        pairs = profiling._rank_pairs(infos)
+        pair = next(p for p in pairs if p.parent.table == "customers" and p.child.table == "orders")
+        self.assertEqual(pair.parent.schema, "public")
+        self.assertEqual(pair.child.schema, "sales")
+        self.assertEqual(pair.child.endpoint_dict(), {"schema": "sales", "table": "orders", "column": "customer_id"})
+
+
+if __name__ == "__main__":
+    unittest.main()

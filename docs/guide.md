@@ -109,9 +109,9 @@ and version pills. Below the masthead, twelve tabs:
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
 | Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit), and a Catalog and connection limits card (one-table and whole-run refresh budgets, the connection deadline and the retry pause — the last two apply to every tool) |
 | Audit log | the whole tool-call log, converted to your time zone: a **search box** matching any text a call left behind (tool, caller, source, table, statement, error — case-insensitive, and `%` / `_` are literal), outcome (all / failed / ok) and client filters that apply to the whole file rather than the page on screen, a failed row drawn in red, a call slower than 500 ms flagged and one over a second flagged harder, **Previous** / **Next** arrows and a numbered strip — first and last page always shown, one page either side of the current one, `…` jumping five — plus a rows-per-page selector (12 / 25 / 50 / 100) and a go-to-page box, over a line that reads "matching N of M calls · page X of Y", and a note when the log has rotated or cannot be read |
-| Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, confirm, reject or withdraw one |
+| Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, verify, approve, reject or revoke trust |
 | Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
-| Trace | follow one business key along the joins you trust, step by step, and approve a whole-table scan before it runs |
+| Trace | follow one business key along approved and declared joins, step by step, and approve a whole-table scan before it runs |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
 | Share | move a graph — the joins and its scenes — or the data-source list itself to another machine; the graph file carries no passwords, the data-source file carries the saved ones in the clear |
 
@@ -538,8 +538,8 @@ The **Relations** page shows the join graph of one data source and the ways to f
 it: **Import foreign keys** reads the catalog, **Mine the log** reads the statements
 already audited, and **Add a join** records one the catalog does not declare.
 
-The list under the toolbar is read two different ways. The four status filters —
-all, pending, confirmed, broken — narrow it and each one prints its own count, so
+The list under the toolbar is read two different ways. The status filters — all,
+candidate, verified, approved, declared, stale and rejected — narrow it and each one prints its own count, so
 the size of the graph is visible without opening every row. Next to them, the
 search box looks inside the rows: a table name, a column, a `where` condition, the
 edge id, or one of the `file:line` places an edge carries. Both apply together, and
@@ -547,14 +547,52 @@ a search that matches nothing says so rather than showing the filter's empty sta
 Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
 which is what makes a graph of fifty joins readable in one screenful.
 
-A confirmed edge is not a dead end. Its row carries **Withdraw confirmation** beside
-its record, and pressing it puts the edge back to **pending** — the status a
-confirmation was given from. The record keeps the withdrawal as its own line, so the
-history still says what happened, and the confirmation count starts again from zero:
-an edge that was trusted has to earn that height back from fresh measurements rather
-than inherit it. Nothing was measured differently by the mistake, so the cost line
-and the timings stay as they were. Pending rows carry **Confirm** again, which is all
-"undo" needs to be.
+A join earns trust in separate steps. A proposed or mined join starts as a
+**candidate**. **Check join** asks the server to resolve both endpoints against the
+live catalog and reports whether the columns exist, their types, and whether the
+target looks unique; passing that check makes it **verified**, not trusted. A
+person can then **Approve** a verified join (or **Reject** it with a reason). A
+foreign key read from the catalog is **declared** and does not need that review.
+Only approved and declared joins are followed by a trace.
+
+Approval is never implied by a successful query or a row count. The trace page
+records what each step actually observed, and a person can report a bad step as
+**too many rows**, **missing**, or **irrelevant**, or **Withdraw approval**. Those
+reports withdraw trust: an approved edge returns to **verified** (or remains
+**candidate** if it was never verified), and irrelevant evidence rejects it. They
+never confirm an edge. The verification and approval records remain visible
+separately, so a later reviewer can tell what the server checked from what a
+person decided.
+
+## Looking for joins in the data
+
+When a schema declares no foreign keys and the logs have no useful joins yet,
+**Profile data** on the Relations page looks for matching values instead. It is
+available for SQLite and PostgreSQL. The server ranks type-compatible child and
+parent columns where the parent is a single-column primary key or unique key,
+reads at most a bounded head sample of the child column, and checks those values
+against the parent. It records aggregate evidence — tested pairs, observed and
+matched distinct counts, misses, elapsed time and coverage — on the graph. It
+stores no sampled values.
+
+The result is evidence, not a verdict. Grade **A** is a complete confirmed key
+with no orphan rows, **B** is a bounded sample with no missing values, **C** is
+too little data or an inconclusive query, and **D** found missing values or a
+low-information column. Shallow profiling never verifies or approves an edge:
+it may suggest a new `profiled` candidate, but only **Check join** and a person's
+**Approve** change trust.
+
+Some samples cannot settle a join. When sampling was truncated or saw too few
+distinct values, a suitable pair gets its own **Run full check** button with a
+row estimate, reason and expiry. That check counts child rows with no parent
+match and can scan the whole child column. Nothing runs it until a person clicks
+that one button; the short-lived confirmation is bound to this data source and
+column pair, expires, and works once. The same limits apply through MCP, where
+the server-issued `probeId` must be passed explicitly in `confirm`.
+
+Profiling is read-only and does not erase previous trust decisions. Use
+**Withdraw approval** or report a failed trace step when the observed values
+show that an already trusted join is wrong.
 
 ## Sharing a graph
 
@@ -569,31 +607,22 @@ a different thing: see [Sharing data sources](#sharing-data-sources).
 - To import, press **Choose a file…** and pick the bundle someone sent. Then press
   **Preview changes** first. Nothing is written at this step. The preview shows the
   bundle fingerprint (a short hash of its endpoints, so you can tell whether it
-  describes the same set of tables), any joins whose condition differs from the
-  local one or is missing locally, and keys that point at tables your catalogue no
-  longer has. Those conditions are *not* adopted, and those keys are marked stale.
-- **How to import join status** has two choices: *use the sender status (when the
-  catalog allows)* — the default — or *make every join pending*. **Trust is
-  never inherited; a confirmation is only a reference.** The preview checks each
-  edge against your local cached catalog only — it opens no connection and reads
-  no data. A join whose table or column is missing, whose column types are
-  incompatible, or that cannot be checked because there is no cached catalog is
-  lowered to **pending** no matter what the sender claimed; a missing table or
-  column is also marked stale. Only when the catalog agrees does a sender
-  `confirmed`/`trusted` arrive as `confirmed` (never `trusted`) with its
-  confirmation count reset to zero — it still needs three local confirmations
-  before a walk follows it. The preview lists every lowered join and the reason
-  (missing table / missing column / incompatible types / catalog not checked /
-  two schemas disagree / cached directory is old), and says how old the cached
-  directory is.
+  describes the same set of tables), joins whose condition differs from the local
+  one, and endpoints that are not in your local cache. Conflicts are reported and
+  never overwritten; unknown endpoints are a hint to check, not proof that a table
+  is gone.
+- **Trust is not imported.** A bundle carries joins and scenes, not approvals,
+  verification results, observations or measurements. Every join that is actually
+  added arrives as a **candidate** with source `imported`. The receiver must run
+  **Check join** against its own live catalog and a local person must **Approve**
+  it before a trace follows it. There is no "trust the sender" option.
 - **Refresh directory** refreshes the cached table/column catalog. It is the only
   action here that opens a connection, and it reads metadata only — never row
   data. It reads exactly the tables the chosen bundle mentions, not "the first
   five hundred", and tries the case variants an engine may insist on. Three
   outcomes are reported apart: tables read, tables that really are gone, and
   tables it never got to (timed out or failed) — a table it never reached is
-  *unknown*, so the preview says "not checked" instead of calling the join
-  missing. A refresh gives up after 5 seconds on one table and 60 seconds on the
+  *unknown*, not missing. A refresh gives up after 5 seconds on one table and 60 seconds on the
   whole run; both numbers are editable on the Tools page (they are saved to
   `settings.json`, so they survive a restart). It also reports how long the reads
   took — p50, p95 and the slowest table — which is what you look at the first
@@ -601,18 +630,17 @@ a different thing: see [Sharing data sources](#sharing-data-sources).
   filled as you browse tables and relations
   elsewhere, and each table keeps its own read time, so a partial read cannot
   make an old table look fresh. A cache older than seven days is treated as
-  stale: the preview still works, but it warns you to refresh first and lowers
-  any status it would have lifted. You can always continue with an old cache;
-  the warning is a hint, not a block.
+  stale metadata: the preview remains usable and the old cache is reported as a
+  hint. It never silently changes an edge's status.
 - **Schema** can be named next to the refresh button; leave it blank to use the
   schema the data source is configured with. The directory is cached per schema,
   and the preview looks in the configured schema first, then in any other schema
-  cached for that source — if two of them disagree about a column's type, the
-  join is lowered as *ambiguous* rather than guessed.
+  cached for that source. Refresh can name any cached schema; it does not rewrite
+  the data source's configured schema.
 - **Import for real** applies the previewed plan atomically under a lock: it
   re-reads the current graph first, so a change between preview and import is
   detected and you are asked to preview again. Every join imported this way gets
-  source `imported`. Scene ids are regenerated, so an import cannot overwrite one
+  source `imported` and status `candidate`. Scene ids are regenerated, so an import cannot overwrite one
   of your scenes by id.
 - If the bundle was not what you wanted, **Undo this import** removes exactly the
   joins and scenes that import added and leaves everything else alone.
@@ -673,18 +701,18 @@ The right-hand pane edits the set:
 - **Members** are added from the source's own catalogue with a search box, and each
   one can be removed. A scene needs at least one table.
 - **Joins between members** are listed as `a.col → b.col` with their status; pressing
-  one opens the Relations page on that edge. Only `confirmed` and `trusted` joins with
+  one opens the Relations page on that edge. Only `approved` and `declared` joins with
   both ends inside the scene are listed — a join that leaves the scene says nothing
   about how its members relate.
-- **Members with no confirmed join** get their own group, each with **Add a connection**
+- **Members with no approved join** get their own group, each with **Add a connection**
   that opens the Relations form with that table filled in. The group disappears when
   every member is connected. The group also tells the two cases apart: a table with no
-  confirmed join at all, and one whose joins all lead *out* of the scene — the latter
+  approved join at all, and one whose joins all lead *out* of the scene — the latter
   offers **Add {table} to the scene**, which writes the membership list only, never an
   edge. Opening **Add a connection** also offers up to five target columns from other
   members, matched by name and a compatible type from the catalogue and labelled
   `table.column` with the reason "same column name"; choosing one fills the relation
-  form, where saving still creates a *pending* edge. Where no column matches, the plain
+  form, where saving creates a *candidate* edge that still needs verification and approval. Where no column matches, the plain
   form is still one click away. The join is written to the relation graph, never to the
   scene: deleting a scene deletes the name and the table list and leaves every edge
   where it was — the confirmation says so before it happens.
@@ -713,8 +741,8 @@ declares stages and a walk is read as one row per stage in that order: the row s
 the hit count and the stage's own status, amount and time; a stage the walk never
 reached is a grey *not found* placeholder, so the broken link is visible; SQL, bound
 values, timing and the edge stay folded in the row's `⋯` menu. Feedback buttons appear
-only where a decision is needed — a pending edge, an unusually wide fanout or a step
-with no rows; confirmed steps just read clean. Only a scene with stages gets a small
+  only where a decision is needed — an unapproved join, an unusually wide fanout or a step
+  with no rows; clean approved steps just read. Only a scene with stages gets a small
 **By stage / As graph** switch, for reading the same walk as the usual left-to-right
 graph; a scene without stages, and the whole graph, have only the graph reading, so
 there is no switch there.

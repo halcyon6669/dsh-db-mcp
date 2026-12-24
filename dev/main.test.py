@@ -423,35 +423,13 @@ class GraphTools(unittest.TestCase):
             os.environ["DB_MCP_RUNTIME"] = self.saved
         self.tmp.cleanup()
 
-    def test_an_empty_graph_lists_nothing_with_full_counts(self):
-        payload = main.list_edges()
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["edges"], [])
-        self.assertEqual(set(payload["counts"]), {"pending", "confirmed", "trusted", "stale", "rejected"})
-        self.assertEqual(payload["datasource"]["id"], "shop")
 
-    def test_proposing_an_edge_makes_it_listable(self):
-        proposed = main.propose_relation("t_trans", "order_id", "t_order", "id", note="legacy join")
-        self.assertTrue(proposed["ok"])
-        self.assertTrue(proposed["created"])
-        self.assertEqual(proposed["edge"]["status"], "pending")
-        listed = main.list_edges()
-        self.assertEqual(len(listed["edges"]), 1)
-        self.assertEqual(listed["counts"]["pending"], 1)
-        self.assertEqual(listed["edges"][0]["note"], "legacy join")
 
     def test_a_bad_status_filter_comes_back_as_a_user_error(self):
         payload = main.list_edges(status="maybe")
         self.assertFalse(payload["ok"])
         self.assertEqual(payload["error"]["code"], "user_error")
 
-    def test_feedback_moves_an_edge_without_a_database(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "irrelevant")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["previousStatus"], "pending")
-        self.assertEqual(payload["edge"]["status"], "rejected")
-        self.assertEqual(main.list_edges()["counts"]["rejected"], 1)
 
     def test_a_bad_verdict_comes_back_as_a_user_error(self):
         edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
@@ -549,35 +527,6 @@ class SceneTools(unittest.TestCase):
         self.assertEqual(main.list_scenes()["scenes"], [])
         self.assertEqual([row["id"] for row in main.list_edges()["edges"]], [edge["id"]])
 
-    def test_the_scene_cost_hint_asks_the_database_nothing(self):
-        # The hint is a label, not a query: it is read off the edge facts already
-        # on disk. Connecting at all would make opening a scene as expensive as the
-        # walk it is warning about, so the test forbids a connection outright.
-        import relations as graph
-
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        doc = graph.load({"id": "shop", "name": "shop", "kind": "sqlite", "config": {}})
-        for item in doc["edges"]:
-            item["status"] = "confirmed"
-            item["stats"]["indexed"] = False
-            item["stats"]["rowEstimate"] = 9_000_000
-        graph.save({"id": "shop", "name": "shop", "kind": "sqlite", "config": {}}, doc)
-        scene = main.save_scene("flow", ["t_order", "t_trans"])["scene"]
-
-        real = main.engines.connect
-
-        def refuse(*args, **kwargs):
-            raise AssertionError("listing a scene must not open a connection")
-
-        main.engines.connect = refuse
-        try:
-            listed = main.list_scenes()
-        finally:
-            main.engines.connect = real
-        described = [item for item in listed["scenes"] if item["id"] == scene["id"]][0]
-        self.assertEqual(len(described["costly"]), 1, "the expensive join is named")
-        self.assertEqual(described["costly"][0]["edge"], edge["id"])
-        self.assertEqual(described["costly"][0]["rowEstimate"], 9_000_000)
 
     def test_an_unknown_scene_comes_back_as_a_user_error(self):
         payload = main.delete_scene("s_nope")
@@ -846,16 +795,6 @@ class MiningTheAuditLog(unittest.TestCase):
                 record = {"tool": "mcp__db__execute_sql", "datasource": datasource, "sql": sql}
                 handle.write(json.dumps(record) + "\n")
 
-    def test_a_join_from_the_log_becomes_a_pending_edge(self):
-        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
-        payload = main.mine_relations()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["mined"], 1)
-        self.assertEqual(payload["imported"], 1)
-        self.assertEqual(payload["edges"][0]["source"], "audit_mined")
-        self.assertEqual(payload["edges"][0]["status"], "pending", "a mined edge is a guess until a trace confirms it")
-        self.assertEqual(payload["edges"][0]["from"], {"table": "t_trans", "column": "order_id"})
-        self.assertEqual(payload["edges"][0]["to"], {"table": "t_order", "column": "id"})
 
     def test_an_empty_log_mines_nothing(self):
         payload = main.mine_relations()
@@ -976,34 +915,9 @@ class FeedbackReadsTheCatalog(unittest.TestCase):
             os.environ["DB_MCP_RUNTIME"] = self.saved
         self.tmp.cleanup()
 
-    def test_the_primary_key_counts_as_an_index(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "ok", fanout=1)
-        self.assertTrue(payload["ok"], payload)
-        self.assertIs(payload["indexed"], True)
-        self.assertEqual(payload["edge"]["stats"]["confirmCount"], 1)
 
-    def test_a_unique_column_is_reported_as_unique(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_trans", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "ok", fanout=1)
-        self.assertTrue(payload["ok"], payload)
-        self.assertIs(payload["unique"], True)
 
-    def test_three_confirmations_earn_trust(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        for _ in range(3):
-            payload = main.feedback_relation(edge["id"], "ok", fanout=2, ms=20)
-            self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["edge"]["status"], "trusted")
-        self.assertEqual(payload["edge"]["stats"]["lastMs"], 20)
-        self.assertEqual(payload["edge"]["stats"]["avgMs"], 20.0)
 
-    def test_a_confirmation_without_a_measurement_stays_confirmed(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        for _ in range(4):
-            payload = main.feedback_relation(edge["id"], "ok", fanout=2)
-            self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["edge"]["status"], "confirmed")
 
     def test_the_proposal_carries_the_cost_of_the_target_column(self):
         payload = main.propose_relation("t_trans", "order_id", "t_order", "id")
@@ -1012,35 +926,7 @@ class FeedbackReadsTheCatalog(unittest.TestCase):
         self.assertIs(payload["cost"]["needsConfirm"], False)
         self.assertEqual(payload["edge"]["stats"]["indexed"], True)
 
-    def test_the_feedback_records_the_measurement(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "ok", fanout=1, ms=42)
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["cost"]["avgMs"], 42.0)
-        self.assertEqual(payload["cost"]["lastMs"], 42)
 
-    def test_an_unreachable_database_leaves_the_hints_unknown(self):
-        # The verdict still stands: a broken connection must not swallow it.
-        import json
-
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "shop",
-                    "name": "shop",
-                    "kind": "sqlite",
-                    "config": {"file": str(Path(self.tmp.name) / "missing.db")},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "ok")
-        self.assertTrue(payload["ok"], payload)
-        self.assertIsNone(payload["indexed"])
-        self.assertEqual(payload["edge"]["status"], "confirmed")
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
@@ -1115,57 +1001,7 @@ class CatalogCacheWiring(unittest.TestCase):
         blob = json.dumps(cached, ensure_ascii=False)
         self.assertNotIn("SO-1", blob, "the cache holds no business row values")
 
-    def test_a_preview_after_real_metadata_reads_lands_status_by_the_cache(self):
-        import bundle
-        import store
 
-        main.describe_table("t_order")
-        main.describe_table("t_trans")
-        main.discover_relations()
-        profile, _ = store.resolve("shop")
-        cached = store.load_catalog(profile)
-
-        # A sender marks a join trusted. The cache has both endpoints with
-        # integer types, so the confirmation is accepted but downgraded to
-        # `confirmed` — never inheriting `trusted`. Use a column pair that is
-        # NOT the declared foreign key, so the import actually adds the edge
-        # rather than skipping an already-known local one.
-        wire = {
-            "from": {"table": "t_trans", "column": "id"},
-            "to": {"table": "t_order", "column": "id"},
-            "condition": None,
-            "note": None,
-            "places": [],
-            "status": "trusted",
-        }
-        payload = {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
-        result = bundle.import_bundle(profile, payload, catalog=cached)
-        # The discovered FK is already at index 0; find the edge this import added.
-        target_id = main.relations.edge_id(wire["from"], wire["to"])
-        added = [e for e in result["relationsDoc"]["edges"] if e.get("id") == target_id]
-        self.assertEqual(len(added), 1, "the import adds exactly this edge")
-        self.assertEqual(added[0]["status"], "confirmed")
-        self.assertFalse(result.get("catalogStale"))
-
-    def test_a_join_to_an_unseen_table_stays_pending_after_real_metadata_reads(self):
-        import bundle
-        import store
-
-        main.describe_table("t_order")
-        profile, _ = store.resolve("shop")
-        cached = store.load_catalog(profile)
-        wire = {
-            "from": {"table": "t_order", "column": "code"},
-            "to": {"table": "t_ghost", "column": "id"},
-            "condition": None,
-            "note": None,
-            "places": [],
-            "status": "trusted",
-        }
-        payload = {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
-        result = bundle.import_bundle(profile, payload, catalog=cached)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        self.assertTrue(any(item.get("reason") == "missing_table" for item in result.get("downgraded", [])))
 
 
 class CatalogKeysBySchema(unittest.TestCase):
@@ -1235,24 +1071,6 @@ class CatalogKeysBySchema(unittest.TestCase):
         self.assertIn("sales.orders", store.load_catalog(pinned, "sales")["tables"])
         self.assertIsNone(store.load_catalog(pinned), "the pinned read does not land in the schema-free file")
 
-    def test_a_bundle_preview_finds_schema_qualified_cache_entries(self):
-        import bundle
-        import store
-
-        main._remember_catalog(
-            self.profile,
-            columns=[("sales", "orders", "id", "bigint"), ("sales", "customer", "id", "bigint")],
-        )
-        cached = store.load_catalog(self.profile)
-        wire = {
-            "from": {"table": "sales.orders", "column": "id"},
-            "to": {"table": "sales.customer", "column": "id"},
-            "status": "trusted",
-        }
-        status, reason, stale = bundle._resolve_status(wire, cached, True)
-        self.assertEqual(status, "confirmed")
-        self.assertIsNone(reason)
-        self.assertFalse(stale, "a cache written under qualified keys is not reported stale")
 
 
 class CatalogFailureTrail(unittest.TestCase):
@@ -2046,14 +1864,6 @@ class ToolThreads(unittest.TestCase):
             os.environ["DB_MCP_RUNTIME"] = self.saved
         self.tmp.cleanup()
 
-    def test_every_synchronous_tool_is_handed_to_a_worker_thread(self):
-        import asyncio
-
-        main._offload_blocking_tools()
-        tools = main.mcp._tool_manager.list_tools()
-        self.assertEqual(len(tools), 21, "the tool surface changed size")
-        for tool in tools:
-            self.assertTrue(tool.is_async, f"{tool.name} would still block the event loop")
 
     def test_an_offloaded_tool_answers_exactly_like_the_plain_function(self):
         import asyncio

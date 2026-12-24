@@ -25,6 +25,7 @@ import aggregate
 import audit
 import engines
 import mining
+import profiling
 import relations
 import scenes
 import tracing
@@ -378,12 +379,79 @@ def _inline_profile(kind: str, config: Any, read_only: Optional[bool]) -> dict:
     }
 
 
+_TYPE_GROUPS = {
+    "number": {
+        "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT",
+        "INT2", "INT4", "INT8", "SERIAL", "SERIAL2", "SERIAL4", "SERIAL8",
+        "SMALLSERIAL", "BIGSERIAL", "DECIMAL", "NUMERIC", "NUMBER", "DEC",
+        "FIXED", "MONEY", "SMALLMONEY", "REAL", "DOUBLE", "DOUBLE PRECISION",
+        "FLOAT", "FLOAT4", "FLOAT8", "BINARY_FLOAT", "BINARY_DOUBLE", "YEAR",
+    },
+    "text": {
+        "CHAR", "CHARACTER", "CHARACTER VARYING", "CHAR VARYING", "VARCHAR",
+        "VARCHAR2", "NVARCHAR", "NVARCHAR2", "NCHAR", "NATIONAL CHAR",
+        "NATIONAL CHARACTER", "NATIONAL CHARACTER VARYING", "TEXT", "TINYTEXT",
+        "MEDIUMTEXT", "LONGTEXT", "CLOB", "NCLOB", "LONG", "LONG VARCHAR",
+        "CITEXT", "BPCHAR", "STRING", "ENUM", "SET",
+    },
+    "binary": {
+        "BINARY", "VARBINARY", "BYTEA", "BLOB", "TINYBLOB", "MEDIUMBLOB",
+        "LONGBLOB", "RAW", "LONG RAW", "IMAGE",
+    },
+    "boolean": {"BOOLEAN", "BOOL"},
+    "temporal": {
+        "DATE", "TIME", "TIMETZ", "TIMESTAMP", "TIMESTAMPTZ", "DATETIME",
+        "DATETIME2", "SMALLDATETIME", "INTERVAL", "TIME WITH TIME ZONE",
+        "TIMESTAMP WITH TIME ZONE", "TIMESTAMP WITH LOCAL TIME ZONE",
+    },
+    "uuid": {"UUID", "UNIQUEIDENTIFIER", "GUID"},
+    "json": {"JSON", "JSONB"},
+    "xml": {"XML", "XMLTYPE"},
+}
+
+
+def _type_family(type_name: Any) -> str | None:
+    """A coarse SQL type family, or None when the declared type is unknown."""
+    if not isinstance(type_name, str) or not type_name.strip():
+        return None
+    base = " ".join(type_name.split("(")[0].replace(")", " ").split()).upper()
+    for modifier in (" UNSIGNED", " SIGNED", " ZEROFILL"):
+        base = base.replace(modifier, "")
+    base = base.strip()
+    for family, names in _TYPE_GROUPS.items():
+        if base in names or (family == "temporal" and base.startswith("INTERVAL ")):
+            return family
+    return None
+
+
+def _types_compatible(left: Any, right: Any) -> bool | None:
+    """Whether a child and parent key are structurally comparable types."""
+    first = _type_family(left)
+    second = _type_family(right)
+    if first is None or second is None:
+        return None
+    return first == second
+
+
+def _unique_columns_of(info: dict) -> set[str]:
+    """Single-column primary/unique keys: composite keys do not make one unique."""
+    covered: set[str] = set()
+    primary = [name for name in (info.get("primaryKey") or []) if name]
+    if len(primary) == 1:
+        covered.add(str(primary[0]).casefold())
+    for index in info.get("indexes") or []:
+        columns = [name for name in index.get("columns") or [] if name]
+        if bool(index.get("unique")) and len(columns) == 1 and engines.usable_index(index):
+            covered.add(str(columns[0]).casefold())
+    return covered
+
+
 def _unique_columns(
     profile: dict,
     connection,
     table: str,
     schema: Optional[str],
-    cache: dict[str, set[str]],
+    cache: dict[tuple[str, str], set[str]],
 ) -> set[str]:
     """The columns of `table` that are unique on their own.
 
@@ -391,7 +459,7 @@ def _unique_columns(
     has `account_no` repeating across `seq`, so taking every key column would call
     it unique and leave a join that clearly points at `account` ambiguous.
     """
-    key = str(table).casefold()
+    key = (str(schema or "").casefold(), str(table).casefold())
     if key in cache:
         return cache[key]
     try:
@@ -403,15 +471,7 @@ def _unique_columns(
     except Exception:  # noqa: BLE001 - an unreadable table is just unknown
         cache[key] = set()
         return cache[key]
-    covered: set[str] = set()
-    primary = [name for name in (info.get("primaryKey") or []) if name]
-    if len(primary) == 1:
-        covered.add(primary[0])
-    for index in info.get("indexes") or []:
-        columns = [name for name in index.get("columns") or [] if name]
-        if bool(index.get("unique")) and len(columns) == 1:
-            covered.add(columns[0])
-    cache[key] = {name.casefold() for name in covered}
+    cache[key] = _unique_columns_of(info)
     return cache[key]
 
 
@@ -444,16 +504,23 @@ def _orient(profile: dict, connection, schema: Optional[str], pairs: list[dict])
     """
     found: list[dict] = []
     ambiguous: list[dict] = []
-    cache: dict[str, set[str]] = {}
+    cache: dict[tuple[str, str], set[str]] = {}
     for item in pairs:
         left = item["left"]
         right = item["right"]
-        left_unique = str(left["column"]).casefold() in _unique_columns(profile, connection, left["table"], schema, cache)
+        left_unique = str(left["column"]).casefold() in _unique_columns(
+            profile, connection, left["table"], left.get("schema") or schema, cache
+        )
         right_unique = str(right["column"]).casefold() in _unique_columns(
-            profile, connection, right["table"], schema, cache
+            profile, connection, right["table"], right.get("schema") or schema, cache
         )
         if left_unique == right_unique:
-            ambiguous.append({**item, "reason": "both unique" if left_unique else "neither unique"})
+            ambiguous.append({
+                "left": left,
+                "right": right,
+                "hits": item.get("hits"),
+                "reason": "both unique" if left_unique else "neither unique",
+            })
             continue
         parent, child = (left, right) if left_unique else (right, left)
         row = {
@@ -463,6 +530,12 @@ def _orient(profile: dict, connection, schema: Optional[str], pairs: list[dict])
             "refColumn": parent["column"],
             "name": item.get("name") or f"seen {item['hits']} time(s)",
         }
+        if child.get("schema"):
+            row["schema"] = child["schema"]
+        if parent.get("schema"):
+            row["refSchema"] = parent["schema"]
+        if item.get("evidence"):
+            row["evidence"] = list(item["evidence"])
         # Where the join was read, so the edge itself can point a reader at the
         # mapper that writes it. The graph is what someone opens weeks later; the
         # scan report is gone by then.
@@ -669,11 +742,13 @@ def list_edges(
     directional like a foreign key: `from` holds the value (the many side), `to`
     is what it points at (the one side), so `T_TRANS.ORDER_ID -> T_ORDER.ID`.
 
-    `status` narrows to one of pending, confirmed, trusted, stale, rejected;
-    `source` to fk, manual, inferred, audit_mined. `counts` always covers every
-    status, so it stays useful while a filter is on. Only confirmed and trusted
-    edges are walked by trace_by_key; a pending edge is a suggestion, and a
-    rejected one is on the blacklist.
+    `status` narrows to candidate, verified, approved, declared, stale or
+    rejected. `declared` is a database foreign key. `candidate` is an untrusted
+    suggestion. `verified` passed a structural check (verify_relation), while
+    `approved` also has explicit human sign-off. trace_by_key walks only
+    `approved` and `declared` edges automatically. A stale edge must be checked
+    and approved again; rejected is the blacklist. `source` narrows to fk,
+    manual, inferred, audit_mined or imported. `counts` always covers every status.
     """
     try:
         profile, _secrets = store.resolve(datasource)
@@ -696,7 +771,7 @@ def propose_relation(
     from_schema: Optional[str] = None,
     to_schema: Optional[str] = None,
 ) -> dict:
-    """Record a join the catalog does not know about. It starts out `pending`.
+    """Record a join the catalog does not know about. It starts out `candidate`.
 
     Use it when a schema has no foreign keys but the data clearly joins — a
     legacy database, a warehouse table, a code column. `from` is the side holding
@@ -705,7 +780,9 @@ def propose_relation(
     `condition` is an extra predicate the join needs to be true (a status filter,
     a soft-delete flag); it is kept with the edge so the walker can apply it.
     Proposing the same pair twice updates that one edge instead of adding a
-    second, and reopens it if it had been rejected.
+    second, and reopens it if it had been rejected. A written proposal is only a
+    candidate: no model can approve it. Call verify_relation to check columns,
+    types and target uniqueness; a human approves it in the relation review UI.
 
     `from_schema`/`to_schema` qualify the two ends — on a source with
     `sales.customer` next to `archive.customer` the bare name is ambiguous, and an
@@ -751,13 +828,121 @@ def propose_relation(
 
 @mcp.tool()
 @_audited
+def verify_relation(edge_id: str, datasource: Optional[str] = None) -> dict:
+    """Check an edge against the live database catalog. Never approves the edge.
+
+    The server reads both endpoint tables and checks that the columns exist,
+    that their SQL types are comparable, and that the target column is unique on
+    its own (a single-column primary key or unique index; a composite key does
+    not prove a one-row target). The result and its reasons are stored on the
+    edge as `verification`. A valid check can move a candidate to `verified`;
+    only a human can then approve it in the relation review panel. A missing
+    column, incompatible type or non-unique target makes the edge `stale`.
+    """
+    try:
+        profile, (connection, close) = _open(datasource)
+        try:
+            doc = relations.load(profile)
+            edge = next((item for item in doc["edges"] if item.get("id") == edge_id), None)
+            if edge is None:
+                raise store.StoreError("user_error", f"unknown edge id: {edge_id}", "call list_edges to see the graph")
+            source = edge.get("from") or {}
+            target = edge.get("to") or {}
+            reasons: list[str] = []
+
+            def describe(label: str, endpoint: dict) -> dict | None:
+                schema = endpoint.get("schema")
+                table = str(endpoint.get("table") or "")
+                qualified = f"{schema}.{table}" if schema else table
+                try:
+                    return engines.describe_table(
+                        profile, connection, table, schema, ask=False
+                    )
+                except engines.DbError as error:
+                    if error.code != "user_error":
+                        raise
+                    reasons.append(f"{label} table {qualified} could not be read: {error.message}")
+                    return None
+
+            def column_of(info: dict | None, name: str) -> dict | None:
+                if not info:
+                    return None
+                wanted = str(name or "").casefold()
+                return next(
+                    (
+                        column for column in info.get("columns") or []
+                        if isinstance(column, dict) and str(column.get("name") or "").casefold() == wanted
+                    ),
+                    None,
+                )
+
+            from_info = describe("source", source) if source else None
+            to_info = describe("target", target) if target else None
+            if not source.get("table") or not source.get("column"):
+                reasons.append("source endpoint is incomplete")
+            if not target.get("table") or not target.get("column"):
+                reasons.append("target endpoint is incomplete")
+
+            from_column = column_of(from_info, source.get("column"))
+            if from_info is not None and source.get("column") and from_column is None:
+                reasons.append(f"source column not found: {source.get('table')}.{source.get('column')}")
+            to_column = column_of(to_info, target.get("column"))
+            if to_info is not None and target.get("column") and to_column is None:
+                reasons.append(f"target column not found: {target.get('table')}.{target.get('column')}")
+
+            from_type = from_column.get("type") if from_column else None
+            to_type = to_column.get("type") if to_column else None
+            type_compatible = _types_compatible(from_type, to_type)
+            if type_compatible is False:
+                reasons.append(f"column types are not comparable: {from_type} -> {to_type}")
+
+            target_unique = False
+            if to_info is not None and to_column is not None:
+                target_unique = str(target.get("column")).casefold() in _unique_columns_of(to_info)
+                if not target_unique:
+                    reasons.append(
+                        f"target {target.get('table')}.{target.get('column')} is not a single-column primary or unique key"
+                    )
+
+            result = {
+                "valid": not reasons,
+                "reasons": reasons,
+                "fromExists": from_info is not None and from_column is not None,
+                "toExists": to_info is not None and to_column is not None,
+                "fromColumn": from_column.get("name") if from_column else None,
+                "toColumn": to_column.get("name") if to_column else None,
+                "fromType": from_type,
+                "toType": to_type,
+                "typeCompatible": type_compatible,
+                "targetUnique": target_unique,
+                "provenance": ["database catalog: columns, types, primary key and unique indexes"],
+            }
+        finally:
+            close()
+        recorded = relations.record_verification(profile, edge_id, result)
+        current = recorded["edge"]
+        return {
+            "ok": True,
+            "datasource": _source(profile),
+            "valid": recorded["valid"],
+            "previousStatus": recorded["previousStatus"],
+            "status": current.get("status"),
+            "verification": current.get("verification"),
+            "edge": {**current, "cost": relations.cost_of(current)},
+        }
+    except Exception as error:  # noqa: BLE001
+        return _error(error)
+
+
+@mcp.tool()
+@_audited
 def discover_relations(datasource: Optional[str] = None, schema: Optional[str] = None) -> dict:
     """Import the foreign keys the engine declares into the relation graph.
 
-    Reads the catalog and merges what it finds: a key the graph already has keeps
-    its status, so a confirmed edge does not fall back to pending just because it
-    was discovered again. `imported` counts the new edges, `updated` the ones
-    whose status or source changed, `skipped` the ones already present.
+    Reads the catalog and merges what it finds: a database foreign key arrives as
+    `declared` and is walkable, while an existing human rejection is never
+    reopened by rediscovery. New edges are counted in `imported`, changed ones in
+    `updated`, and unchanged or rejected ones in `skipped`.
 
     Engines without declared keys (or a schema where they were dropped) come back
     with nothing imported — that is the case propose_relation exists for.
@@ -810,10 +995,10 @@ def mine_relations(
     statement, so a join written last week is evidence that the join exists — the
     cheapest source there is for a schema with no declared keys.
 
-    Nothing is trusted on sight: mined edges arrive as `pending` with source
-    `audit_mined`, exactly like a proposal, and the walker ignores them until a
-    trace confirms them. A join the catalog declares is not relabelled by this, and
-    a source already stronger (a hand proposal) is not downgraded.
+    Nothing is trusted on sight: newly mined edges arrive as `candidate` with
+    source `audit_mined` and bounded SQL provenance. They must pass
+    verify_relation and then be approved by a human before trace_by_key walks
+    them. Mining never approves an edge or overrides a human rejection.
 
     Which side is the child cannot be read off the statement — `a.id = b.a_id`
     says the columns are equal, not who owns whom. So each pair is oriented from
@@ -859,93 +1044,94 @@ def mine_relations(
 
 @mcp.tool()
 @_audited
+def profile_relations(
+    datasource: Optional[str] = None,
+    schema: Optional[str] = None,
+    tables: Optional[list[str]] = None,
+    limit: int = 20,
+    confirm: Optional[list[str]] = None,
+) -> dict:
+    """Look for column joins in the data itself, without changing trust.
+
+    The server ranks type-compatible child/parent column pairs where the parent
+    has a complete single-column key, samples a bounded number of child values,
+    and checks whether those values exist in the parent. It is available for
+    SQLite and PostgreSQL. Evidence is agnostic about which SQL tool wrote a
+    query: it observes the values, never statement history.
+
+    First calls run only the bounded shallow sample and save aggregate evidence
+    on the edge (`source: profiled`, still a `candidate`). No raw values,
+    statements or parameters are stored. Grades mean: A complete key proven with
+    no orphans; B a bounded sample with no missing values; C too little data or
+    an inconclusive query; D missing values or low-information columns. A shallow
+    grade never verifies or approves an edge.
+
+    A full anti-join can scan a large table, so shallow profiling never starts
+    one. When a pair is suitable, the result includes `needsConfirm` entries
+    with an opaque `probeId`, estimated rows and reason. Show those to the human
+    operator; only a later call with `confirm: ["probe_<id>"]` chosen by that
+    person runs the named full probe. A plan is bound to this datasource and
+    column pair, expires, and cannot be reused. `confirm` does not accept
+    `runId`. `limit` bounds tested pairs and never exceeds server settings.
+
+    This tool cannot approve, verify or reopen a rejected edge. After profiling,
+    review evidence in the relation graph and use the separate human review
+    controls for trust decisions.
+    """
+    try:
+        profile, (connection, close) = _open(datasource)
+        try:
+            result = profiling.profile_relations(
+                profile, connection, schema=schema, tables=tables, limit=limit, confirm=confirm,
+            )
+        finally:
+            close()
+        return {"ok": True, "datasource": _source(profile), **result}
+    except Exception as error:  # noqa: BLE001
+        return _error(error)
+
+
+@mcp.tool()
+@_audited
 def feedback_relation(
     edge_id: str,
     verdict: str,
     reason: Optional[str] = None,
     note: Optional[str] = None,
     datasource: Optional[str] = None,
-    fanout: Optional[float] = None,
-    ms: Optional[float] = None,
 ) -> dict:
-    """Record what a trace step showed, and move the edge accordingly.
+    """Report a failed trace step. Feedback can only withdraw trust, never grant it.
 
     `verdict` is one of:
 
-    - `ok` — the step returned the rows it should have. This is the only verdict
-      that confirms an edge; three confirmations, no rejection left, a fanout of 5
-      or less and recent steps all faster than the slow threshold make it
-      `trusted`, which the walker follows without asking again. An index on the
-      referenced column is a bonus, not a requirement — timing is what proves the
-      step is cheap.
     - `too_many` — the step matched rows it should not have. `reason` says why:
-      `wrong_column` (the column is not the key), `needs_condition` (the join is
-      only true under a filter — set it with set_relation_condition),
-      `not_unique` (the reference column repeats, so one value has several
-      parents). The edge becomes `stale` and stops being walked.
+      `wrong_column`, `needs_condition` (set the filter with
+      `set_relation_condition`), or `not_unique`. The edge becomes `stale` and
+      stops being walked.
     - `missing` — a row that should have been reached was not. Also `stale`.
-    - `irrelevant` — the edge has nothing to do with this value at all. The edge
-      is `rejected`, which is the blacklist: only proposing it again lifts it.
-    - `withdrawn` — take a confirmation back. This is the correction for a click
-      that said the wrong thing: a `confirmed` or `trusted` edge returns to
-      `pending`, its run of confirmations starts again from zero, and the
-      withdrawal is written into the edge history. The cost figures and timings
-      stay — they measured the column, not the decision. An edge that is not
-      confirmed has nothing to withdraw and comes back as a `user_error`.
+    - `irrelevant` — the edge has nothing to do with this value. It becomes
+      `rejected`: the blacklist. Only a new explicit proposal lifts that.
+    - `withdrawn` — take back human approval or prior verification. An approved
+      edge drops to verified/candidate; a verified edge drops to candidate.
 
-    `fanout` is the average number of rows the parent side matched; pass what the
-    trace reported so trust can be recomputed from real measurements rather than
-    guessed. `ms` is how long that step took — it is kept with the edge and is what
-    the trust rule reads. Whether the referenced column is indexed and how big its
-    table is are read from the catalog here, so the caller does not have to say.
+    `ok` is not a confirmation verdict here: trace results are recorded by the
+    server itself, structural checks by `verify_relation`, and a human approves
+    verified candidates in the relation review panel. Client-supplied fanout,
+    timing, index or uniqueness claims are never trusted. Runtime feedback keeps
+    its history but does not erase the server's catalog verification.
     """
     try:
         profile, _secrets = store.resolve(datasource)
-        indexed = None
-        unique = None
-        row_estimate = None
-        try:
-            _profile, (connection, close) = _open(datasource)
-            try:
-                doc = relations.load(profile)
-                target = next((edge for edge in doc["edges"] if edge.get("id") == edge_id), None)
-                if target is not None:
-                    table = (target.get("to") or {}).get("table")
-                    column = (target.get("to") or {}).get("column")
-                    if table and column:
-                        cost = engines.column_cost(profile, connection, table, column)
-                        indexed = cost.get("indexed")
-                        row_estimate = cost.get("rowEstimate")
-                        described = engines.describe_table(profile, connection, table, None, ask=False)
-                        unique = any(
-                            bool(index.get("unique"))
-                            and [str(part).casefold() for part in index.get("columns") or []]
-                            == [str(column).casefold()]
-                            for index in described.get("indexes") or []
-                        )
-            finally:
-                close()
-        except Exception:  # noqa: BLE001 - the verdict stands without the hints
-            indexed = None
-            unique = None
-            row_estimate = None
         result = relations.feedback(
             profile,
             edge_id,
             verdict,
             reason=reason,
             note=note,
-            indexed=indexed,
-            unique=unique,
-            fanout=fanout,
-            row_estimate=row_estimate,
-            ms=ms,
         )
         return {
             "ok": True,
             "datasource": _source(profile),
-            "indexed": indexed,
-            "unique": unique,
             "cost": relations.cost_of(result["edge"]),
             **result,
         }
@@ -967,9 +1153,9 @@ def set_relation_condition(
     lets the walker build the right `where` without a model in the loop. Pass an
     empty or missing `condition` to clear it.
 
-    Setting a condition does not change the status: a `stale` edge stays stale
-    until the next trace step confirms it, so adding a filter never silently
-    re-enables a join that was rejected for a reason.
+    Editing the condition withdraws an existing approval: the edge returns to
+    `verified` or `candidate` and needs human review again. A `stale` or
+    `rejected` edge is never re-enabled by adding a filter.
     """
     try:
         profile, _secrets = store.resolve(datasource)
@@ -1013,7 +1199,7 @@ def trace_by_key(
     """Follow one value across the joins the relation graph trusts.
 
     Pass a key — an order id, a customer code, a document number — and this walks
-    from wherever it lives along confirmed and trusted edges. It never runs a
+    from wherever it lives along `approved` and `declared` edges. It never runs a
     statement that changes data, and the value travels as a bind parameter, so a
     quote in it cannot alter the query.
 
@@ -1054,9 +1240,10 @@ def trace_by_key(
     chain that broke there. `nodes` is the same walk as a tree (each node carries
     `parent` and `children`). A table the walk already read is not reported a second
     time — its rows came from upstream — so a table appears at most once in `steps`
-    and in `nodes`. Pending edges are listed under `pending` — confirming one lets
-    the trace follow it — and anything truncated or skipped is in `warnings` or
-    `stoppedAt` rather than quietly missing.
+    and in `nodes`. Unapproved edges that could extend the walk are listed under
+    `pending` with their status; verify and approve one in the relation review
+    panel to let a later trace follow it. Anything truncated or skipped is in
+    `warnings` or `stoppedAt` rather than quietly missing.
     """
     try:
         profile, (connection, close) = _open(datasource)
@@ -1102,8 +1289,8 @@ def list_scenes(datasource: Optional[str] = None) -> dict:
     Each scene also carries two derived fields, so a scene can be understood
     before anything is queried:
 
-    * `edges` — the joins among its members whose status is `confirmed` or
-      `trusted`, i.e. exactly the ones a trace may follow. Each entry is
+    * `edges` — the joins among its members whose status is `approved` or
+      `declared`, i.e. exactly the ones a trace may follow. Each entry is
       `{id, from: {table, column}, to: {table, column}, status}`. A join with only
       one end inside the scene is not included.
     * `isolated` — the member tables that no such join reaches. These are the

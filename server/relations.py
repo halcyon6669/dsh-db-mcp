@@ -1,21 +1,16 @@
-"""The relation graph: which column of one table joins which column of another.
+"""The relation graph: which columns join, who proved it, and who approved it.
 
-`engines.list_relations` can only answer with the foreign keys the engine itself
-declares. Plenty of real schemas have none — no constraints on a warehouse table,
-a join on a code column, a legacy database where the keys were dropped years ago —
-and a model asked to follow a value across such tables has nothing to go on.
+An edge is directional like a foreign key: ``from`` is the many side that holds
+the value, ``to`` is the one side it points at. Truth and cost are deliberately
+separate. Correctness travels through candidate -> verified -> approved (or is
+declared by the database catalog). Latency, fanout and scan cost are recorded
+from server-observed trace steps and only decide whether a step needs a cost
+confirmation; they never make a relation trustworthy.
 
-This module keeps that knowledge. It is a per-datasource JSON file under
-`<runtime_dir>/relations/`, owned entirely by the Python side: the panel never
-writes it directly, it calls the tools. That keeps one writer per file, and it
-means an edge confirmed from the panel is the same edge the agent walks.
-
-An edge is directional in the same sense as a foreign key: `from` is the side
-that holds the value (the child, the many), `to` is the side it points at (the
-parent, the one). `T_TRANS.ORDER_ID -> T_ORDER.ID` reads "follow an order id from
-a transaction to its order".
+Only the Host review CLI may approve, reject or revoke an edge. MCP callers may
+propose, ask the server to check columns and report failures, but cannot submit
+timing/fanout measurements or confirm their own proposals.
 """
-
 from __future__ import annotations
 
 import functools
@@ -26,73 +21,61 @@ from pathlib import Path
 
 import store
 
-SCHEMA_VERSION = 1
-STATUSES = ("pending", "confirmed", "trusted", "stale", "rejected")
-SOURCES = ("fk", "manual", "inferred", "audit_mined")
+SCHEMA_VERSION = 3
+STATUSES = ("candidate", "verified", "approved", "declared", "stale", "rejected")
+# Kept for callers that imported the old names.
+AUTO_STATUSES = ("approved", "declared")
+SOURCES = ("fk", "manual", "inferred", "audit_mined", "imported", "profiled")
 HISTORY_LIMIT = 50
 EDGE_LIMIT = 500
-# How many `file:line` places one edge keeps. A join written in a dozen mappers is
-# still one join; the list is there so a reader can go and look, not to hold every
-# copy of the same statement.
 PLACES_LIMIT = 10
+EVIDENCE_LIMIT = 50
+SOURCE_RANK = {"inferred": 0, "profiled": 1, "audit_mined": 1, "imported": 1, "manual": 2, "fk": 3}
 
-# How much a source is worth when two of them describe the same join. The catalog
-# outranks everything (it is enforced by the engine); a person outranks a log line
-# (they said it on purpose); a log line outranks a guess from column names.
-# Importing a weaker source over a stronger one would quietly throw away evidence.
-SOURCE_RANK = {"inferred": 0, "audit_mined": 1, "manual": 2, "fk": 3}
-
-# What it takes to stop asking the user about an edge: three separate
-# confirmations, no rejection left standing, a fanout the walker can live with,
-# and a measured cost that is not going to make every later trace slow. An index
-# on the reference column is a bonus — it makes the edge cheap — but plenty of
-# correct joins sit on unindexed columns in small tables, so it is no longer a
-# hard requirement. Timing is what actually tells the two apart.
-TRUST_CONFIRMS = 3
-TRUST_FANOUT = 5.0
-
-# A step slower than this is the sort of thing that turns a trace into a coffee
-# break. The window keeps the most recent measurements, newest last.
+# Cost thresholds only gate whether a trace step needs a cost confirmation;
+# they never change relation trust.
 SLOW_MS = 200
 TIMING_WINDOW = 5
-# Trust is evaluated on real measurements, so a window of one lucky trace cannot
-# promote an edge; three samples is the least that says anything.
-TRUST_SAMPLES = 3
-
-# A step that keeps taking this many times `slowMs` is treated as expensive even
-# when nobody could read a row estimate: five bad samples in a row say more about
-# what the next walk will pay than any catalog guess. One slow sample, or two,
-# is noise — a cache miss, a lock — and does not stop the walk.
 SLOW_FACTOR = 5
-
-# Above this many rows an unindexed column means a full table scan. The estimate
-# comes from the catalog (pg_class.reltuples, information_schema.TABLES.TABLE_ROWS,
-# ALL_TABLES.NUM_ROWS) — never a count(*), which would cost what it is trying to
-# avoid.
 BIG_TABLE_ROWS = 1_000_000
-
-# The four numbers above are only the defaults. The panel edits them, and the
-# values live in `settings.json` under "cost" — the same file `auditLog` comes
-# from. `cost_settings()` re-reads it on every use, so a change applies to the
-# next trace without restarting the process.
 COST_DEFAULTS = {
     "slowMs": SLOW_MS,
     "timingWindow": TIMING_WINDOW,
-    "trustSamples": TRUST_SAMPLES,
     "bigTableRows": BIG_TABLE_ROWS,
 }
-
-# Each cap keeps the setting in a range where the rule still says something: a
-# window of zero keeps no history, and a "slow" step of one millisecond would call
-# every edge slow.
 COST_CAPS = {
     "slowMs": (10, 60_000),
     "timingWindow": (1, 20),
-    "trustSamples": (1, 20),
     "bigTableRows": (1_000, 1_000_000_000),
 }
-
-VERDICTS = ("ok", "too_many", "missing", "irrelevant", "withdrawn")
+PROFILE_DEFAULTS = {
+    "maxPairs": 20,
+    "rowCap": 500,
+    "batchSize": 50,
+    "budgetMs": 15_000,
+    "lowCardMax": 8,
+    "lowCardPercent": 5,
+    "minSample": 20,
+    "sampleTtlHours": 24,
+    "fullTtlDays": 7,
+    "confirmTtlSeconds": 120,
+}
+# Hard upper bounds: settings may lower a budget, never widen these.
+PROFILE_CAPS = {
+    "maxPairs": (1, 20),
+    "rowCap": (10, 500),
+    "batchSize": (1, 50),
+    "budgetMs": (500, 15_000),
+    "lowCardMax": (1, 100),
+    "lowCardPercent": (1, 100),
+    "minSample": (1, 500),
+    "sampleTtlHours": (1, 168),
+    "fullTtlDays": (1, 30),
+    "confirmTtlSeconds": (10, 300),
+}
+VERDICTS = ("too_many", "missing", "irrelevant", "withdrawn")
+# Compatibility export: old graphs are read without discarding what they knew.
+LEGACY_STATUS = {"pending": "candidate", "confirmed": "verified", "trusted": "verified"}
 TOO_MANY_REASONS = ("wrong_column", "needs_condition", "not_unique")
 
 
@@ -102,26 +85,15 @@ def _now() -> str:
 
 
 def _clamp_cost(key: str, value) -> int:
-    """One cost setting, forced into the range where its rule still applies."""
     low, high = COST_CAPS[key]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return COST_DEFAULTS[key]
     number = int(value)
-    if number < low:
-        return low
-    if number > high:
-        return high
-    return number
+    return max(low, min(high, number))
 
 
 def cost_settings() -> dict:
-    """The four cost thresholds, read fresh from `settings.json` on every call.
-
-    Re-reading rather than caching at import matters: the panel writes the file
-    and the next trace should already use the new numbers, without restarting the
-    MCP process. A missing or broken settings file falls back to the defaults, the
-    same way `audit.py` treats `auditLog`.
-    """
+    """The cost thresholds, read fresh from settings.json on every call."""
     values = dict(COST_DEFAULTS)
     try:
         with (store.runtime_dir() / "settings.json").open("r", encoding="utf-8") as handle:
@@ -137,13 +109,26 @@ def cost_settings() -> dict:
     return values
 
 
-def _source_key(profile: dict) -> str:
-    """A stable file name for one datasource.
+def profiling_settings() -> dict:
+    """Profiling budgets, read fresh from settings.json and clamped to hard caps."""
+    values = dict(PROFILE_DEFAULTS)
+    try:
+        with (store.runtime_dir() / "settings.json").open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return values
+    configured = data.get("profiling") if isinstance(data, dict) else None
+    if not isinstance(configured, dict):
+        return values
+    for key, (low, high) in PROFILE_CAPS.items():
+        raw = configured.get(key)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            continue
+        values[key] = max(low, min(high, int(raw)))
+    return values
 
-    Saved sources have an id. An inline profile (only `test_connection` builds
-    those) has none, so hash what identifies it instead of sharing one file
-    between unrelated connections.
-    """
+
+def _source_key(profile: dict) -> str:
     identity = profile.get("id")
     if identity:
         return str(identity)
@@ -169,12 +154,40 @@ def _blank(profile: dict) -> dict:
     }
 
 
-def load(profile: dict) -> dict:
-    """Read the graph, or start an empty one.
+def _normalize_edge(edge: dict) -> dict:
+    """Repair fields written by older versions, conservatively.
 
-    A file that exists but does not parse is an error rather than a silent reset:
-    quietly discarding confirmed edges would lose work the user did by hand.
+    Old pending rows become candidates. Old confirmed/trusted rows become
+    verified, never approved: their previous self-reported evidence is not a
+    human approval. Old catalog pending rows are declared constraints.
     """
+    if not isinstance(edge.get("stats"), dict):
+        edge["stats"] = {}
+    stats = _stats_of(edge)
+    raw = str(edge.get("status") or "candidate").lower()
+    if raw in LEGACY_STATUS:
+        edge["status"] = "declared" if raw == "pending" and edge.get("source") == "fk" else LEGACY_STATUS[raw]
+        if raw in ("confirmed", "trusted"):
+            stats["legacyStatus"] = raw
+    elif raw not in STATUSES:
+        edge["status"] = "candidate"
+    if not isinstance(edge.get("places"), list):
+        edge["places"] = []
+    if not isinstance(edge.get("evidence"), list):
+        edge["evidence"] = []
+    if not isinstance(edge.get("history"), list):
+        edge["history"] = []
+    if "approval" not in edge:
+        edge["approval"] = None
+    if "verification" not in edge:
+        edge["verification"] = None
+    if not isinstance(edge.get("profile"), dict):
+        edge["profile"] = None
+    return edge
+
+
+def load(profile: dict) -> dict:
+    """Read the graph, or start an empty one. A corrupt file is an error."""
     target = path_of(profile)
     try:
         with target.open("r", encoding="utf-8") as handle:
@@ -195,32 +208,18 @@ def load(profile: dict) -> dict:
         )
     doc = _blank(profile)
     doc.update({key: value for key, value in data.items() if key != "edges"})
-    doc["edges"] = [edge for edge in data["edges"] if isinstance(edge, dict)]
+    doc["schemaVersion"] = SCHEMA_VERSION
+    doc["edges"] = [_normalize_edge(edge) for edge in data["edges"] if isinstance(edge, dict)]
     return doc
 
 
 def save(profile: dict, doc: dict) -> None:
-    """Write the graph atomically, so a crash mid-write cannot truncate it.
-
-    Goes through `store.write_document`, which takes this file's thread lock and
-    uses a unique temporary name: the tools now run on worker threads, so two
-    traces against one datasource can save at the same moment.
-    """
     doc["schemaVersion"] = SCHEMA_VERSION
     doc["updatedAt"] = _now()
     store.write_document(path_of(profile), doc)
 
 
 def _serialized(function):
-    """Hold one datasource's graph lock across a whole read-modify-write.
-
-    Every mutator below loads the document, edits it in memory and saves it back.
-    On one thread that is fine. With the MCP tools on a worker pool, two calls
-    against the same datasource can interleave and the later save silently drops
-    the earlier call's edge — the classic lost update. The lock is reentrant, so
-    `save` taking it again is free.
-    """
-
     @functools.wraps(function)
     def wrapper(profile, *args, **kwargs):
         with store.document_lock(path_of(profile)):
@@ -230,18 +229,6 @@ def _serialized(function):
 
 
 def _endpoint(table: str, column: str, side: str, schema: str | None = None) -> dict:
-    """One end of an edge, qualified by its schema when the caller knows it.
-
-    `schema` is left out of the dict entirely when it is unknown rather than
-    stored as None: an endpoint without a schema means "whichever schema holds
-    this table", which is the right reading for a single-schema source and for
-    every edge written before the graph could tell schemas apart. Writing an
-    explicit null would say "no schema", which is a different claim.
-
-    A `sales.customer` in `table` is split the same way every other read splits
-    it — the qualified spelling is what `list_tables` hands back, so it is what a
-    caller types. An explicit `schema` argument wins over the prefix.
-    """
     table = str(table or "").strip()
     column = str(column or "").strip()
     if "." in table:
@@ -265,29 +252,16 @@ def _endpoint(table: str, column: str, side: str, schema: str | None = None) -> 
 
 
 def _spelled(endpoint: dict) -> str:
-    """`sales.customer.id`, or `customer.id` for an endpoint with no schema."""
     owner = str(endpoint.get("schema") or "").strip()
     name = f"{endpoint['table']}.{endpoint['column']}"
     return f"{owner}.{name}" if owner else name
 
 
 def _bare(endpoint: dict) -> dict:
-    """The same endpoint with its schema dropped.
-
-    Only the two fields that make up an edge id are kept, so the result can be
-    handed straight to `edge_id` to ask "does the graph hold this join under its
-    bare names?".
-    """
     return {"table": endpoint.get("table"), "column": endpoint.get("column")}
 
 
 def _bare_match(edge: dict, frm: dict, to: dict) -> bool:
-    """Whether `edge` is the unqualified spelling of this join.
-
-    The id already said the bare names agree; this checks that neither end of the
-    stored edge claims a schema, because an edge that names one is a different
-    join and must not be rewritten to another schema's.
-    """
     for side, wanted in (("from", frm), ("to", to)):
         stored = edge.get(side) or {}
         if str(stored.get("schema") or "").strip():
@@ -300,12 +274,6 @@ def _bare_match(edge: dict, frm: dict, to: dict) -> bool:
 
 
 def _adopt_schema(edge: dict, frm: dict, to: dict) -> dict:
-    """Write a schema onto an edge that was stored without one.
-
-    The id is recomputed from the qualified endpoints, because the schema is part
-    of the key: leaving the old id would make the edge unfindable by the key the
-    walker computes from the same two endpoints.
-    """
     edge["from"] = dict(edge.get("from") or {}, **{"table": frm.get("table"), "column": frm.get("column")})
     edge["to"] = dict(edge.get("to") or {}, **{"table": to.get("table"), "column": to.get("column")})
     for side, wanted in (("from", frm), ("to", to)):
@@ -317,19 +285,6 @@ def _adopt_schema(edge: dict, frm: dict, to: dict) -> dict:
 
 
 def edge_id(frm: dict, to: dict) -> str:
-    """A stable id from the two endpoints, schema included.
-
-    Proposing the same join twice must update one edge, not add a second; the
-    case-folded key means `T_ORDER.id` and `t_order.ID` are the same edge.
-
-    The schema is part of the key because it is part of the join. A warehouse
-    that keeps `archive` beside the live `sales` declares
-    `sales_order.customer_id -> customer.id` twice, once per schema, and those
-    are two different joins over two different pairs of tables. Keying on the
-    bare names collapsed them into one edge: the second `discover_relations`
-    found the first schema's edge, counted it as `skipped`, and the archive copy
-    was never in the graph at all.
-    """
     seed = f"{_spelled(frm)}->{_spelled(to)}".casefold()
     return "e_" + hashlib.sha1(seed.encode("utf-8")).hexdigest()[:6]
 
@@ -341,19 +296,25 @@ def _blank_edge(frm: dict, to: dict, source: str, note: str | None) -> dict:
         "from": frm,
         "to": to,
         "source": source,
-        "status": "pending",
+        "status": "candidate",
         "condition": None,
         "note": note,
-        # Where a scan read this join, as `file:line`. Empty for an edge that came
-        # from the catalog or from a person: those do not come from a file.
         "places": [],
+        "evidence": [],
+        "verification": None,
+        "approval": None,
+        "profile": None,
         "stats": {
             "confirmCount": 0,
             "rejectCount": 0,
             "lastVerifiedAt": None,
             "avgFanout": None,
+            "maxFanout": None,
             "hitCount": 0,
+            "emptyCount": 0,
+            "inconclusiveCount": 0,
             "indexed": None,
+            "unique": None,
             "rowEstimate": None,
             "timings": [],
             "lastMs": None,
@@ -365,16 +326,17 @@ def _blank_edge(frm: dict, to: dict, source: str, note: str | None) -> dict:
     }
 
 
-def _record(edge: dict, action: str, by: str = "agent", note: str | None = None) -> None:
+def _record(edge: dict, action: str, by: str = "agent", note: str | None = None, **extra) -> None:
     now = _now()
     edge["updatedAt"] = now
     history = edge.setdefault("history", [])
-    history.append({"at": now, "action": action, "by": by, "note": note})
+    entry = {"at": now, "action": action, "by": by, "note": note}
+    entry.update({key: value for key, value in extra.items() if value is not None})
+    history.append(entry)
     del history[:-HISTORY_LIMIT]
 
 
 def find(profile: dict, target_id: str) -> tuple[dict, dict]:
-    """The document and the one edge with this id."""
     doc = load(profile)
     wanted = str(target_id or "").strip()
     for edge in doc["edges"]:
@@ -414,27 +376,19 @@ def list_edges(
     source: str | None = None,
     limit: int = EDGE_LIMIT,
 ) -> dict:
-    """Every edge of one datasource, with the per-status counts."""
     doc = load(profile)
     wanted_status = str(status or "").strip().lower() or None
+    if wanted_status in LEGACY_STATUS:
+        wanted_status = LEGACY_STATUS[wanted_status]
     if wanted_status and wanted_status not in STATUSES:
-        raise store.StoreError(
-            "user_error",
-            f"unknown status: {status}",
-            "use one of: " + ", ".join(STATUSES),
-        )
+        raise store.StoreError("user_error", f"unknown status: {status}", "use one of: " + ", ".join(STATUSES))
     wanted_source = str(source or "").strip().lower() or None
     if wanted_source and wanted_source not in SOURCES:
-        raise store.StoreError(
-            "user_error",
-            f"unknown source: {source}",
-            "use one of: " + ", ".join(SOURCES),
-        )
+        raise store.StoreError("user_error", f"unknown source: {source}", "use one of: " + ", ".join(SOURCES))
     edges = doc["edges"]
     tally = counts(edges)
     selected = [
-        edge
-        for edge in edges
+        edge for edge in edges
         if (wanted_status is None or edge.get("status") == wanted_status)
         and (wanted_source is None or edge.get("source") == wanted_source)
     ]
@@ -443,8 +397,6 @@ def list_edges(
     cap = max(1, int(limit))
     shown = selected[:cap]
     return {
-        # Every row carries its cost facts, so the panel can show "no index, ~4M
-        # rows, 820ms" without a second call per edge.
         "edges": [dict(edge, cost=cost_of(edge)) for edge in shown],
         "counts": tally,
         "total": total,
@@ -452,137 +404,43 @@ def list_edges(
     }
 
 
-@_serialized
-def note_timings(profile: dict, measured: dict[str, float]) -> int:
-    """Fold the step durations of one trace into the edges they belong to.
+def _evidence_items(items) -> list[dict]:
+    if items is None:
+        return []
+    if isinstance(items, (dict, str)):
+        items = [items]
+    if not isinstance(items, list):
+        return []
+    result = []
+    for item in items:
+        if isinstance(item, dict):
+            clean = {str(key): value for key, value in item.items() if value is not None}
+            if clean:
+                result.append(clean)
+        elif isinstance(item, str) and item.strip():
+            result.append({"kind": "note", "summary": item.strip()[:1000]})
+    return result
 
-    A trace is the only place that sees how long a hop really took, so it reports
-    them back here rather than the operator having to file a verdict per step.
-    Edges that no longer exist are skipped.
 
-    A timing is not a confirmation — the counts do not move — but it can take a
-    badge away: a `trusted` edge whose recent window is mostly over the slow
-    threshold falls back to `confirmed`, because the promise of "walk this without
-    asking" was about cost and the cost changed. The window is what makes that
-    decision honest; one slow sample does not do it (see `mostly_slow`), and an
-    edge already `confirmed` writes nothing, so a slow streak leaves one line in
-    the history rather than one per trace.
-    """
-    if not measured:
-        return 0
-    doc = load(profile)
-    touched = 0
-    for edge in doc["edges"]:
-        ms = measured.get(edge.get("id"))
-        if ms is None:
+def _append_evidence(edge: dict, items, limit: int = EVIDENCE_LIMIT) -> bool:
+    current = edge.setdefault("evidence", [])
+    if not isinstance(current, list):
+        current = []
+        edge["evidence"] = current
+    changed = False
+    for item in _evidence_items(items):
+        fingerprint = json.dumps(item, sort_keys=True, ensure_ascii=False, default=str)
+        if any(json.dumps(old, sort_keys=True, ensure_ascii=False, default=str) == fingerprint for old in current):
             continue
-        stats = _stats_of(edge)
-        _timed(stats, ms)
-        if edge.get("status") == "trusted" and mostly_slow(stats):
-            edge["status"] = "confirmed"
-            _record(edge, "trust withdrawn", note="the recent steps are mostly over the slow threshold")
-        touched += 1
-    if touched:
-        save(profile, doc)
-    return touched
-
-
-@_serialized
-def propose(
-    profile: dict,
-    from_table: str,
-    from_column: str,
-    to_table: str,
-    to_column: str,
-    condition: str | None = None,
-    note: str | None = None,
-    source: str = "manual",
-    indexed: bool | None = None,
-    row_estimate: int | None = None,
-    from_schema: str | None = None,
-    to_schema: str | None = None,
-) -> dict:
-    """Add or update one hand-specified edge; it starts out `pending`.
-
-    Proposing an edge that a previous round rejected reopens it: asking again is
-    an explicit statement that the earlier verdict no longer applies, and a
-    blacklist nobody can get out of is worse than one that can be re-argued.
-
-    `indexed` and `row_estimate` describe the referenced column. The caller reads
-    them from the catalog when it can; a proposal made without a connection leaves
-    both unknown, and the edge is simply not eligible for the "needs a full scan"
-    warning until a trace fills them in.
-
-    `from_schema`/`to_schema` qualify the two ends. Leaving them out means
-    "whichever schema holds the table", which is what every edge written before
-    the graph could tell schemas apart says — so an unqualified proposal still
-    matches an unqualified edge instead of adding a look-alike.
-    """
-    frm = _endpoint(from_table, from_column, "from", from_schema)
-    to = _endpoint(to_table, to_column, "to", to_schema)
-    if source not in SOURCES:
-        raise store.StoreError("user_error", f"unknown source: {source}", "use one of: " + ", ".join(SOURCES))
-    doc = load(profile)
-    wanted = edge_id(frm, to)
-    for edge in doc["edges"]:
-        if edge.get("id") == wanted:
-            stats = _stats_of(edge)
-            changed = False
-            reopened = False
-            if isinstance(indexed, bool) and stats.get("indexed") != indexed:
-                stats["indexed"] = indexed
-                changed = True
-            if isinstance(row_estimate, (int, float)) and not isinstance(row_estimate, bool):
-                if stats.get("rowEstimate") != int(row_estimate):
-                    stats["rowEstimate"] = int(row_estimate)
-                    changed = True
-            if condition is not None and edge.get("condition") != (condition or None):
-                edge["condition"] = condition or None
-                changed = True
-            if note is not None and edge.get("note") != (note or None):
-                edge["note"] = note or None
-                changed = True
-            if edge.get("status") == "rejected":
-                edge["status"] = "pending"
-                stats["rejectCount"] = 0
-                _record(edge, "reopened", note=note)
-                changed = True
-                reopened = True
-            elif edge.get("status") == "stale":
-                # Re-proposing a stale edge is the user saying the join is right
-                # after all — most often right after fixing the column or adding
-                # the condition it was missing. It goes back to pending, so the
-                # next trace has to earn its confirmation again.
-                edge["status"] = "pending"
-                stats["rejectCount"] = 0
-                _record(edge, "reopened", note=note)
-                changed = True
-                reopened = True
-            elif changed:
-                _record(edge, "edited", note=note)
-            if changed:
-                save(profile, doc)
-            return {"edge": edge, "created": False, "reopened": reopened}
-    edge = _blank_edge(frm, to, source, note)
-    stats = _stats_of(edge)
-    if isinstance(indexed, bool):
-        stats["indexed"] = indexed
-    if isinstance(row_estimate, (int, float)) and not isinstance(row_estimate, bool):
-        stats["rowEstimate"] = int(row_estimate)
-    if condition:
-        edge["condition"] = condition
-    doc["edges"].append(edge)
-    save(profile, doc)
-    return {"edge": edge, "created": True, "reopened": False}
+        if len(current) >= limit:
+            # Keep the newest evidence, not just whichever was read first.
+            del current[0]
+        current.append(item)
+        changed = True
+    return changed
 
 
 def _carry_places(edge: dict, row: dict) -> bool:
-    """Merge the `file:line` places a scan read this join from. Returns True on change.
-
-    A re-scan usually finds the same statements again, so this must be a union, not
-    an overwrite: the second file that writes the same join is evidence, and losing
-    it would make the graph say "read from one place" when it was read from three.
-    """
     incoming = row.get("places")
     if not isinstance(incoming, list):
         return False
@@ -601,13 +459,6 @@ def _carry_places(edge: dict, row: dict) -> bool:
 
 
 def _carry_cost(edge: dict, row: dict) -> None:
-    """Copy whatever cost facts a discovery row happens to carry onto an edge.
-
-    Discovery normally knows nothing about indexes — it reads constraints, not
-    plans — so this is a no-op for most sources. It exists so a caller that does
-    have the figures (a scan that also described the table, say) does not need a
-    second write to record them.
-    """
     indexed = row.get("indexed")
     estimate = row.get("rowEstimate")
     if not isinstance(indexed, bool) and not isinstance(estimate, (int, float)):
@@ -619,26 +470,226 @@ def _carry_cost(edge: dict, row: dict) -> None:
         stats["rowEstimate"] = int(estimate)
 
 
+def _clean_profile(value) -> dict | None:
+    """Keep aggregate profile evidence only; raw samples never reach disk."""
+    if not isinstance(value, dict) or value.get("method") != "server_profile":
+        return None
+    grade = str(value.get("grade") or "")
+    if grade not in ("A", "B", "C", "D"):
+        return None
+
+    def integer(raw) -> int | None:
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return None
+        return max(0, int(raw))
+
+    sampling_raw = value.get("sampling") if isinstance(value.get("sampling"), dict) else {}
+    observed_raw = value.get("observed") if isinstance(value.get("observed"), dict) else {}
+    coverage_raw = value.get("coverage") if isinstance(value.get("coverage"), dict) else {}
+    cleaning = {
+        "method": "server_profile",
+        "policy": "strict-v1",
+        "runId": str(value.get("runId") or "")[:128],
+        "profiledAt": str(value.get("profiledAt") or "")[:40],
+        "expiresAt": str(value.get("expiresAt") or "")[:40],
+        "sourceVersion": str(value.get("sourceVersion") or "")[:160],
+        "depth": "full" if value.get("depth") == "full" else "shallow",
+        "grade": grade,
+        "sampling": {
+            "mode": "head",
+            "rowCap": integer(sampling_raw.get("rowCap")) or 0,
+            "observedRows": integer(sampling_raw.get("observedRows")) or 0,
+            "observedDistinct": integer(sampling_raw.get("observedDistinct")) or 0,
+            "truncated": bool(sampling_raw.get("truncated")),
+        },
+        "observed": {
+            key: integer(observed_raw.get(key)) or 0
+            for key in (
+                "probedDistinct",
+                "matchedDistinct",
+                "unmatchedDistinct",
+                "parentFoundDistinct",
+                "unmatchedRows",
+                "orphanRows",
+            )
+        },
+        "coverage": {
+            "complete": bool(coverage_raw.get("complete")),
+            "reason": str(coverage_raw.get("reason") or "")[:80],
+            "ms": integer(coverage_raw.get("ms")) or 0,
+            "queries": integer(coverage_raw.get("queries")) or 0,
+        },
+        "flags": [flag for flag in (value.get("flags") or []) if flag in ("commonDomain", "directionAmbiguous")],
+    }
+    return cleaning
+
+
+@_serialized
+def record_profile(profile: dict, findings: list[dict]) -> dict:
+    """Attach aggregate observations without touching trust or reopening rejections."""
+    doc = load(profile)
+    edges = doc["edges"]
+    created = 0
+    updated = 0
+    skipped = 0
+    rejected = 0
+    touched_edges: list[dict] = []
+    items: list[dict] = []
+    for row in findings or []:
+        if not isinstance(row, dict):
+            skipped += 1
+            items.append({"edge": None, "rejected": False})
+            continue
+        evidence = _clean_profile(row.get("profile"))
+        if evidence is None:
+            skipped += 1
+            items.append({"edge": None, "rejected": False})
+            continue
+        try:
+            frm = _endpoint(row.get("table"), row.get("column"), "from", row.get("schema"))
+            to = _endpoint(row.get("refTable"), row.get("refColumn"), "to", row.get("refSchema"))
+        except store.StoreError:
+            skipped += 1
+            items.append({"edge": None, "rejected": False})
+            continue
+        wanted = edge_id(frm, to)
+        edge = next((item for item in edges if item.get("id") == wanted), None)
+        if edge is None:
+            legacy = [item for item in edges if _bare_match(item, frm, to)]
+            if len(legacy) == 1:
+                edge = legacy[0]
+        if edge is None:
+            edge = _blank_edge(frm, to, "profiled", None)
+            _carry_cost(edge, row)
+            edge["profile"] = evidence
+            _record(edge, "profiled from data", by="server", note=f"evidence grade {evidence['grade']}")
+            edges.append(edge)
+            created += 1
+            touched_edges.append(edge)
+            items.append({"edge": edge, "rejected": False})
+            continue
+        _carry_cost(edge, row)
+        if edge.get("status") == "rejected":
+            # Profiling is an observation, never an appeal against a human no.
+            rejected += 1
+            skipped += 1
+            items.append({"edge": None, "rejected": True})
+            continue
+        if edge.get("profile") == evidence:
+            skipped += 1
+            touched_edges.append(edge)
+            items.append({"edge": edge, "rejected": False})
+            continue
+        edge["profile"] = evidence
+        _record(edge, "profile updated", by="server", note=f"evidence grade {evidence['grade']}")
+        updated += 1
+        touched_edges.append(edge)
+        items.append({"edge": edge, "rejected": False})
+    if created or updated:
+        save(profile, doc)
+    return {
+        "created": created,
+        "updated": updated,
+        "skipped": skipped,
+        "rejected": rejected,
+        "edges": touched_edges,
+        "items": items,
+    }
+
+
+@_serialized
+def propose(
+    profile: dict,
+    from_table: str,
+    from_column: str,
+    to_table: str,
+    to_column: str,
+    condition: str | None = None,
+    note: str | None = None,
+    source: str = "manual",
+    indexed: bool | None = None,
+    row_estimate: int | None = None,
+    from_schema: str | None = None,
+    to_schema: str | None = None,
+    evidence=None,
+) -> dict:
+    """Add or update a proposal. It is a candidate, never self-confirmed."""
+    frm = _endpoint(from_table, from_column, "from", from_schema)
+    to = _endpoint(to_table, to_column, "to", to_schema)
+    if source not in ("manual", "inferred"):
+        raise store.StoreError("user_error", f"unknown proposal source: {source}", "use manual or inferred")
+    doc = load(profile)
+    wanted = edge_id(frm, to)
+    for edge in doc["edges"]:
+        if edge.get("id") == wanted:
+            stats = _stats_of(edge)
+            changed = False
+            if isinstance(indexed, bool) and stats.get("indexed") != indexed:
+                stats["indexed"] = indexed
+                changed = True
+            if isinstance(row_estimate, (int, float)) and not isinstance(row_estimate, bool):
+                if stats.get("rowEstimate") != int(row_estimate):
+                    stats["rowEstimate"] = int(row_estimate)
+                    changed = True
+            if condition is not None and edge.get("condition") != (condition or None):
+                edge["condition"] = condition or None
+                if edge.get("status") == "approved":
+                    edge["status"] = "verified" if (edge.get("verification") or {}).get("valid") else "candidate"
+                    edge["approval"] = None
+                    _record(edge, "approval revoked", by="server", note="the join condition changed")
+                changed = True
+            if note is not None and edge.get("note") != (note or None):
+                edge["note"] = note or None
+                changed = True
+            if _append_evidence(edge, evidence):
+                changed = True
+            reopened = False
+            if edge.get("status") == "rejected":
+                edge["status"] = "candidate"
+                stats["rejectCount"] = 0
+                edge["approval"] = None
+                edge["verification"] = None
+                _record(edge, "reopened", note=note)
+                changed = True
+                reopened = True
+            elif edge.get("status") == "stale":
+                edge["status"] = "candidate"
+                stats["rejectCount"] = 0
+                edge["approval"] = None
+                edge["verification"] = None
+                _record(edge, "reopened", note=note)
+                changed = True
+                reopened = True
+            elif changed:
+                _record(edge, "edited", note=note)
+            if changed and edge.get("status") != "rejected":
+                save(profile, doc)
+            return {"edge": edge, "created": False, "reopened": reopened}
+    edge = _blank_edge(frm, to, source, note)
+    stats = _stats_of(edge)
+    if isinstance(indexed, bool):
+        stats["indexed"] = indexed
+    if isinstance(row_estimate, (int, float)) and not isinstance(row_estimate, bool):
+        stats["rowEstimate"] = int(row_estimate)
+    if condition:
+        edge["condition"] = condition
+    _append_evidence(edge, evidence)
+    doc["edges"].append(edge)
+    save(profile, doc)
+    return {"edge": edge, "created": True, "reopened": False}
+
+
 @_serialized
 def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
-    """Merge discovered joins into the graph.
+    """Merge catalog/AST evidence without ever downgrading or self-approving.
 
-    A key the graph already knows keeps its status — a `confirmed` edge must not
-    drop back to `pending` just because the catalog still has it. Only a `stale`
-    edge (one that had stopped resolving) returns to `pending`, because being
-    rediscovered is exactly the evidence that it works again.
-
-    `source` says where the rows came from, and it is only ever upgraded, never
-    downgraded: a join the catalog declares must not be relabelled as a guess just
-    because a later audit scan found the same statement. The rank lives in
-    `SOURCE_RANK`; the note carries the constraint name or the hit count.
+    A database-declared foreign key is ``declared`` and can be auto-walked.
+    Mined SQL is only a candidate with provenance; it never inherits approval.
     """
+    if source not in SOURCES:
+        raise store.StoreError("user_error", f"unknown source: {source}", "use one of: " + ", ".join(SOURCES))
     doc = load(profile)
     by_id = {edge.get("id"): edge for edge in doc["edges"]}
-    # Which schema variants this batch declares for each bare join. A legacy edge
-    # can only be adopted when the batch is unambiguous about where the join now
-    # lives: `sales` and `archive` both declaring it means the bare row cannot say
-    # which one it was, and handing it to either would credit the wrong tables.
     variants: dict[str, set[tuple[str, str]]] = {}
     for row in found:
         try:
@@ -647,11 +698,19 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
         except store.StoreError:
             continue
         key = edge_id(_bare(frm), _bare(to))
-        owner = (str(frm.get("schema") or ""), str(to.get("schema") or ""))
-        variants.setdefault(key, set()).add(owner)
+        variants.setdefault(key, set()).add((str(frm.get("schema") or ""), str(to.get("schema") or "")))
     imported = 0
     updated = 0
     skipped = 0
+
+    def attach_evidence(edge: dict, row: dict) -> bool:
+        items = _evidence_items(row.get("evidence"))
+        if not items and row.get("sql"):
+            items = [{"kind": "audit_sql", "sql": str(row.get("sql"))[:2000]}]
+        if not items and source == "fk":
+            items = [{"kind": "catalog_fk", "constraint": row.get("name")}]
+        return _append_evidence(edge, items)
+
     for row in found:
         try:
             frm = _endpoint(row.get("table"), row.get("column"), "from", row.get("schema"))
@@ -662,75 +721,99 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
         wanted = edge_id(frm, to)
         edge = by_id.get(wanted)
         if edge is None:
-            # A graph written before it could tell schemas apart holds this join
-            # under its bare names. Rediscovering it with a schema must adopt that
-            # row instead of standing a second edge beside it: two edges for one
-            # join show up twice in list_edges, and the confirmed one — with its
-            # confirmations and timings — is the half a schema-qualified trace
-            # never sees, because it looks the edge up by the qualified key.
             legacy_key = edge_id(_bare(frm), _bare(to))
             legacy = by_id.get(legacy_key)
-            if (
-                legacy is not None
-                and _bare_match(legacy, frm, to)
-                and len(variants.get(legacy_key) or ()) == 1
-            ):
+            if legacy is not None and legacy.get("id") != wanted and _bare_match(legacy, frm, to) and len(variants.get(legacy_key) or ()) == 1:
                 by_id.pop(legacy["id"], None)
                 edge = _adopt_schema(legacy, frm, to)
                 by_id[wanted] = edge
                 updated += 1
+                attach_evidence(edge, row)
                 _record(edge, "schema adopted", note=f"{_spelled(frm)} -> {_spelled(to)}")
                 _carry_cost(edge, row)
                 _carry_places(edge, row)
                 continue
-            edge = _blank_edge(frm, to, source, None)
-            edge["source"] = source
-            edge["note"] = row.get("name") or None
+            edge = _blank_edge(frm, to, source, row.get("name") or None)
+            if source == "fk":
+                edge["source"] = "fk"
+                edge["status"] = "declared"
+                edge["approval"] = None
+                edge["verification"] = {
+                    "valid": True,
+                    "checkedAt": _now(),
+                    "checkedBy": "catalog",
+                    "reasons": [],
+                    "evidence": ["database foreign key"],
+                }
+                edge["places"] = []
+            else:
+                edge["source"] = source
             _carry_cost(edge, row)
             _carry_places(edge, row)
+            attach_evidence(edge, row)
             doc["edges"].append(edge)
             by_id[wanted] = edge
             imported += 1
             continue
-        # A rediscovery can still tell us something new about cost, even when it
-        # changes nothing else about the edge.
         _carry_cost(edge, row)
-        # A graph that already grew both halves keeps them until they are folded
-        # back together. The qualified edge is the one to keep — it is the one a
-        # schema-qualified trace finds — so whatever the legacy row proved is moved
-        # onto it and the legacy row is dropped.
         legacy_key = edge_id(_bare(frm), _bare(to))
         legacy = by_id.get(legacy_key)
-        if (
-            legacy is not None
-            and legacy is not edge
-            and _bare_match(legacy, frm, to)
-            and len(variants.get(legacy_key) or ()) == 1
-        ):
+        if legacy is not None and legacy is not edge and _bare_match(legacy, frm, to) and len(variants.get(legacy_key) or ()) == 1:
             _absorb(edge, legacy)
             doc["edges"].remove(legacy)
             by_id.pop(legacy_key, None)
             updated += 1
             _record(edge, "legacy duplicate merged", note=f"{_spelled(frm)} -> {_spelled(to)}")
-        # ...and about where the join is written. This is deliberately outside the
-        # branch below: a second file writing the same join adds evidence even when
-        # the source rank does not change and nothing else about the edge moves.
+        touched = attach_evidence(edge, row)
         if _carry_places(edge, row):
-            updated += 1
-            _record(edge, "read again somewhere else", note=", ".join(edge["places"][-1:]) or None)
+            touched = True
+        if edge.get("status") == "rejected":
+            # A human blacklisted this join. Re-reading the catalog or mining
+            # the same SQL again is not an explicit request to reopen it.
+            skipped += 1
+            continue
+        if source == "fk":
+            current = edge.get("source")
+            changed = False
+            if edge.get("status") not in ("declared", "approved"):
+                # A real FK is safer than an unapproved guess; it does not discard
+                # a human's explicit approval, which is already auto-walkable.
+                edge["status"] = "declared"
+                changed = True
+            edge["source"] = "fk"
+            edge["approval"] = None if edge.get("status") == "declared" else edge.get("approval")
+            edge["verification"] = {
+                "valid": True,
+                "checkedAt": _now(),
+                "checkedBy": "catalog",
+                "reasons": [],
+                "evidence": ["database foreign key"],
+            }
+            if changed or current != "fk" or touched:
+                if row.get("name"):
+                    edge["note"] = row["name"]
+                _record(edge, "declared by database foreign key", note=row.get("name"))
+                updated += 1
+            else:
+                skipped += 1
             continue
         current = edge.get("source") if edge.get("source") in SOURCE_RANK else "inferred"
+        changed = touched
         if edge.get("status") == "stale":
-            edge["status"] = "pending"
-            _record(edge, "rediscovered")
-            updated += 1
-        elif SOURCE_RANK.get(source, 0) > SOURCE_RANK.get(current, 0):
-            # Stronger evidence for a join we only had a guess about: keep the row,
-            # keep its status, record where it really came from.
+            edge["status"] = "candidate"
+            edge["approval"] = None
+            edge["verification"] = None
+            _record(edge, "rediscovered", note="new SQL evidence; needs fresh verification")
+            changed = True
+        if SOURCE_RANK.get(source, 0) > SOURCE_RANK.get(current, 0):
             edge["source"] = source
             if row.get("name"):
                 edge["note"] = row["name"]
             _record(edge, f"source {current} -> {source}")
+            changed = True
+        if changed:
+            if touched:
+                _record(edge, "evidence added", note=(row.get("name") or "new provenance"))
             updated += 1
         else:
             skipped += 1
@@ -747,78 +830,51 @@ def import_edges(profile: dict, found: list[dict], source: str = "fk") -> dict:
 
 
 def _absorb(edge: dict, legacy: dict) -> None:
-    """Move what a legacy duplicate proved onto the edge that keeps its schema.
-
-    Two things decide how far a trace walks an edge: its status and its cost
-    figures. Both live on whichever row was written first, and the qualified row
-    is the newcomer — so without this the join silently loses its confirmation
-    and its timings when the duplicate is dropped.
-
-    A status only ever moves towards more trust here. A `rejected` legacy row is
-    not copied over a pending one: the rejection was a decision about the bare
-    name, and the qualified edge has not been judged yet.
-    """
-    order = {"pending": 0, "stale": 0, "confirmed": 1, "trusted": 2}
+    order = {"candidate": 0, "stale": 0, "verified": 1, "approved": 2, "declared": 2, "rejected": 0}
     if order.get(legacy.get("status"), 0) > order.get(edge.get("status"), 0):
-        if legacy.get("status") in ("confirmed", "trusted"):
-            edge["status"] = legacy["status"]
+        edge["status"] = legacy["status"]
+    if legacy.get("status") == "rejected":
+        edge["status"] = "rejected"
     mine = _stats_of(edge)
     theirs = _stats_of(legacy)
-    if (theirs.get("confirmCount") or 0) > (mine.get("confirmCount") or 0):
-        mine["confirmCount"] = theirs["confirmCount"]
-    if theirs.get("lastVerifiedAt") and not mine.get("lastVerifiedAt"):
-        mine["lastVerifiedAt"] = theirs["lastVerifiedAt"]
-    if (theirs.get("hitCount") or 0) > (mine.get("hitCount") or 0):
-        mine["hitCount"] = theirs["hitCount"]
-    timings = [item for item in (theirs.get("timings") or []) if isinstance(item, dict)]
-    if timings and not mine.get("timings"):
-        mine["timings"] = timings
-    if mine.get("avgMs") is None and theirs.get("avgMs") is not None:
-        mine["avgMs"] = theirs["avgMs"]
-    if mine.get("lastMs") is None and theirs.get("lastMs") is not None:
-        mine["lastMs"] = theirs["lastMs"]
-    if mine.get("indexed") is None and theirs.get("indexed") is not None:
-        mine["indexed"] = theirs["indexed"]
-    if mine.get("rowEstimate") is None and theirs.get("rowEstimate") is not None:
-        mine["rowEstimate"] = theirs["rowEstimate"]
+    for key in ("hitCount", "emptyCount", "inconclusiveCount", "rowsRead"):
+        if (theirs.get(key) or 0) > (mine.get(key) or 0):
+            mine[key] = theirs[key]
+    for key in ("lastObservedAt", "avgFanout", "maxFanout", "lastMs", "avgMs", "indexed", "rowEstimate", "unique"):
+        if mine.get(key) is None and theirs.get(key) is not None:
+            mine[key] = theirs[key]
+    if theirs.get("timings") and not mine.get("timings"):
+        mine["timings"] = list(theirs["timings"])
+    if legacy.get("verification") and not edge.get("verification"):
+        edge["verification"] = legacy["verification"]
+    if legacy.get("approval") and not edge.get("approval"):
+        edge["approval"] = legacy["approval"]
     places = list(edge.get("places") or [])
     for place in legacy.get("places") or []:
         if place not in places:
             places.append(place)
     edge["places"] = places[:PLACES_LIMIT]
+    _append_evidence(edge, legacy.get("evidence"))
     if legacy.get("condition") and not edge.get("condition"):
         edge["condition"] = legacy["condition"]
 
 
 def _stats_of(edge: dict) -> dict:
-    """The counters of one edge, repaired in place if the file predates them."""
     stats = edge.get("stats")
     if not isinstance(stats, dict):
         stats = {}
         edge["stats"] = stats
-    stats.setdefault("confirmCount", 0)
-    stats.setdefault("rejectCount", 0)
-    stats.setdefault("lastVerifiedAt", None)
-    stats.setdefault("avgFanout", None)
-    stats.setdefault("hitCount", 0)
-    stats.setdefault("lastFailure", None)
-    stats.setdefault("indexed", None)
-    stats.setdefault("unique", None)
-    stats.setdefault("rowEstimate", None)
+    for key in ("confirmCount", "rejectCount", "hitCount", "emptyCount", "inconclusiveCount", "rowsRead"):
+        if not isinstance(stats.get(key), (int, float)) or isinstance(stats.get(key), bool):
+            stats[key] = 0
+    for key in ("lastVerifiedAt", "avgFanout", "maxFanout", "lastObservedAt", "lastOutcome", "lastFailure", "indexed", "unique", "rowEstimate", "lastMs", "avgMs"):
+        stats.setdefault(key, None)
     if not isinstance(stats.get("timings"), list):
         stats["timings"] = []
-    stats.setdefault("lastMs", None)
-    stats.setdefault("avgMs", None)
     return stats
 
 
 def _timed(stats: dict, ms, window: int | None = None) -> None:
-    """Record one measured step duration and refresh the running figures.
-
-    Only the last `timingWindow` samples are kept: an edge is as expensive as it
-    is now, and an average dragged down by a year of fast traces would hide the
-    query that started doing a full scan yesterday.
-    """
     if not isinstance(ms, (int, float)) or isinstance(ms, bool):
         return
     if window is None:
@@ -830,32 +886,18 @@ def _timed(stats: dict, ms, window: int | None = None) -> None:
         stats["timings"] = timings
     timings.append(value)
     del timings[:-window]
-    # `lastMs` and `avgMs` are projections of `timings`, kept alongside so the
-    # panel and the trust rule do not each re-derive them from the list.
     stats["lastMs"] = value
-    stats["avgMs"] = round(sum(timings) / len(timings), 1)
+    stats["avgMs"] = round(sum(timings) / len(timings), 1) if timings else None
 
 
 def _samples(stats: dict) -> list[float]:
-    """The measured durations of the window, oldest first, ignoring noise."""
     timings = stats.get("timings")
     if not isinstance(timings, list):
         return []
-    return [
-        float(sample)
-        for sample in timings
-        if isinstance(sample, (int, float)) and not isinstance(sample, bool)
-    ]
+    return [float(sample) for sample in timings if isinstance(sample, (int, float)) and not isinstance(sample, bool)]
 
 
 def mostly_slow(stats: dict) -> bool:
-    """Whether most of the recent window is over the slow threshold.
-
-    A majority, not one sample: a single 800ms hop is a cache miss or a lock
-    wait, and withdrawing a badge for it would make trust flicker on every busy
-    afternoon. Half the window is not enough either — `2 of 4` is a tie, and a
-    tie does not say the edge got slower, only that it is sometimes slow.
-    """
     samples = _samples(stats)
     if not samples:
         return False
@@ -864,14 +906,6 @@ def mostly_slow(stats: dict) -> bool:
 
 
 def persistently_slow(stats: dict) -> bool:
-    """Whether every recent sample is many times over the slow threshold.
-
-    This is the cost signal that needs no catalogue: five samples all past
-    `SLOW_FACTOR * slowMs` say what the next walk will pay even when nobody could
-    read a row estimate for the target table. One sample is not "persistently"
-    anything, so a window of one is ignored; two in a row already says the same
-    query did it twice.
-    """
     samples = _samples(stats)
     if len(samples) < 2:
         return False
@@ -880,48 +914,11 @@ def persistently_slow(stats: dict) -> bool:
 
 
 def _earns_trust(stats: dict) -> bool:
-    """Whether an edge has earned the right to be walked without asking again.
-
-    All four have to hold, and none of them is a guess about the schema: three
-    confirmations, no rejection left standing, a fanout the walker can absorb, and
-    a measured cost whose recent samples are all under the slow threshold.
-
-    `confirmCount` counts *consecutive* confirmations — a rejection clears it — so
-    "three confirmations" means three in a row after the last rejection. That is
-    what `rejectCount == 0` used to approximate, except `rejectCount` only ever
-    grew: an edge rejected once could never earn trust again, however many correct
-    walks followed. `rejectCount` is now kept for the audit trail and the panel.
-
-    An index is **not** required. It used to be, on the theory that only an
-    indexed reference column could be cheap — but that is the wrong question. A
-    correct join on an unindexed column of a 200-row table is faster than an
-    indexed one on a 20-million-row table, and only timing knows the difference.
-    The index and the row estimate are recorded and shown; they inform the
-    operator, they do not decide the badge.
-    """
-    cost = cost_settings()
-    fanout = stats.get("avgFanout")
-    if int(stats.get("confirmCount") or 0) < TRUST_CONFIRMS:
-        return False
-    if not isinstance(fanout, (int, float)) or float(fanout) > TRUST_FANOUT:
-        return False
-    timings = stats.get("timings")
-    if not isinstance(timings, list) or len(timings) < cost["trustSamples"]:
-        return False
-    return all(isinstance(sample, (int, float)) and float(sample) < cost["slowMs"] for sample in timings)
+    """Deprecated: confirmations and latency never establish correctness."""
+    return False
 
 
 def needs_confirm(stats: dict) -> bool:
-    """Whether walking this edge should ask before paying for a full scan.
-
-    True when the reference column has no index and the table is big enough that
-    a scan is not free. The answer for an unknown row estimate is "no": refusing
-    to walk a table whose size nobody can read would block the trace entirely,
-    which is worse than one slow step.
-
-    A window of persistently slow measurements is the second reason, and it does
-    not depend on the row estimate — the walk itself is the evidence.
-    """
     if persistently_slow(stats):
         return True
     row_estimate = stats.get("rowEstimate")
@@ -933,13 +930,6 @@ def needs_confirm(stats: dict) -> bool:
 
 
 def why_confirm(edge: dict) -> str | None:
-    """The short sentence a caller shows next to a step it wants approved.
-
-    None when the edge is cheap enough to walk without asking, so the caller can
-    use the return value as the test itself. The wording says which of the two
-    reasons fired, because "no index on a big table" and "the last five walks were
-    slow" call for different decisions.
-    """
     stats = _stats_of(edge)
     if persistently_slow(stats):
         slow = cost_settings()["slowMs"]
@@ -950,12 +940,6 @@ def why_confirm(edge: dict) -> str | None:
 
 
 def cost_of(edge: dict) -> dict:
-    """The cost facts a caller — a tool, the panel — needs about one edge.
-
-    `timings` is the window itself, newest last, not just its average: one 900ms
-    sample among four fast ones is exactly the thing an average hides, and it is
-    what makes the next walk ask.
-    """
     stats = _stats_of(edge)
     return {
         "indexed": stats.get("indexed"),
@@ -965,7 +949,209 @@ def cost_of(edge: dict) -> dict:
         "avgMs": stats.get("avgMs"),
         "timings": list(stats.get("timings") or []),
         "needsConfirm": needs_confirm(stats),
+        "hitCount": stats.get("hitCount", 0),
+        "emptyCount": stats.get("emptyCount", 0),
+        "inconclusiveCount": stats.get("inconclusiveCount", 0),
+        "rowsRead": stats.get("rowsRead", 0),
+        "avgFanout": stats.get("avgFanout"),
+        "maxFanout": stats.get("maxFanout"),
+        "slow": mostly_slow(stats),
+        "persistentlySlow": persistently_slow(stats),
     }
+
+
+@_serialized
+def record_verification(profile: dict, target_id: str, result: dict) -> dict:
+    """Store a server-side structural check. Never approves an edge."""
+    if not isinstance(result, dict) or "valid" not in result:
+        raise store.StoreError("user_error", "a verification result needs valid", "call verify_relation")
+    doc, edge = find(profile, target_id)
+    previous = edge.get("status")
+    now = _now()
+    valid = bool(result.get("valid"))
+    reasons = result.get("reasons") or []
+    provenance = result.get("provenance") or []
+    if isinstance(reasons, str):
+        reasons = [reasons]
+    if isinstance(provenance, str):
+        provenance = [provenance]
+    verification = {
+        "valid": valid,
+        "checkedAt": now,
+        "checkedBy": "server",
+        "reasons": list(reasons),
+        "fromColumn": result.get("fromColumn"),
+        "toColumn": result.get("toColumn"),
+        "fromType": result.get("fromType"),
+        "toType": result.get("toType"),
+        "typeCompatible": result.get("typeCompatible"),
+        "targetUnique": result.get("targetUnique"),
+        "fromExists": result.get("fromExists"),
+        "toExists": result.get("toExists"),
+        "provenance": list(provenance),
+        "note": result.get("note"),
+    }
+    # Keep only JSON-safe values.
+    verification = json.loads(json.dumps(verification, default=str))
+    edge["verification"] = verification
+    if valid:
+        if edge.get("status") in ("candidate", "stale", "verified"):
+            # A previously approved edge that went invalid had its approval
+            # cleared; re-verification only returns it to verified for re-review.
+            edge["status"] = "verified"
+        _record(edge, "server verified", by="server", note=", ".join(verification["provenance"]) or None)
+    else:
+        if edge.get("status") in ("candidate", "verified", "approved", "declared"):
+            edge["status"] = "stale"
+            edge["approval"] = None
+            _record(
+                edge,
+                "verification failed" if previous == "candidate" else "verification invalidated",
+                by="server",
+                note=", ".join(verification["reasons"]) or None,
+            )
+        else:
+            _record(edge, "verification failed", by="server", note=", ".join(verification["reasons"]) or None)
+    save(profile, doc)
+    return {"edge": edge, "previousStatus": previous, "valid": valid}
+
+
+@_serialized
+def approve(profile: dict, target_id: str, reviewer: str = "host", note: str | None = None) -> dict:
+    """Human-only approval entry point used by the Host review CLI."""
+    if str(reviewer or "").strip().lower() not in ("host", "user", "human"):
+        raise store.StoreError("user_error", "approval must come from a human reviewer", "use the relation review panel")
+    doc, edge = find(profile, target_id)
+    previous = edge.get("status")
+    if previous == "approved":
+        return {"edge": edge, "previousStatus": previous, "changed": False}
+    verification = edge.get("verification") or {}
+    if not verification.get("valid"):
+        raise store.StoreError(
+            "user_error",
+            f"edge {target_id} is not verified: {', '.join(verification.get('reasons') or ['not verified yet'])}",
+            "run verify_relation first, fix the reported problem, then review again",
+        )
+    if previous != "verified":
+        raise store.StoreError("user_error", f"cannot approve an edge that is {previous}", "only a verified candidate can be approved")
+    now = _now()
+    edge["status"] = "approved"
+    edge["approval"] = {
+        "approvedAt": now,
+        "approvedBy": str(reviewer).strip().lower(),
+        "note": note,
+        "verifiedAt": verification.get("checkedAt"),
+    }
+    _record(edge, "approved by human", by="human", note=note)
+    save(profile, doc)
+    return {"edge": edge, "previousStatus": previous, "changed": True}
+
+
+@_serialized
+def reject(profile: dict, target_id: str, reason: str | None = None, note: str | None = None, reviewer: str = "host") -> dict:
+    """Human rejection: blacklist a candidate and withdraw any approval."""
+    doc, edge = find(profile, target_id)
+    previous = edge.get("status")
+    edge["status"] = "rejected"
+    edge["approval"] = None
+    edge["rejection"] = {"rejectedAt": _now(), "rejectedBy": str(reviewer), "reason": reason, "note": note}
+    _record(edge, "rejected by human", by="human", note=note or reason)
+    save(profile, doc)
+    return {"edge": edge, "previousStatus": previous}
+
+
+@_serialized
+def revoke(profile: dict, target_id: str, reason: str | None = None, note: str | None = None, reviewer: str = "host") -> dict:
+    """Withdraw an approval without calling the join structurally wrong."""
+    doc, edge = find(profile, target_id)
+    previous = edge.get("status")
+    if previous != "approved":
+        raise store.StoreError("user_error", f"nothing to revoke: the edge is {previous}", "only an approved edge can be revoked")
+    valid = bool((edge.get("verification") or {}).get("valid"))
+    edge["status"] = "verified" if valid else "candidate"
+    edge["approval"] = None
+    edge["revocation"] = {"revokedAt": _now(), "revokedBy": str(reviewer), "reason": reason, "note": note}
+    _record(edge, "approval revoked by human", by="human", note=note or reason)
+    save(profile, doc)
+    return {"edge": edge, "previousStatus": previous}
+
+
+def _observation_status(value) -> str:
+    status = str(value or "").strip().lower()
+    return status if status in ("hit", "empty", "invalid", "error", "timeout") else "error"
+
+
+@_serialized
+def record_observations(profile: dict, observations: list[dict]) -> int:
+    """Record only measurements made by the in-process tracer.
+
+    ``hit`` proves that rows were returned, not that the business relation is
+    correct. ``empty`` is inconclusive: the value may simply not exist. Neither
+    promotes trust. A real schema failure makes an approved/verified edge stale
+    without overwriting the separate structural verification record.
+    """
+    if not isinstance(observations, list) or not observations:
+        return 0
+    doc = load(profile)
+    touched = 0
+    for obs in observations:
+        if not isinstance(obs, dict):
+            continue
+        edge = next((item for item in doc["edges"] if item.get("id") == obs.get("edgeId")), None)
+        if edge is None:
+            continue
+        stats = _stats_of(edge)
+        outcome = _observation_status(obs.get("status"))
+        now = _now()
+        stats["lastObservedAt"] = now
+        stats["lastOutcome"] = outcome
+        if outcome in ("hit", "empty"):
+            _timed(stats, obs.get("ms"))
+            stats["rowsRead"] = int(stats.get("rowsRead") or 0) + max(0, int(obs.get("rows") or 0))
+            if outcome == "hit":
+                stats["hitCount"] = int(stats.get("hitCount") or 0) + 1
+                stats["lastVerifiedAt"] = now  # last observed hit; NOT trust
+                fanout = obs.get("maxFanout")
+                if isinstance(fanout, (int, float)) and not isinstance(fanout, bool):
+                    stats["maxFanout"] = max(float(stats.get("maxFanout") or 0), float(fanout))
+                    avg = stats.get("avgFanout")
+                    stats["avgFanout"] = round((float(avg) + float(fanout)) / 2, 2) if isinstance(avg, (int, float)) else round(float(fanout), 2)
+                    stats["lastFanout"] = round(float(fanout), 2)
+            else:
+                stats["emptyCount"] = int(stats.get("emptyCount") or 0) + 1
+                stats["inconclusiveCount"] = int(stats.get("inconclusiveCount") or 0) + 1
+        elif outcome == "invalid":
+            stats["inconclusiveCount"] = int(stats.get("inconclusiveCount") or 0) + 1
+            stats["lastFailure"] = {"verdict": "invalid_schema", "reason": obs.get("reason"), "at": now}
+            if edge.get("status") in ("verified", "approved", "declared"):
+                edge["status"] = "stale"
+                edge["approval"] = None
+                _record(edge, "stale", by="server", note=str(obs.get("reason") or "schema no longer matches"))
+        elif outcome == "timeout":
+            # A timeout is not evidence about correctness or a completed timing.
+            stats["inconclusiveCount"] = int(stats.get("inconclusiveCount") or 0) + 1
+        touched += 1
+    if touched:
+        save(profile, doc)
+    return touched
+
+
+@_serialized
+def note_timings(profile: dict, measured: dict[str, float]) -> int:
+    """Legacy timing-only writer; never changes correctness status."""
+    if not measured:
+        return 0
+    doc = load(profile)
+    touched = 0
+    for edge in doc["edges"]:
+        ms = measured.get(edge.get("id"))
+        if ms is None:
+            continue
+        _timed(_stats_of(edge), ms)
+        touched += 1
+    if touched:
+        save(profile, doc)
+    return touched
 
 
 @_serialized
@@ -975,132 +1161,66 @@ def feedback(
     verdict: str,
     reason: str | None = None,
     note: str | None = None,
-    indexed: bool | None = None,
-    unique: bool | None = None,
-    fanout: float | None = None,
-    row_estimate: int | None = None,
-    ms: float | None = None,
 ) -> dict:
-    """Record what one trace step showed, and move the edge accordingly.
+    """Report a failed observation. Clients cannot confirm or supply metrics.
 
-    `ok` is the only verdict that confirms an edge: it means the step returned the
-    rows it should have. `too_many`, `missing` and `irrelevant` all reject it, and
-    the difference is what happens next — `too_many` and `missing` make the edge
-    `stale`, so it stops being walked until someone fixes the column or adds the
-    condition, while `irrelevant` sends it to `rejected`, the blacklist that only
-    a fresh `propose_relation` can lift.
-
-    `withdrawn` takes a confirmation back. It is the correction for a click that
-    said the wrong thing: a `confirmed` or `trusted` edge returns to `pending`,
-    the run of confirmations starts again from zero (`confirmCount`, so trust is
-    earned again from measurements rather than inherited), and the withdrawal is
-    written into the history. The cost figures and the timings stay — they measured
-    the column, not the decision — and nothing else about the edge changes. An edge
-    that is not confirmed yet has nothing to withdraw and is a `user_error`.
-
-    Trust is recomputed on every `ok` rather than latched: an edge whose fanout
-    grew, whose reject count stopped being zero, or whose recent steps got slow
-    falls back to `confirmed` instead of keeping a badge it no longer deserves.
-
-    `indexed` and `row_estimate` are the cost facts of the referenced column. They
-    are recorded on every call — including rejections, because when a join is wrong
-    the cost of the column it points at is still worth knowing — and they are what
-    the panel shows next to the edge.
+    ``too_many``/``missing`` mark the edge stale; ``irrelevant`` blacklists it.
+    ``withdrawn`` takes back an approval/verification to candidate/verified.
+    Runtime observations never overwrite the separate catalog verification.
     """
-    wanted_verdict = str(verdict or "").strip().lower()
-    if wanted_verdict not in VERDICTS:
+    wanted = str(verdict or "").strip().lower()
+    if wanted == "ok":
         raise store.StoreError(
             "user_error",
-            f"unknown verdict: {verdict}",
-            "use one of: " + ", ".join(VERDICTS),
+            "feedback_relation can no longer confirm a relation",
+            "trace_by_key records real probe evidence on the server; a human approves verified candidates in the panel",
         )
+    if wanted not in VERDICTS:
+        raise store.StoreError("user_error", f"unknown verdict: {verdict}", "use one of: " + ", ".join(VERDICTS))
     wanted_reason = str(reason or "").strip().lower() or None
-    if wanted_verdict == "too_many" and wanted_reason not in TOO_MANY_REASONS:
-        raise store.StoreError(
-            "user_error",
-            f"too_many needs a reason, got: {reason or 'nothing'}",
-            "use one of: " + ", ".join(TOO_MANY_REASONS),
-        )
+    if wanted == "too_many" and wanted_reason not in TOO_MANY_REASONS:
+        raise store.StoreError("user_error", f"too_many needs a reason, got: {reason or 'nothing'}", "use one of: " + ", ".join(TOO_MANY_REASONS))
     doc, edge = find(profile, target_id)
     stats = _stats_of(edge)
     previous = edge.get("status")
     now = _now()
-
-    # The cost facts stand on their own: whether this verdict confirms the join or
-    # rejects it, what the column costs to search is true either way.
-    if isinstance(indexed, bool):
-        stats["indexed"] = indexed
-    if isinstance(unique, bool):
-        stats["unique"] = unique
-    if isinstance(row_estimate, (int, float)) and not isinstance(row_estimate, bool):
-        stats["rowEstimate"] = int(row_estimate)
-    _timed(stats, ms)
-
-    if wanted_verdict == "withdrawn":
-        # Taking a confirmation back is not evidence about the join, so it is not
-        # filed as a rejection: the edge was never wrong, the click was. It goes
-        # back to pending with the run reset, because trust has to be re-earned by
-        # measurements and a leftover count would hand the badge straight back on
-        # the next `ok`. Cost and timings stay: they measured the column, not the
-        # decision.
-        if previous not in ("confirmed", "trusted"):
-            raise store.StoreError(
-                "user_error",
-                f"nothing to withdraw: the edge is {previous or 'pending'}",
-                "only a confirmed or trusted edge carries a confirmation to take back",
-            )
-        stats["confirmCount"] = 0
-        stats["lastVerifiedAt"] = None
-        edge["status"] = "pending"
+    if wanted == "withdrawn":
+        if previous not in ("approved", "verified"):
+            raise store.StoreError("user_error", f"nothing to withdraw: the edge is {previous}", "only an approved or verified edge can be withdrawn")
+        edge["status"] = "verified" if previous == "approved" and (edge.get("verification") or {}).get("valid") else "candidate"
+        edge["approval"] = None
         _record(edge, "withdrawn", note=note)
-    elif wanted_verdict == "ok":
-        stats["confirmCount"] = int(stats.get("confirmCount") or 0) + 1
-        stats["lastVerifiedAt"] = now
-        stats["lastFailure"] = None
-        if isinstance(fanout, (int, float)):
-            stats["avgFanout"] = round(float(fanout), 2)
-        edge["status"] = "trusted" if _earns_trust(stats) else "confirmed"
-        action = "confirmed" if edge["status"] == "confirmed" else "trusted"
-        if previous != edge["status"]:
-            _record(edge, action, note=note)
-        else:
-            _record(edge, "reconfirmed", note=note)
-    elif wanted_verdict == "irrelevant":
-        # "This edge has nothing to do with the value" is not evidence about the
-        # cost or the correctness of the join, so it does not touch the
-        # confirmation run. It is a statement about this walk, and the blacklist it
-        # produces is undone by proposing the edge again.
-        stats["lastFailure"] = {"verdict": wanted_verdict, "reason": wanted_reason, "at": now}
+    elif wanted == "irrelevant":
         edge["status"] = "rejected"
+        edge["approval"] = None
+        stats["rejectCount"] = int(stats.get("rejectCount") or 0) + 1
+        stats["lastFailure"] = {"verdict": wanted, "reason": wanted_reason, "at": now}
         _record(edge, "rejected", note=note or wanted_reason)
     else:
-        # A rejection is evidence that the last confirmations were wrong, so the
-        # run starts again from zero: trust needs three confirmations *in a row*
-        # after the most recent rejection, not three ever. `rejectCount` keeps
-        # counting for the audit trail and the panel; it no longer gates anything.
-        stats["confirmCount"] = 0
         stats["rejectCount"] = int(stats.get("rejectCount") or 0) + 1
-        stats["lastFailure"] = {"verdict": wanted_verdict, "reason": wanted_reason, "at": now}
-        edge["status"] = "stale"
-        _record(edge, "stale", note=note or wanted_reason or wanted_verdict)
-
+        stats["lastFailure"] = {"verdict": wanted, "reason": wanted_reason, "at": now}
+        if previous == "rejected":
+            # A failed re-check does not lift a human's rejection.
+            _record(edge, "still rejected", note=note or wanted_reason or wanted)
+        else:
+            edge["status"] = "stale"
+            edge["approval"] = None
+            _record(edge, "stale", note=note or wanted_reason or wanted)
     save(profile, doc)
     return {"edge": edge, "previousStatus": previous}
 
 
 @_serialized
 def set_condition(profile: dict, target_id: str, condition: str | None) -> dict:
-    """Attach (or clear) the extra predicate an edge needs to be true.
-
-    Some joins are only correct under a filter — `T_TRANS.STATUS = 'POSTED'`, a
-    soft-delete flag, a partition. Keeping the predicate with the edge is what
-    lets the walker build the right `where` without the model in the loop.
-    """
     doc, edge = find(profile, target_id)
     text = (condition or "").strip() or None
     if edge.get("condition") == text:
         return {"edge": edge, "changed": False}
     edge["condition"] = text
+    if edge.get("status") == "approved":
+        edge["status"] = "verified" if (edge.get("verification") or {}).get("valid") else "candidate"
+        edge["approval"] = None
+        _record(edge, "approval revoked", by="server", note="the join condition changed")
     _record(edge, "condition cleared" if text is None else "condition set", note=text)
     save(profile, doc)
     return {"edge": edge, "changed": True}

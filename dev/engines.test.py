@@ -1221,7 +1221,10 @@ class DescribeExtras(unittest.TestCase):
             ["columns", "comment", "indexes", "primaryKey", "rowEstimate", "schema", "table"],
         )
         self.assertEqual(result["primaryKey"], ["id"])
-        self.assertEqual(result["indexes"], [{"name": "idx_pid", "columns": ["pid"], "unique": False}])
+        self.assertEqual(result["indexes"], [{
+            "name": "idx_pid", "columns": ["pid"], "unique": False,
+            "complete": True, "partial": False, "expression": False, "enabled": True,
+        }])
         self.assertIsNone(result["comment"])
         self.assertIsNone(result["rowEstimate"])
 
@@ -1252,7 +1255,10 @@ class DescribeExtras(unittest.TestCase):
             }
         )
         extras = engines._describe_extras("postgres", cursor, "t", "public")
-        self.assertEqual(extras["indexes"], [{"name": "t_pkey", "columns": ["id"], "unique": True}])
+        self.assertEqual(extras["indexes"], [{
+            "name": "t_pkey", "columns": ["id"], "unique": True,
+            "complete": True, "partial": False, "expression": False, "enabled": True,
+        }])
         self.assertEqual(extras["rowEstimate"], 1234)
         self.assertNotIn("foreignKeys", extras)
 

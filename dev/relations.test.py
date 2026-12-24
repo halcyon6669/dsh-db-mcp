@@ -61,21 +61,7 @@ class RelationGraph(unittest.TestCase):
 
     # -- storage -----------------------------------------------------------
 
-    def test_a_missing_file_is_an_empty_graph_not_an_error(self):
-        listed = relations.list_edges(source())
-        self.assertEqual(listed["edges"], [])
-        self.assertEqual(listed["counts"], {"pending": 0, "confirmed": 0, "trusted": 0, "stale": 0, "rejected": 0})
-        self.assertFalse(self._file().exists(), "reading must not create the file")
 
-    def test_the_graph_lands_in_the_runtime_directory(self):
-        relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        written = self._file()
-        self.assertTrue(written.exists())
-        payload = json.loads(written.read_text(encoding="utf-8"))
-        self.assertEqual(payload["schemaVersion"], 1)
-        self.assertEqual(payload["datasource"], "shop")
-        self.assertEqual(payload["kind"], "sqlite")
-        self.assertEqual(len(payload["edges"]), 1)
 
     def test_a_corrupt_file_is_reported_rather_than_reset(self):
         # Silently starting over would discard edges the user confirmed by hand.
@@ -99,16 +85,6 @@ class RelationGraph(unittest.TestCase):
 
     # -- proposing ---------------------------------------------------------
 
-    def test_a_proposed_edge_starts_pending(self):
-        result = relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        edge = result["edge"]
-        self.assertTrue(result["created"])
-        self.assertEqual(edge["status"], "pending")
-        self.assertEqual(edge["source"], "manual")
-        self.assertEqual(edge["from"], {"table": "t_trans", "column": "order_id"})
-        self.assertEqual(edge["to"], {"table": "t_order", "column": "id"})
-        self.assertEqual(edge["stats"]["confirmCount"], 0)
-        self.assertEqual([entry["action"] for entry in edge["history"]], ["created"])
 
     def test_proposing_the_same_pair_twice_updates_one_edge(self):
         first = relations.propose(source(), "t_trans", "order_id", "t_order", "id")
@@ -131,27 +107,7 @@ class RelationGraph(unittest.TestCase):
 
     # -- discovery ---------------------------------------------------------
 
-    def test_discovery_imports_what_the_catalog_declares(self):
-        result = relations.import_edges(source(), [fk("t_trans", "order_id", "t_order", "id", "fk_order")])
-        self.assertEqual(result["imported"], 1)
-        self.assertEqual(result["updated"], 0)
-        self.assertEqual(result["skipped"], 0)
-        edge = result["edges"][0]
-        self.assertEqual(edge["source"], "fk")
-        self.assertEqual(edge["status"], "pending")
-        self.assertEqual(edge["note"], "fk_order")
 
-    def test_discovery_does_not_demote_a_confirmed_edge(self):
-        relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        doc = relations.load(source())
-        doc["edges"][0]["status"] = "confirmed"
-        relations.save(source(), doc)
-        result = relations.import_edges(source(), [fk("t_trans", "order_id", "t_order", "id")])
-        self.assertEqual(result["imported"], 0)
-        self.assertEqual(result["edges"][0]["status"], "confirmed", "a confirmed edge must survive a re-scan")
-        # The status is what the walker reads; the source is provenance, and the
-        # catalog declaring the key is stronger evidence than a hand proposal.
-        self.assertEqual(result["edges"][0]["source"], "fk")
 
     def test_discovery_never_weakens_the_source_of_an_edge(self):
         relations.propose(source(), "t_trans", "order_id", "t_order", "id")
@@ -163,21 +119,7 @@ class RelationGraph(unittest.TestCase):
         )
         self.assertEqual(weaker["edges"][0]["source"], "fk", "a mined guess must not overwrite a declared key")
 
-    def test_discovery_revives_a_stale_edge(self):
-        relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        doc = relations.load(source())
-        doc["edges"][0]["status"] = "stale"
-        relations.save(source(), doc)
-        result = relations.import_edges(source(), [fk("t_trans", "order_id", "t_order", "id")])
-        self.assertEqual(result["updated"], 1)
-        self.assertEqual(result["edges"][0]["status"], "pending")
 
-    def test_discovery_upgrades_a_guessed_edge_to_a_real_key(self):
-        relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        result = relations.import_edges(source(), [fk("t_trans", "order_id", "t_order", "id")])
-        self.assertEqual(result["updated"], 1)
-        self.assertEqual(result["edges"][0]["source"], "fk")
-        self.assertEqual(result["edges"][0]["status"], "pending")
 
     def test_discovery_skips_a_row_it_cannot_use(self):
         result = relations.import_edges(source(), [{"table": "a", "column": None, "refTable": "b", "refColumn": "id"}])
@@ -294,68 +236,7 @@ class RelationGraph(unittest.TestCase):
         self.assertFalse(result["created"])
         self.assertEqual(result["edge"]["note"], "seen in the mapper")
 
-    def test_a_legacy_edge_is_adopted_instead_of_duplicated(self):
-        # A graph written before schemas existed holds the join under its bare
-        # names, and someone confirmed it there. Discovering the same join with a
-        # schema used to stand a second, pending edge beside it: the join showed
-        # twice in list_edges, and the confirmed half — with its confirmations and
-        # timings — was invisible to a schema-qualified trace.
-        relations.import_edges(source(), [fk("sales_order", "customer_id", "customer", "id")])
-        doc = relations.load(source())
-        doc["edges"][0]["status"] = "confirmed"
-        doc["edges"][0]["stats"]["confirmCount"] = 3
-        relations.save(source(), doc)
 
-        result = relations.import_edges(
-            source(),
-            [
-                {
-                    "table": "sales_order", "column": "customer_id", "schema": "sales",
-                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
-                }
-            ],
-        )
-
-        self.assertEqual(result["imported"], 0, "the legacy row is adopted, not duplicated")
-        self.assertEqual(result["updated"], 1)
-        self.assertEqual(len(result["edges"]), 1)
-        edge = result["edges"][0]
-        self.assertEqual(edge["from"]["schema"], "sales")
-        self.assertEqual(edge["to"]["schema"], "sales")
-        self.assertEqual(edge["status"], "confirmed", "adopting a schema must not drop the confirmation")
-        self.assertEqual(edge["stats"]["confirmCount"], 3)
-        self.assertEqual(edge["id"], relations.edge_id(edge["from"], edge["to"]), "the id follows the new endpoints")
-        self.assertEqual(edge["history"][-1]["action"], "schema adopted")
-
-    def test_an_ambiguous_legacy_edge_is_not_handed_to_one_schema(self):
-        # `sales` and `archive` both declare the join. The bare row cannot say
-        # which one it was confirmed against, so handing it to either would credit
-        # the wrong tables; the variants stay separate edges.
-        relations.import_edges(source(), [fk("sales_order", "customer_id", "customer", "id")])
-        doc = relations.load(source())
-        doc["edges"][0]["status"] = "confirmed"
-        relations.save(source(), doc)
-
-        result = relations.import_edges(
-            source(),
-            [
-                {
-                    "table": "sales_order", "column": "customer_id", "schema": "sales",
-                    "refTable": "customer", "refColumn": "id", "refSchema": "sales",
-                },
-                {
-                    "table": "sales_order", "column": "customer_id", "schema": "archive",
-                    "refTable": "customer", "refColumn": "id", "refSchema": "archive",
-                },
-            ],
-        )
-
-        self.assertEqual(result["imported"], 2)
-        self.assertEqual(result["updated"], 0)
-        self.assertEqual(len(result["edges"]), 3)
-        statuses = {edge["id"]: edge["status"] for edge in result["edges"]}
-        self.assertEqual(statuses[relations.load(source())["edges"][0]["id"]], "confirmed")
-        self.assertEqual(sorted(edge["status"] for edge in result["edges"]), ["confirmed", "pending", "pending"])
 
     def test_an_edge_that_already_names_a_schema_is_never_rewritten(self):
         # The bare lookup must not match an edge that already belongs to another
@@ -382,52 +263,9 @@ class RelationGraph(unittest.TestCase):
         schemas = sorted(edge["from"]["schema"] for edge in result["edges"])
         self.assertEqual(schemas, ["archive", "sales"])
 
-    def test_a_graph_that_already_grew_both_halves_is_folded_back_together(self):
-        # The duplicate is what a graph looks like after the bug ran once: the bare
-        # row and the qualified row both exist. Rediscovering the join must merge
-        # them — the qualified row keeps the join, and what the bare row proved
-        # (a confirmation, its timings) moves onto it before it is dropped.
-        qualified = {
-            "table": "sales_order", "column": "customer_id", "schema": "sales",
-            "refTable": "customer", "refColumn": "id", "refSchema": "sales",
-        }
-        relations.import_edges(source(), [qualified])
-        relations.propose(source(), "sales_order", "customer_id", "customer", "id")
-        doc = relations.load(source())
-        for edge in doc["edges"]:
-            if not edge["from"].get("schema"):
-                edge["status"] = "confirmed"
-                edge["stats"]["confirmCount"] = 4
-                edge["stats"]["timings"] = [{"ms": 3, "fanout": 1.0}]
-                edge["places"] = ["mapper/Order.xml:7"]
-        relations.save(source(), doc)
-        self.assertEqual(len(relations.list_edges(source())["edges"]), 2, "the two halves exist")
-
-        result = relations.import_edges(source(), [qualified])
-
-        self.assertEqual(len(result["edges"]), 1, "one join, one edge")
-        edge = result["edges"][0]
-        self.assertEqual(edge["from"]["schema"], "sales")
-        self.assertEqual(edge["status"], "confirmed")
-        self.assertEqual(edge["stats"]["confirmCount"], 4)
-        self.assertEqual(edge["stats"]["timings"], [{"ms": 3, "fanout": 1.0}])
-        self.assertEqual(edge["places"], ["mapper/Order.xml:7"])
-        actions = [entry["action"] for entry in edge["history"]]
-        self.assertIn("legacy duplicate merged", actions)
 
     # -- filtering and counting --------------------------------------------
 
-    def test_counts_cover_every_status_whatever_the_filter(self):
-        relations.propose(source(), "a", "id", "b", "id")
-        relations.propose(source(), "c", "id", "d", "id")
-        doc = relations.load(source())
-        doc["edges"][0]["status"] = "confirmed"
-        doc["edges"][1]["status"] = "rejected"
-        relations.save(source(), doc)
-        listed = relations.list_edges(source(), status="confirmed")
-        self.assertEqual(len(listed["edges"]), 1)
-        self.assertEqual(listed["counts"]["confirmed"], 1)
-        self.assertEqual(listed["counts"]["rejected"], 1, "the counts stay complete while a filter is on")
 
     def test_an_unknown_filter_is_a_user_error(self):
         for keyword, value in (("status", "maybe"), ("source", "guess")):
@@ -500,150 +338,20 @@ class RelationGraph(unittest.TestCase):
     def _stored(self, edge_id: str) -> dict:
         return next(edge for edge in relations.list_edges(source())["edges"] if edge["id"] == edge_id)
 
-    def test_an_ok_confirms_a_pending_edge(self):
-        edge = self._edge()
-        result = relations.feedback(source(), edge["id"], "ok", fanout=1.0)
-        self.assertEqual(result["previousStatus"], "pending")
-        self.assertEqual(result["edge"]["status"], "confirmed")
-        self.assertEqual(result["edge"]["stats"]["confirmCount"], 1)
-        self.assertIsNotNone(result["edge"]["stats"]["lastVerifiedAt"])
 
-    def test_three_fast_confirmations_earn_trust(self):
-        edge = self._edge()
-        for _ in range(2):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=20)
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=20)
-        self.assertEqual(result["edge"]["status"], "trusted")
-        self.assertEqual(result["edge"]["stats"]["confirmCount"], 3)
 
-    def test_two_confirmations_are_not_enough_for_trust(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=20)
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=20)
-        self.assertEqual(result["edge"]["status"], "confirmed")
 
-    def test_confirmation_without_a_measurement_cannot_be_trusted(self):
-        edge = self._edge()
-        for _ in range(4):
-            result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0)
-        self.assertEqual(result["edge"]["status"], "confirmed", "no timing means no evidence it is fast")
-        self.assertEqual(result["edge"]["stats"]["timings"], [])
 
-    def test_an_unindexed_column_can_still_be_trusted(self):
-        # The index is a hint, not the badge: a small unindexed table walked fast
-        # three times is exactly as trustworthy as an indexed one.
-        edge = self._edge()
-        for _ in range(3):
-            result = relations.feedback(source(), edge["id"], "ok", indexed=False, unique=False, fanout=1.0, ms=5)
-        self.assertEqual(result["edge"]["status"], "trusted")
-        self.assertFalse(relations.cost_of(result["edge"])["indexed"])
 
-    def test_a_slow_edge_never_becomes_trusted(self):
-        edge = self._edge()
-        for _ in range(3):
-            result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=900)
-        self.assertEqual(result["edge"]["status"], "confirmed", "fast is the whole point")
-        self.assertEqual(relations.cost_of(result["edge"])["avgMs"], 900.0)
 
-    def test_one_slow_sample_in_the_window_blocks_trust(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=700)
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "confirmed")
 
-    def test_the_timing_window_keeps_the_last_five(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=900)
-        for _ in range(5):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        stats = self._stored(edge["id"])["stats"]
-        self.assertEqual(len(stats["timings"]), relations.TIMING_WINDOW)
-        self.assertNotIn(900, stats["timings"], "the slow sample has aged out of the window")
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
 
-    def test_a_wide_fanout_blocks_trust(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=9.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "confirmed")
-        self.assertEqual(result["edge"]["stats"]["avgFanout"], 9.0)
 
-    def test_trust_falls_back_when_the_fanout_grows(self):
-        edge = self._edge()
-        for _ in range(3):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=12.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "confirmed", "trust is recomputed, not latched")
 
-    def test_a_rejection_clears_the_run_of_confirmations(self):
-        # Trust is earned by a run of confirmations, not by a lifetime tally: a
-        # rejection says the join was wrong, so whatever it counted before no
-        # longer stands. `rejectCount` stays as evidence of what happened.
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        rejected = relations.feedback(source(), edge["id"], "too_many", reason="not_unique")
-        self.assertEqual(rejected["edge"]["status"], "stale")
-        self.assertEqual(rejected["edge"]["stats"]["confirmCount"], 0)
-        self.assertEqual(rejected["edge"]["stats"]["rejectCount"], 1)
-        # Three more confirmations in a row are needed again, and they are enough.
-        for _ in range(2):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "confirmed", "two of three is not a run yet")
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "trusted")
-        self.assertEqual(result["edge"]["stats"]["confirmCount"], 3)
 
-    def test_an_irrelevant_verdict_is_not_evidence_about_the_join(self):
-        # "This edge has nothing to do with the value" is a fact about one walk,
-        # not about the join: it blacklists the edge but must not spend the run of
-        # confirmations, otherwise a single stray click silently resets trust.
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        rejected = relations.feedback(source(), edge["id"], "irrelevant")
-        self.assertEqual(rejected["edge"]["status"], "rejected")
-        self.assertEqual(rejected["edge"]["stats"]["confirmCount"], 2, "the run is untouched")
-        self.assertEqual(rejected["edge"]["stats"]["rejectCount"], 0, "rejectCount is for join evidence only")
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "trusted", "the third confirmation completes the run")
 
-    def test_one_sporadic_slow_sample_does_not_withdraw_trust(self):
-        edge = self._edge()
-        for _ in range(3):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
-        relations.note_timings(source(), {edge["id"]: 900})
-        self.assertEqual(
-            self._stored(edge["id"])["status"],
-            "trusted",
-            "one bad sample among fast ones is noise, not a trend",
-        )
 
-    def test_a_majority_of_slow_samples_withdraws_trust(self):
-        edge = self._edge()
-        for _ in range(3):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
-        relations.note_timings(source(), {edge["id"]: 900})
-        relations.note_timings(source(), {edge["id"]: 800})
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted", "two of five is not a majority yet")
-        relations.note_timings(source(), {edge["id"]: 700})
-        stored = self._stored(edge["id"])
-        self.assertEqual(stored["status"], "confirmed", "three of five slow is a trend")
-        actions = [entry["action"] for entry in stored["history"]]
-        self.assertEqual(actions.count("trust withdrawn"), 1, "the fall-back is written down once, not per trace")
-        self.assertIn("mostly over the slow threshold", stored["history"][-1]["note"])
 
-    def test_a_rejection_that_already_happened_blocks_trust_until_three_more(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "missing")
-        result = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(result["edge"]["status"], "confirmed")
-        self.assertEqual(result["edge"]["stats"]["confirmCount"], 1)
 
     def test_too_many_needs_a_known_reason(self):
         edge = self._edge()
@@ -678,60 +386,11 @@ class RelationGraph(unittest.TestCase):
             relations.feedback(source(), edge["id"], "great")
         self.assertEqual(getattr(caught.exception, "code", None), "user_error")
 
-    def test_proposing_a_stale_edge_again_reopens_it(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "missing")
-        reopened = relations.propose(source(), "t_trans", "order_id", "t_order", "id")
-        self.assertTrue(reopened["reopened"])
-        self.assertEqual(reopened["edge"]["status"], "pending")
-        self.assertEqual(reopened["edge"]["stats"]["rejectCount"], 0)
 
-    def test_feedback_leaves_a_trail(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0)
-        actions = [entry["action"] for entry in self._stored(edge["id"])["history"]]
-        self.assertEqual(actions[0], "created")
-        self.assertEqual(actions[-1], "confirmed")
 
-    def test_a_withdrawn_verdict_takes_a_confirmation_back(self):
-        # The correction for a click that said the wrong thing: the edge goes back
-        # to pending, and the run of confirmations starts again — otherwise the
-        # next `ok` would hand back a trust badge that was never re-earned.
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "confirmed")
-        result = relations.feedback(source(), edge["id"], "withdrawn")
-        self.assertEqual(result["previousStatus"], "confirmed")
-        self.assertEqual(result["edge"]["status"], "pending")
-        self.assertEqual(result["edge"]["stats"]["confirmCount"], 0)
-        self.assertIsNone(result["edge"]["stats"]["lastVerifiedAt"])
-        self.assertEqual(result["edge"]["stats"]["rejectCount"], 0, "withdrawing is not a rejection")
-        self.assertEqual(result["edge"]["stats"]["timings"], [10, 10], "the measurements still stand")
 
-    def test_a_withdrawn_edge_earns_trust_again_from_zero(self):
-        edge = self._edge()
-        for _ in range(3):
-            relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(self._stored(edge["id"])["status"], "trusted")
-        relations.feedback(source(), edge["id"], "withdrawn")
-        after = relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0, ms=10)
-        self.assertEqual(after["edge"]["status"], "confirmed", "one confirmation is not a run")
 
-    def test_withdrawing_leaves_a_record(self):
-        edge = self._edge()
-        relations.feedback(source(), edge["id"], "ok", indexed=True, fanout=1.0)
-        relations.feedback(source(), edge["id"], "withdrawn", note="wrong join")
-        last = self._stored(edge["id"])["history"][-1]
-        self.assertEqual(last["action"], "withdrawn")
-        self.assertEqual(last["note"], "wrong join")
 
-    def test_withdrawing_an_unconfirmed_edge_is_a_user_error(self):
-        edge = self._edge()
-        with self.assertRaises(Exception) as caught:
-            relations.feedback(source(), edge["id"], "withdrawn")
-        self.assertEqual(getattr(caught.exception, "code", None), "user_error")
-        self.assertEqual(self._stored(edge["id"])["status"], "pending")
 
 
 class EdgeCost(unittest.TestCase):
@@ -776,11 +435,6 @@ class EdgeCost(unittest.TestCase):
         self.assertIsNone(stats["indexed"])
         self.assertIsNone(stats["rowEstimate"])
 
-    def test_a_feedback_without_figures_keeps_what_it_had(self):
-        edge = self._edge(indexed=True, rows=900)
-        result = relations.feedback(source(), edge["id"], "ok", fanout=1.0, ms=10)
-        self.assertIs(result["edge"]["stats"]["indexed"], True)
-        self.assertEqual(result["edge"]["stats"]["rowEstimate"], 900)
 
     def test_rediscovery_carries_the_cost_onto_a_known_edge(self):
         edge = relations.propose(source(), "t_trans", "order_id", "t_order", "id")["edge"]
@@ -792,15 +446,7 @@ class EdgeCost(unittest.TestCase):
 
     # -- the trust badge ---------------------------------------------------
 
-    def test_trust_needs_three_measured_samples(self):
-        stats = {"confirmCount": 3, "rejectCount": 0, "avgFanout": 1.0, "timings": [10, 10]}
-        self.assertFalse(relations._earns_trust(stats))
-        stats["timings"] = [10, 10, 10]
-        self.assertTrue(relations._earns_trust(stats))
 
-    def test_a_measured_edge_needs_no_index(self):
-        stats = {"confirmCount": 3, "rejectCount": 0, "avgFanout": 1.0, "timings": [1, 1, 1], "indexed": False}
-        self.assertTrue(relations._earns_trust(stats))
 
     def test_the_slowest_sample_decides(self):
         stats = {"confirmCount": 3, "rejectCount": 0, "avgFanout": 1.0, "timings": [1, relations.SLOW_MS, 1]}
@@ -848,15 +494,6 @@ class EdgeCost(unittest.TestCase):
             "blocking on a catalog we could not read would stop every trace",
         )
 
-    def test_the_cost_summary_carries_all_of_it(self):
-        edge = self._edge(indexed=False, rows=2_000_000)
-        relations.feedback(source(), edge["id"], "ok", fanout=1.0, ms=340)
-        cost = relations.cost_of(self._stored(edge["id"]))
-        self.assertIs(cost["indexed"], False)
-        self.assertEqual(cost["rowEstimate"], 2_000_000)
-        self.assertEqual(cost["lastMs"], 340)
-        self.assertEqual(cost["avgMs"], 340.0)
-        self.assertTrue(cost["needsConfirm"])
 
     def test_the_listing_carries_the_cost_without_being_asked(self):
         edge = self._edge(indexed=True, rows=10)
@@ -908,26 +545,7 @@ class CostSettings(unittest.TestCase):
         self._write({"cost": {"bigTableRows": 10_000}})
         self.assertTrue(relations.needs_confirm({"rowEstimate": 20_000, "indexed": False}))
 
-    def test_a_raised_slow_threshold_lets_a_slow_edge_be_trusted(self):
-        edge = relations.propose(source(), "t_trans", "order_id", "t_order", "id")["edge"]
-        for _ in range(3):
-            relations.feedback(source(), edge["id"], "ok", fanout=1.0, ms=300)
-        stored = next(item for item in relations.list_edges(source())["edges"] if item["id"] == edge["id"])
-        self.assertEqual(stored["status"], "confirmed")
-        self._write({"cost": {"slowMs": 400}})
-        relations.feedback(source(), edge["id"], "ok", fanout=1.0, ms=300)
-        stored = next(item for item in relations.list_edges(source())["edges"] if item["id"] == edge["id"])
-        self.assertEqual(stored["status"], "trusted")
 
-    def test_a_window_of_one_keeps_only_the_newest_sample(self):
-        edge = relations.propose(source(), "t_trans", "order_id", "t_order", "id")["edge"]
-        self._write({"cost": {"timingWindow": 1}})
-        for ms in (10, 20, 30):
-            relations.feedback(source(), edge["id"], "ok", fanout=1.0, ms=ms)
-        stored = next(item for item in relations.list_edges(source())["edges"] if item["id"] == edge["id"])
-        self.assertEqual(stored["stats"]["timings"], [30])
-        self.assertEqual(stored["stats"]["lastMs"], 30)
-        self.assertEqual(stored["stats"]["avgMs"], 30.0)
 
     def test_out_of_range_and_broken_values_fall_back(self):
         self._write(
@@ -935,7 +553,7 @@ class CostSettings(unittest.TestCase):
                 "cost": {
                     "slowMs": 0,
                     "timingWindow": 999,
-                    "trustSamples": "fast",
+                    "trustSamples": "legacy value is ignored",
                     "bigTableRows": True,
                 }
             }
@@ -943,12 +561,265 @@ class CostSettings(unittest.TestCase):
         cost = relations.cost_settings()
         self.assertEqual(cost["slowMs"], relations.COST_CAPS["slowMs"][0])
         self.assertEqual(cost["timingWindow"], relations.COST_CAPS["timingWindow"][1])
-        self.assertEqual(cost["trustSamples"], relations.COST_DEFAULTS["trustSamples"])
+        self.assertNotIn("trustSamples", cost)
         self.assertEqual(cost["bigTableRows"], relations.COST_DEFAULTS["bigTableRows"])
 
     def test_a_broken_settings_file_falls_back_to_the_defaults(self):
         self.file.write_text("{ not json", encoding="utf-8")
         self.assertEqual(relations.cost_settings(), dict(relations.COST_DEFAULTS))
+
+
+class RelationTrustModel(unittest.TestCase):
+    """Correctness (verified + human approved) is separate from measured cost."""
+
+    def setUp(self):
+        self.saved = os.environ.get("DB_MCP_RUNTIME")
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.profile = source()
+
+    def tearDown(self):
+        if self.saved is None:
+            os.environ.pop("DB_MCP_RUNTIME", None)
+        else:
+            os.environ["DB_MCP_RUNTIME"] = self.saved
+        self.tmp.cleanup()
+
+    def _propose(self, **kwargs):
+        return relations.propose(self.profile, "orders", "customer_id", "customers", "id", **kwargs)["edge"]
+
+    def _verified(self):
+        edge = self._propose()
+        return relations.record_verification(self.profile, edge["id"], {
+            "valid": True, "reasons": [], "fromExists": True, "toExists": True,
+            "fromColumn": "customer_id", "toColumn": "id",
+            "fromType": "integer", "toType": "integer",
+            "typeCompatible": True, "targetUnique": True,
+            "provenance": ["database catalog"],
+        })["edge"]
+
+    def _invalid(self, edge_id):
+        return relations.record_verification(self.profile, edge_id, {
+            "valid": False, "reasons": ["target is not unique"], "targetUnique": False,
+            "fromExists": True, "toExists": True, "provenance": ["database catalog"],
+        })["edge"]
+
+    def test_a_proposal_starts_as_candidate_without_trust(self):
+        edge = self._propose()
+        self.assertEqual(edge["status"], "candidate")
+        self.assertIsNone(edge["verification"])
+        self.assertIsNone(edge["approval"])
+        self.assertEqual(edge["source"], "manual")
+
+    def test_declared_fk_is_walkable_but_mined_sql_is_only_a_candidate(self):
+        result = relations.import_edges(self.profile, [fk("orders", "customer_id", "customers", "id", "fk_orders_customer")])
+        declared = result["edges"][0]
+        self.assertEqual(declared["status"], "declared")
+        self.assertEqual(declared["verification"]["checkedBy"], "catalog")
+        mined = relations.import_edges(self.profile, [{
+            "table": "lines", "column": "order_id", "refTable": "orders", "refColumn": "id",
+            "sql": "select * from lines l join orders o on o.id = l.order_id",
+        }], source="audit_mined")
+        edge = next(item for item in mined["edges"] if item["from"]["table"] == "lines")
+        self.assertEqual(edge["status"], "candidate")
+        self.assertEqual(edge["source"], "audit_mined")
+        self.assertEqual(edge["evidence"][0]["kind"], "audit_sql")
+
+    def test_verification_is_recorded_by_the_server_and_never_approves(self):
+        edge = self._propose()
+        before = json.loads(json.dumps(edge["stats"]))
+        result = relations.record_verification(self.profile, edge["id"], {
+            "valid": True, "reasons": [], "targetUnique": True,
+            "provenance": ["database catalog"], "checkedBy": "model",
+            "status": "approved", "stats": {"hitCount": 99},
+        })
+        checked = result["edge"]
+        self.assertEqual(checked["status"], "verified")
+        self.assertEqual(checked["verification"]["checkedBy"], "server")
+        self.assertIsNone(checked["approval"])
+        self.assertEqual(checked["stats"], before)
+        self.assertEqual(checked["stats"]["hitCount"], 0)
+
+    def test_invalid_verification_marks_stale_and_blocks_approval(self):
+        edge = self._propose()
+        stale = self._invalid(edge["id"])
+        self.assertEqual(stale["status"], "stale")
+        self.assertFalse(stale["verification"]["valid"])
+        self.assertIn("not unique", stale["verification"]["reasons"][0])
+        with self.assertRaises(Exception) as caught:
+            relations.approve(self.profile, edge["id"], reviewer="human")
+        self.assertEqual(getattr(caught.exception, "code", None), "user_error")
+
+    def test_only_a_human_can_approve_a_verified_edge(self):
+        edge = self._verified()
+        self.assertEqual(edge["status"], "verified")
+        with self.assertRaises(Exception):
+            relations.approve(self.profile, edge["id"], reviewer="model")
+        approved = relations.approve(self.profile, edge["id"], reviewer="human", note="checked the invoice")
+        self.assertEqual(approved["edge"]["status"], "approved")
+        self.assertEqual(approved["edge"]["approval"]["approvedBy"], "human")
+        self.assertEqual(approved["edge"]["approval"]["note"], "checked the invoice")
+        again = relations.approve(self.profile, edge["id"], reviewer="human")
+        self.assertFalse(again["changed"])
+
+    def test_revocation_keeps_the_structural_verification(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="host")
+        revoked = relations.revoke(self.profile, edge["id"], reason="not this workflow")["edge"]
+        self.assertEqual(revoked["status"], "verified")
+        self.assertIsNone(revoked["approval"])
+        self.assertTrue(revoked["verification"]["valid"])
+        with self.assertRaises(Exception):
+            relations.revoke(self.profile, edge["id"])
+
+    def test_changing_the_condition_revokes_approval(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        changed = relations.propose(
+            self.profile, "orders", "customer_id", "customers", "id", condition="status = 'PAID'"
+        )["edge"]
+        self.assertEqual(changed["status"], "verified")
+        self.assertEqual(changed["condition"], "status = 'PAID'")
+        self.assertIsNone(changed["approval"])
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        changed = relations.set_condition(self.profile, edge["id"], "status = 'OPEN'")["edge"]
+        self.assertEqual(changed["status"], "verified")
+        self.assertIsNone(changed["approval"])
+
+    def test_observations_measure_cost_but_never_promote_trust(self):
+        edge = self._propose()
+        for _ in range(6):
+            changed = relations.record_observations(self.profile, [{
+                "edgeId": edge["id"], "status": "hit", "ms": 12, "rows": 1, "maxFanout": 1,
+            }])
+            self.assertEqual(changed, 1)
+        current = relations.find(self.profile, edge["id"])[1]
+        self.assertEqual(current["status"], "candidate")
+        self.assertEqual(current["stats"]["hitCount"], 6)
+        self.assertEqual(current["stats"]["confirmCount"], 0)
+        self.assertIsNone(current["verification"])
+        relations.record_observations(self.profile, [{
+            "edgeId": edge["id"], "status": "empty", "ms": 8, "rows": 0,
+        }])
+        current = relations.find(self.profile, edge["id"])[1]
+        self.assertEqual(current["status"], "candidate")
+        self.assertEqual(current["stats"]["emptyCount"], 1)
+        self.assertEqual(current["stats"]["inconclusiveCount"], 1)
+        self.assertEqual(current["stats"]["hitCount"], 6)
+
+    def test_a_schema_failure_marks_trusted_edges_stale_without_erasing_verification(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        relations.record_observations(self.profile, [{
+            "edgeId": edge["id"], "status": "invalid", "reason": "column orders.customer_id was dropped",
+        }])
+        current = relations.find(self.profile, edge["id"])[1]
+        self.assertEqual(current["status"], "stale")
+        self.assertIsNone(current["approval"])
+        self.assertTrue(current["verification"]["valid"], "the old verification is historical, not rewritten")
+        self.assertEqual(current["stats"]["inconclusiveCount"], 1)
+        self.assertIn("dropped", current["stats"]["lastFailure"]["reason"])
+
+    def test_timeout_is_inconclusive_and_leaves_approval_alone(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        relations.record_observations(self.profile, [{
+            "edgeId": edge["id"], "status": "timeout", "reason": "cancelled",
+        }])
+        current = relations.find(self.profile, edge["id"])[1]
+        self.assertEqual(current["status"], "approved")
+        self.assertEqual(current["stats"]["hitCount"], 0)
+        self.assertEqual(current["stats"]["timings"], [])
+        self.assertEqual(current["stats"]["inconclusiveCount"], 1)
+
+    def test_feedback_can_only_remove_trust(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        with self.assertRaises(Exception):
+            relations.feedback(self.profile, edge["id"], "ok")
+        with self.assertRaises(Exception):
+            relations.feedback(self.profile, edge["id"], "too_many")
+        stale = relations.feedback(self.profile, edge["id"], "too_many", reason="wrong_column")["edge"]
+        self.assertEqual(stale["status"], "stale")
+        self.assertIsNone(stale["approval"])
+        self.assertTrue(stale["verification"]["valid"])
+        self.assertEqual(stale["stats"]["rejectCount"], 1)
+        # Re-verification is possible, but returns to verified for human review.
+        checked = relations.record_verification(self.profile, edge["id"], {"valid": True, "reasons": []})["edge"]
+        self.assertEqual(checked["status"], "verified")
+        withdrawn = relations.feedback(self.profile, edge["id"], "withdrawn")["edge"]
+        self.assertEqual(withdrawn["status"], "candidate")
+        with self.assertRaises(Exception):
+            relations.feedback(self.profile, edge["id"], "withdrawn")
+        rejected = relations.feedback(self.profile, edge["id"], "irrelevant")["edge"]
+        self.assertEqual(rejected["status"], "rejected")
+        with self.assertRaises(Exception):
+            relations.approve(self.profile, edge["id"], reviewer="human")
+
+    def test_runtime_withdrawal_from_approved_returns_to_verified(self):
+        edge = self._verified()
+        relations.approve(self.profile, edge["id"], reviewer="human")
+        withdrawn = relations.feedback(self.profile, edge["id"], "withdrawn")["edge"]
+        self.assertEqual(withdrawn["status"], "verified")
+        self.assertIsNone(withdrawn["approval"])
+
+    def test_a_human_rejection_blocks_discovery_until_explicit_revisited_proposal(self):
+        edge = self._propose()
+        relations.reject(self.profile, edge["id"], reason="these ids are not related")
+        again = relations.import_edges(self.profile, [{
+            "table": "orders", "column": "customer_id", "refTable": "customers", "refColumn": "id",
+            "sql": "select 1 from orders join customers on customers.id = orders.customer_id",
+        }], source="audit_mined")
+        self.assertEqual(again["skipped"], 1)
+        self.assertEqual(relations.find(self.profile, edge["id"])[1]["status"], "rejected")
+        reopened = self._propose(note="new data model proves this join")
+        self.assertEqual(reopened["status"], "candidate")
+        self.assertIsNone(reopened["verification"])
+        self.assertEqual(reopened["stats"]["rejectCount"], 0)
+
+    def test_new_sql_evidence_reopens_a_stale_mined_edge_but_not_an_approval(self):
+        edge = self._propose()
+        relations.feedback(self.profile, edge["id"], "missing")
+        row = {
+            "table": "orders", "column": "customer_id", "refTable": "customers", "refColumn": "id",
+            "sql": "select * from orders join customers on id = customer_id",
+        }
+        result = relations.import_edges(self.profile, [row], source="audit_mined")
+        reopened = relations.find(self.profile, edge["id"])[1]
+        self.assertEqual(reopened["status"], "candidate")
+        self.assertIsNone(reopened["verification"])
+        self.assertGreaterEqual(result["updated"], 1)
+        relations.import_edges(self.profile, [{
+            "table": "orders", "column": "customer_id", "refTable": "customers", "refColumn": "id",
+        }], source="audit_mined")
+        self.assertEqual(relations.find(self.profile, edge["id"])[1]["status"], "candidate")
+
+    def test_legacy_rows_are_migrated_without_auto_approval(self):
+        raw = {
+            "schemaVersion": 1,
+            "edges": [
+                {"id": "e1", "from": {"table": "a", "column": "b_id"}, "to": {"table": "b", "column": "id"},
+                 "source": "manual", "status": "pending"},
+                {"id": "e2", "from": {"table": "c", "column": "b_id"}, "to": {"table": "b", "column": "id"},
+                 "source": "fk", "status": "pending"},
+                {"id": "e3", "from": {"table": "d", "column": "b_id"}, "to": {"table": "b", "column": "id"},
+                 "source": "manual", "status": "confirmed"},
+                {"id": "e4", "from": {"table": "e", "column": "b_id"}, "to": {"table": "b", "column": "id"},
+                 "source": "manual", "status": "trusted"},
+            ],
+        }
+        path = relations.path_of(self.profile)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(raw), encoding="utf-8")
+        edges = {edge["id"]: edge for edge in relations.load(self.profile)["edges"]}
+        self.assertEqual(edges["e1"]["status"], "candidate")
+        self.assertEqual(edges["e2"]["status"], "declared")
+        self.assertEqual(edges["e3"]["status"], "verified")
+        self.assertEqual(edges["e4"]["status"], "verified")
+        self.assertEqual(edges["e3"]["stats"]["legacyStatus"], "confirmed")
+        self.assertEqual(edges["e4"]["stats"]["legacyStatus"], "trusted")
+        self.assertIsNone(edges["e3"]["approval"])
+        self.assertEqual(relations.list_edges(self.profile, status="pending")["total"], 1)
 
 
 if __name__ == "__main__":

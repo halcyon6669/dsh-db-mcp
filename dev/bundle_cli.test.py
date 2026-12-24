@@ -112,33 +112,33 @@ class BundleCli(unittest.TestCase):
         self.assertFalse(result.get("ok"))
         self.assertIn("op", result["error"]["message"])
 
-    def test_preview_without_a_catalog_hints_it_was_not_checked(self):
+    def test_preview_and_import_ignore_sender_trust_fields(self):
         edge = {
             "from": {"table": "t_order", "column": "id"},
             "to": {"table": "t_line", "column": "order_id"},
-            "status": "trusted",
+            "status": "approved",
+            "source": "fk",
+            "approval": {"by": "human"},
+            "verification": {"valid": True},
+            "stats": {"confirmCount": 99},
         }
         bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge], "scenes": []}
         result = _invoke({"op": "preview", "datasource": "trace-demo", "payload": bundle}, self.dir)
         self.assertTrue(result.get("ok"), result)
-        self.assertTrue(result["plan"]["catalogHint"])
-        self.assertTrue(result["plan"]["respectStatus"])
-        self.assertEqual(result["plan"]["downgraded"][0]["reason"], "not_checked")
-
-    def test_preview_respect_status_toggle_forces_pending(self):
-        edge = {
-            "from": {"table": "t_order", "column": "id"},
-            "to": {"table": "t_line", "column": "order_id"},
-            "status": "trusted",
-        }
-        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge], "scenes": []}
-        result = _invoke(
-            {"op": "preview", "datasource": "trace-demo", "payload": bundle, "respectStatus": False},
-            self.dir,
-        )
-        self.assertTrue(result.get("ok"), result)
-        self.assertFalse(result["plan"]["respectStatus"])
-        self.assertTrue(all(item["reason"] == "pending_all" for item in result["plan"]["downgraded"]))
+        plan = result["plan"]
+        self.assertEqual(plan["imported"], 1)
+        for removed in ("respectStatus", "downgraded", "catalogHint", "catalogStale", "catalogChecked"):
+            self.assertNotIn(removed, plan)
+        self.assertNotIn("relationsDoc", plan)
+        applied = _invoke({"op": "import", "datasource": "trace-demo", "payload": bundle}, self.dir)
+        self.assertTrue(applied.get("ok"), applied)
+        saved = json.loads((self.dir / "relations" / "trace-demo.json").read_text(encoding="utf-8"))
+        imported = saved["edges"][0]
+        self.assertEqual(imported["status"], "candidate")
+        self.assertEqual(imported["source"], "imported")
+        self.assertIsNone(imported["approval"])
+        self.assertIsNone(imported["verification"])
+        self.assertEqual(imported["stats"]["confirmCount"], 0)
 
     def test_a_stale_revision_is_reported(self):
         bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [], "scenes": []}
@@ -236,7 +236,7 @@ class RefreshCatalogCli(unittest.TestCase):
         doc = json.loads((self.dir / "catalog" / "shop.json").read_text(encoding="utf-8"))
         self.assertNotIn("t_unrelated", doc["tables"])
 
-    def test_a_preview_after_refresh_uses_the_fresh_catalog(self):
+    def test_preview_and_import_do_not_use_catalog_trust(self):
         refreshed = _invoke(
             {"op": "refresh_catalog", "datasource": "shop", "payload": self._payload()},
             self.dir,
@@ -245,11 +245,13 @@ class RefreshCatalogCli(unittest.TestCase):
         result = _invoke({"op": "preview", "datasource": "shop", "payload": self._payload()}, self.dir)
         self.assertTrue(result.get("ok"), result)
         plan = result["plan"]
-        self.assertFalse(plan["catalogHint"])
-        self.assertFalse(plan["catalogStale"])
-        self.assertEqual(plan["downgraded"], [])
         self.assertEqual(plan["imported"], 1)
-        self.assertEqual(plan["catalogSchema"], None)
+        self.assertNotIn("downgraded", plan)
+        self.assertNotIn("catalogStale", plan)
+        applied = _invoke({"op": "import", "datasource": "shop", "payload": self._payload()}, self.dir)
+        self.assertTrue(applied.get("ok"), applied)
+        saved = json.loads((self.dir / "relations" / "shop.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["edges"][0]["status"], "candidate")
 
     def test_the_cli_reports_it_did_not_time_out_and_gives_reasons(self):
         # The watchdog is now always in the path, so even a quick refresh states

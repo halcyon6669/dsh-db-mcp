@@ -1495,7 +1495,7 @@ check('audit code: a coded failure names its code beside the outcome', /typeof e
 // it back through a preview/confirm two-step; an import can be undone by id.
 check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))
 check('share: export downloads the bundle through the host CLI route', /apiGet\(`\/bundle\/export\?datasource=\$\{encodeURIComponent\(shareTarget\)\}`\)/.test(source) && /createObjectURL/.test(source))
-check('share: import is a two-step preview then confirm', /apiPost\('\/bundle\/preview', \{/.test(source) && /respectStatus: shareRespectStatus/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePlan\(sharePreview\)\.revision/.test(source))
+check('share: import is a two-step preview then confirm with server-owned trust', /apiPost\('\/bundle\/preview', \{[\s\S]{0,160}datasource: shareTarget,[\s\S]{0,80}payload,[\s\S]{0,80}schema: schemaValue\(\)/.test(source) && /apiPost\('\/bundle\/import', \{/.test(source) && /expectedRevision: sharePlan\(sharePreview\)\.revision/.test(source) && !/respectStatus|shareRespectStatus/.test(source))
 check(
   'share: the plan is unwrapped from the envelope, not read off its top level',
   /const sharePlan = \(data\) =>/.test(source) &&
@@ -1535,14 +1535,14 @@ check(
 )
 check('share: the preview names conflicts and stale keys before applying', /plan\.conflicts/.test(source) && /plan\.stale/.test(source) && /plan\.importId/.test(source))
 check('share: an import can be undone by its importId', /apiPost\('\/bundle\/undo', \{ datasource: shareTarget, importId: shareLastImport \}\)/.test(source))
-check('share: status mode toggles between original status and all pending', /share\.statusOriginal/.test(source) && /share\.statusPendingAll/.test(source) && /setShareRespectStatus\(event\.target\.value !== 'pending'\)/.test(source))
-check('share: a preview with no catalog or downgrades says why', /plan\.catalogHint/.test(source) && /t\('share\.noCatalog'\)/.test(source) && /plan\.downgraded/.test(source) && /share\.reason\./.test(source))
+check('share: there is no sender-controlled status downgrade switch', !/share\.statusOriginal|share\.statusPendingAll|setShareRespectStatus|respectStatus/.test(source))
+check('share: a preview with no catalog says so', /plan\.catalogHint/.test(source) && /t\('share\.noCatalog'\)/.test(source) && !/plan\.downgraded/.test(source))
 check('share: a stale preview is reported and cleared', /stale_preview/.test(source) && /setShareNotice\(t\('share\.stalePreview'\)\)/.test(source))
 // The directory is a cache, not a fact: a person refreshes it explicitly (the
 // only action that opens a connection), and a preview says how old it is.
 check('share: refreshing the directory is a person-triggered CLI call', /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget/.test(source) && /share\.refreshCatalog/.test(source))
 check('share: the preview says how old the cached directory is', /plan\.catalogSavedAt/.test(source) && /t\('share\.catalogAge'\)/.test(source) && /share\.staleCatalog/.test(source))
-check('share: a stale cache is a listed downgrade reason', /stale_cache:/.test(source) && /t\('share\.reason\.stale_cache'\)/.test(source))
+check('share: a stale cache is warned about without changing edge trust', /catalogStale && !plan\.catalogHint/.test(source) && /t\('share\.staleCatalog'\)/.test(source) && !/stale_cache:/.test(source))
 
 // The datasource list is a sibling of the graph bundle: its own file, its own
 // fingerprint and its own preview/confirm state. It must not ride on the graph
@@ -1595,7 +1595,7 @@ check('p5 datasource bundles: the export route is a real HTTP handler', /route =
 // outcomes are reported apart: read, absent, and not read (timed out or failed).
 // "Not read" must never read as "absent" or a join looks wrong when it is unknown.
 check('share: the refresh echoes what it read, missed and never got to', /setShareRefresh\(\{/.test(source) && /share\.refreshChecked/.test(source) && /share\.refreshNotChecked/.test(source) && /share\.refreshMissing/.test(source))
-check('share: an unread table is called unread, never missing', /t\('share\.refreshNotChecked'\)/.test(source) && /notChecked/.test(source) && /t\('share\.reason\.not_checked'\)/.test(source))
+check('share: an unread table is called unread, never missing', /t\('share\.refreshNotChecked'\)/.test(source) && /shareRefresh\.notChecked\.join/.test(source) && /shareRefresh\.notChecked\.map/.test(source) && !/share\.reason\.not_checked/.test(source))
 // The server sends a per-table reason for every unread table. A list of bare
 // names made "the budget ran out" and "the connection broke" look the same, so
 // the panel has to carry the reasons through and print one next to each name.
@@ -1614,11 +1614,11 @@ check(
   /timedOut: Boolean\(data\.timedOut\)/.test(source) && /t\('share\.refreshTimedOut'\)/.test(source),
 )
 check('share: the schema being read can be named and is shown', /shareSchema/.test(source) && /apiPost\('\/bundle\/refresh-catalog', \{\s*datasource: shareTarget,\s*schema: schemaValue\(\)/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
-check('share: two schemas that disagree are ambiguous, not a guess', /ambiguous_schema:/.test(source) && /t\('share\.reason\.ambiguous_schema'\)/.test(source))
+check('share: catalog ambiguity no longer downgrades or lowers imported edge trust', !/ambiguous_schema:|stale_cache:|not_checked:|column_in_other_schema:/.test(source) && !/share\.reason\.ambiguous_schema|share\.reason\.stale_cache/.test(source))
 check(
-  'share: a column held by another schema names it instead of switching',
-  /column_in_other_schema: t\('share\.reason\.column_in_other_schema'\)/.test(source) &&
-    /item\.detail \? ` \(\$\{item\.detail\}\)`/.test(source),
+  'share: preview only reports modern candidate and evidence fields',
+  /plan\.conflicts/.test(source) &&
+    !/plan\.downgraded|plan\.downgradeReasons|plan\.trustDowngraded/.test(source),
 )
 check('share: the preview names the schema it was checked against', /plan\.catalogSchema/.test(source) && /t\('share\.schemaUsed'\)/.test(source))
 // A hung refresh must not look like a finished one, and every notChecked reason
@@ -2271,17 +2271,17 @@ const related = renderResult({
       from: { table: 'orders', column: 'customer_id' },
       to: { table: 'customers', column: 'id' },
       source: 'fk',
-      status: 'confirmed',
+      status: 'approved',
       condition: null,
-      stats: { confirmCount: 3, avgFanout: 1 },
+      stats: { hitCount: 3, avgFanout: 1 },
     },
   ],
-  counts: { pending: 2, confirmed: 1, trusted: 0, stale: 0, rejected: 1 },
+  counts: { candidate: 2, verified: 0, approved: 1, declared: 0, stale: 0, rejected: 1 },
   total: 1,
   truncated: false,
 })
 check('renderer: edges read as join paths', related.includes('orders.customer_id -> customers.id'), related)
-check('renderer: an edge carries its source and status', related.includes('fk · confirmed'), related)
+check('renderer: an edge carries its source and status', related.includes('fk · approved') && related.includes('3 hit'), related)
 /* The id has to be on the line: feedback_relation, delete_edge and
    set_relation_condition all take one, and the renderer was the only place a
    caller could not read it. */
@@ -2296,14 +2296,14 @@ const annotated = renderResult({
       from: { table: 'orders', column: 'customer_id' },
       to: { table: 'customers', column: 'id' },
       source: 'manual',
-      status: 'confirmed',
+      status: 'approved',
       condition: null,
       note: 'src/main/java/demo/Order.java:31',
       places: ['mapper/OrderMapper.xml:18'],
-      stats: { confirmCount: 2 },
+      stats: { hitCount: 2 },
     },
   ],
-  counts: { pending: 0, confirmed: 1, trusted: 0, stale: 0, rejected: 0 },
+  counts: { candidate: 0, verified: 0, approved: 1, declared: 0, stale: 0, rejected: 0 },
   total: 1,
   truncated: false,
 })
@@ -2318,24 +2318,24 @@ check(
         from: { table: 'a', column: 'b_id' },
         to: { table: 'b', column: 'id' },
         source: 'fk',
-        status: 'pending',
+        status: 'candidate',
         condition: null,
         stats: {},
       },
     ],
-    counts: { pending: 1, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
+    counts: { candidate: 1, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 },
     total: 1,
     truncated: false,
   }).includes('a.b_id -> b.id'),
 )
-check('renderer: the edge header counts every status', related.includes('2 pending') && related.includes('1 rejected'), related)
+check('renderer: the edge header counts every status', related.includes('edges — 2 candidate, 1 approved, 1 rejected'), related)
 check(
   'renderer: a filtered graph with no rows still counts what exists',
-  renderResult({ ok: true, edges: [], counts: { pending: 2, confirmed: 0, trusted: 0, stale: 0, rejected: 0 }, total: 0, truncated: false }).startsWith('no edges match — 2 pending'),
+  renderResult({ ok: true, edges: [], counts: { candidate: 2, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 }, total: 0, truncated: false }).startsWith('no edges match — 2 candidate'),
 )
 check(
   'renderer: an empty graph points at discover_relations',
-  renderResult({ ok: true, edges: [], counts: { pending: 0, confirmed: 0, trusted: 0, stale: 0, rejected: 0 }, total: 0, truncated: false }).includes('discover_relations'),
+  renderResult({ ok: true, edges: [], counts: { candidate: 0, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 }, total: 0, truncated: false }).includes('discover_relations'),
 )
 check(
   'renderer: an edge condition is shown with the path',
@@ -2346,12 +2346,12 @@ check(
         from: { table: 't_trans', column: 'order_id' },
         to: { table: 't_order', column: 'id' },
         source: 'manual',
-        status: 'trusted',
+        status: 'approved',
         condition: "status = 'POSTED'",
         stats: {},
       },
     ],
-    counts: { pending: 0, confirmed: 0, trusted: 1, stale: 0, rejected: 0 },
+    counts: { candidate: 0, verified: 0, approved: 1, declared: 0, stale: 0, rejected: 0 },
     total: 1,
     truncated: false,
   }).includes("when status = 'POSTED'"),
@@ -2359,33 +2359,33 @@ check(
 
 const feedback = renderResult({
   ok: true,
-  previousStatus: 'pending',
+  previousStatus: 'candidate',
   edge: {
     from: { table: 't_trans', column: 'order_id' },
     to: { table: 't_order', column: 'id' },
     source: 'fk',
-    status: 'confirmed',
-    stats: { confirmCount: 1, rejectCount: 0, avgFanout: 1, lastFailure: null },
+    status: 'verified',
+    stats: { hitCount: 1, rejectCount: 0, avgFanout: 1, lastFailure: null },
   },
 })
-check('renderer: feedback reads as a status move', feedback.includes('fk · pending -> confirmed'), feedback)
-check('renderer: feedback reports the counters it changed', feedback.includes('1 confirmed') && feedback.includes('fanout 1'), feedback)
+check('renderer: a verification reads as a status move and a next step', feedback.includes('fk · candidate -> verified') && feedback.includes('1 hit') && feedback.includes('next: a human reviews the evidence'), feedback)
+check('renderer: feedback reports the counters it changed', feedback.includes('1 hit') && feedback.includes('fanout 1'), feedback)
 check(
   'renderer: a rejection carries its reason',
   renderResult({
     ok: true,
-    previousStatus: 'pending',
+    previousStatus: 'verified',
     edge: {
       from: { table: 'a', column: 'id' },
       to: { table: 'b', column: 'id' },
       source: 'manual',
       status: 'stale',
-      stats: { confirmCount: 0, rejectCount: 1, lastFailure: { verdict: 'too_many', reason: 'not_unique' } },
+      stats: { hitCount: 0, rejectCount: 1, lastFailure: { verdict: 'too_many', reason: 'not_unique' } },
     },
   }).includes('last failure: too_many (not_unique)'),
 )
 check(
-  'renderer: proposing a new edge says it starts out pending',
+  'renderer: proposing a new edge says it starts out candidate',
   renderResult({
     ok: true,
     created: true,
@@ -2393,10 +2393,10 @@ check(
       from: { table: 'a', column: 'id' },
       to: { table: 'b', column: 'id' },
       source: 'manual',
-      status: 'pending',
+      status: 'candidate',
       stats: {},
     },
-  }).includes('new edge — it starts out pending'),
+  }).includes('new edge — candidate until verified and approved by a human'),
 )
 /* The line right after a proposal is the one that gets confirmed, and the id is
    the only handle feedback_relation takes. */
@@ -2410,7 +2410,7 @@ check(
       from: { table: 'a', column: 'b_id' },
       to: { table: 'b', column: 'id' },
       source: 'manual',
-      status: 'pending',
+      status: 'candidate',
       stats: {},
     },
   }).includes('e_5f2c81'),
@@ -2427,7 +2427,7 @@ check(
       from: { table: 't_trans', column: 'order_id' },
       to: { table: 't_order', column: 'order_no' },
       source: 'manual',
-      status: 'pending',
+      status: 'candidate',
       stats: {},
     },
   }).includes('no index') &&
@@ -2439,8 +2439,8 @@ check(
         id: 'e_77aa01',
         from: { table: 't_trans', column: 'order_id' },
         to: { table: 't_order', column: 'order_no' },
-        source: 'manual',
-        status: 'pending',
+      source: 'manual',
+      status: 'candidate',
         stats: {},
       },
     }).includes('~4200000 row(s)'),
@@ -2454,7 +2454,7 @@ check(
       from: { table: 'a', column: 'id' },
       to: { table: 'b', column: 'id' },
       source: 'manual',
-      status: 'confirmed',
+      status: 'approved',
       condition: null,
       stats: {},
     },
@@ -2465,8 +2465,8 @@ check(
   renderResult({
     ok: true,
     deleted: { from: { table: 'a', column: 'id' }, to: { table: 'b', column: 'id' } },
-    counts: { pending: 2, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
-  }).includes('removed a.id -> b.id  (2 pending left)'),
+    counts: { candidate: 2, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 },
+  }).includes('removed a.id -> b.id  (2 candidate left)'),
 )
 
 const minedClean = renderResult({
@@ -2477,11 +2477,11 @@ const minedClean = renderResult({
   updated: 0,
   skipped: 1,
   edges: [],
-  counts: { pending: 1, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
+  counts: { candidate: 1, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 },
 })
 check('renderer: a mined join says where it came from', minedClean.includes('mined 2 join(s) from the audit log'), minedClean)
 check('renderer: mining reports what was new and what was already known', minedClean.includes('1 new, 1 already known'), minedClean)
-check('renderer: mining shows the graph it left behind', minedClean.includes('graph now: 1 pending'), minedClean)
+check('renderer: mining shows the graph it left behind', minedClean.includes('graph now: 1 candidate'), minedClean)
 
 const minedAmbiguous = renderResult({
   ok: true,
@@ -2490,7 +2490,7 @@ const minedAmbiguous = renderResult({
   updated: 0,
   skipped: 0,
   edges: [],
-  counts: { pending: 0, confirmed: 0, trusted: 0, stale: 0, rejected: 0 },
+  counts: { candidate: 0, verified: 0, approved: 0, declared: 0, stale: 0, rejected: 0 },
   ambiguous: [
     { left: { table: 't_note', column: 'trans_id' }, right: { table: 't_trans', column: 'id' }, hits: 1, reason: 'neither unique' },
   ],
@@ -2535,19 +2535,19 @@ const walked = renderResult({
       rows: 0,
       truncated: false,
       status: 'empty',
-      edge: { source: 'fk', status: 'confirmed', from: { table: 't_trans', column: 'order_id' }, to: { table: 't_order', column: 'id' } },
+      edge: { source: 'fk', status: 'approved', from: { table: 't_trans', column: 'order_id' }, to: { table: 't_order', column: 'id' } },
       sample: { columns: [], rows: [] },
       note: null,
     },
   ],
   pending: [
     {
-      edge: { from: { table: 't_line', column: 'trans_id' }, to: { table: 't_trans', column: 'id' }, status: 'pending' },
+      edge: { from: { table: 't_line', column: 'trans_id' }, to: { table: 't_trans', column: 'id' }, status: 'candidate' },
       /* The server hands `wouldReach` over as `{table, column}`, not as a table
          name — a fixture that used the friendlier string is what let
          "[object Object]" reach the page unnoticed. */
       wouldReach: { table: 't_trans', column: 'order_id' },
-      reason: 'not confirmed',
+      reason: 'awaiting verification and human approval',
     },
   ],
   warnings: [{ code: 'depth_limit', message: 'stopped at depth 1' }],
@@ -2557,8 +2557,8 @@ check('renderer: a trace names where it started', walked.includes('trace t_order
 check('renderer: a trace counts the tables it reached', walked.includes('2 table(s) hit'), walked)
 check('renderer: every step is a numbered line', walked.includes('1. t_order.id') && walked.includes('2. t_trans.order_id'), walked)
 check('renderer: a broken step says the chain stops there', walked.includes('the chain stops here'), walked)
-check('renderer: a step names the edge it followed', walked.includes('fk · confirmed'), walked)
-check('renderer: an unfollowed pending edge is reported, not walked', walked.includes('was not followed'), walked)
+check('renderer: a step names the edge it followed', walked.includes('fk · approved'), walked)
+check('renderer: an unfollowed candidate edge is reported, not walked', walked.includes('not followed: t_line.trans_id -> t_trans.id [candidate] (awaiting verification and human approval)'), walked)
 /* The card is the other renderer for the same field, and it reads it as the
    object the server sends. A string fixture here said nothing about that. */
 const tracePendingCard = source.slice(source.indexOf('const renderTrace = () =>'), source.indexOf('const renderTrace = () =>') + 40000)
@@ -2607,7 +2607,7 @@ const walkedTwoSchemas = renderResult({
       status: 'hit',
       edge: {
         source: 'fk',
-        status: 'trusted',
+        status: 'approved',
         from: { table: 'sales_order', column: 'customer_id', schema: 'archive' },
         to: { table: 'customer', column: 'id', schema: 'archive' },
       },
@@ -2620,10 +2620,10 @@ const walkedTwoSchemas = renderResult({
       edge: {
         from: { table: 'sales_order', column: 'customer_id', schema: 'sales' },
         to: { table: 'customer', column: 'id', schema: 'sales' },
-        status: 'pending',
+        status: 'candidate',
       },
       wouldReach: { table: 'customer', column: 'id' },
-      reason: 'not confirmed',
+      reason: 'awaiting approval',
     },
   ],
   outside: [{ table: 'sales_order', schema: 'sales', rows: 5, reason: 'outside the scene' }],
@@ -3555,8 +3555,8 @@ check('scopes card: the box scrolls on its own', /\.dbmcp-scope-box \{[^}]*overf
 
 /* Page A — the relation graph. Two things matter and both are visible here:
    an edge reads as a join path rather than as metadata, and the buttons a row
-   offers are decided by its status. A pending edge can be confirmed; a trusted
-   one cannot be quietly changed. */
+   offers are decided by its status. A candidate can be verified; only a human
+   can approve it, and an approved edge is not silently re-confirmed. */
 const graphCard = source.slice(source.indexOf('const edgeStatusClass ='), source.indexOf('let body'))
 check('graph page: it is its own tab', /tab !== 'graph' \? null : renderGraph\(\)/.test(source))
 check(
@@ -3573,7 +3573,11 @@ check('graph page: the status is a chip of its own', /edgeStatusClass\(status\)/
 check('graph page: the second line carries the evidence', /edgeMeta\(edge\)/.test(graphCard))
 check(
   'graph page: the evidence names the source and the counters',
-  /graph\.sourceFk/.test(source) && /graph\.confirmedTimes/.test(source) && /graph\.fanout/.test(source),
+  /graph\.observedTimes/.test(source) &&
+    /graph\.rejectedTimes/.test(source) &&
+    /graph\.fanout/.test(source) &&
+    /graph\.verifiedAt/.test(source) &&
+    /graph\.approvedAt/.test(source),
 )
 check('graph page: four filters, each with a count', /graph\.filterAll/.test(graphCard) && /graph\.filterPending/.test(graphCard) && /graph\.filterConfirmed/.test(graphCard) && /graph\.filterBroken/.test(graphCard))
 check(
@@ -3603,28 +3607,36 @@ check(
   'graph page: two edges to a row, one when the panel is narrow',
   /grid-template-columns: repeat\(auto-fill, minmax\(340px, 1fr\)\)/.test(source),
 )
-check('graph page: a pending edge offers confirm and reject', /status === 'pending'/.test(graphCard) && /sendFeedback\(edge, 'ok'\)/.test(graphCard) && /setGraphReason\(edge\.id\)/.test(graphCard))
+check(
+  'graph page: a candidate edge offers verification, not human approval',
+  /status === 'candidate'/.test(graphCard) &&
+    /verifyEdge\(edge\)/.test(graphCard) &&
+    /reviewEdge\(edge, 'reject'\)/.test(graphCard) &&
+    !/sendFeedback\(edge, 'ok'\)/.test(graphCard),
+)
 check('graph page: rejecting asks for the reason', /graph\.rejectHint/.test(source) && /pick\('wrong_column'\)/.test(graphCard) && /pick\('needs_condition'\)/.test(graphCard) && /pick\('not_unique'\)/.test(graphCard))
 check('graph page: a condition can be attached from the row', /setGraphCondition\(edge\.id\)/.test(graphCard) && /saveCondition\(edge, graphConditionDraft\)/.test(graphCard))
 check(
-  'graph page: a stale edge says why it broke',
-  /status === 'stale' \|\| status === 'rejected' \? edgeReason\(edge\)/.test(graphCard) && /graph\.failedBecause/.test(source),
+  'graph page: verification and rejection reasons stay visible',
+  /edgeReason\(edge\)/.test(graphCard) &&
+    /graph\.verificationFailed/.test(source) &&
+    /graph\.rejectedBecause/.test(source) &&
+    /graph\.failedBecause/.test(source),
 )
 check(
   'graph page: a stale edge can be repaired or dropped',
   /status === 'stale'/.test(graphCard) && /removeEdge\(edge\)/.test(graphCard),
 )
 check(
-  'graph page: a confirmed or trusted edge offers no second confirmation',
-  /status === 'confirmed' \|\| status === 'trusted'/.test(graphCard) &&
-    !/status === 'confirmed' \|\| status === 'trusted'[\s\S]{0,600}?sendFeedback\(edge, 'ok'\)/.test(graphCard),
+  'graph page: approved or declared edges cannot be verified or approved again',
+  /status === 'approved' \|\| status === 'declared'/.test(graphCard) &&
+    !/status === 'approved' \|\| status === 'declared'[\s\S]{0,600}?(verifyEdge\(edge\)|reviewEdge\(edge, 'approve'\))/.test(graphCard),
 )
-/* A verdict given by mistake used to be permanent: the row's only door was its
-   record, and the record is read-only. The correction returns the edge to
-   pending, which is where every other action already lives. */
+/* Approval is an explicit human decision, so only an approved edge offers to
+   revoke it. The server owns whether a catalog verification is still current. */
 check(
-  'graph page: a confirmation can be taken back',
-  /sendFeedback\(edge, 'withdrawn'\)/.test(graphCard) && /graph\.withdraw/.test(source),
+  'graph page: an approval can be revoked',
+  /reviewEdge\(edge, 'revoke'\)/.test(graphCard) && /graph\.withdraw/.test(source),
 )
 check(
   'graph page: its confirmation record can be opened',
@@ -3638,7 +3650,101 @@ check(
   /sources\.length === 0/.test(graphCard) && /graph\.noSources/.test(source),
 )
 check('graph page: an empty graph explains what to do next', /graph\.empty/.test(graphCard) && /graph\.emptyFiltered/.test(graphCard))
-check('graph page: the row border carries the status colour', /\.dbmcp-edge\.is-pending \{/.test(source) && /\.dbmcp-edge\.is-trusted \{/.test(source))
+check(
+  'graph page: the row border carries the candidate, verified and approved colours',
+  /\.dbmcp-edge\.is-candidate\b/.test(source) &&
+    /\.dbmcp-edge\.is-verified\b/.test(source) &&
+    /\.dbmcp-edge\.is-approved\b/.test(source),
+)
+
+/* Data profiling is evidence, not a verdict. The sample button must stay
+   visibly separate from approval, a full-table check must require one explicit
+   click for one pending plan, and the measured rows, misses, coverage and
+   expiry must travel with the edge rather than disappear into a grade chip. */
+check(
+  'graph page: profiling is reachable beside the other graph sources',
+  /onClick: \(\) => void profileRelations\(\)/.test(graphCard) &&
+    /t\('graph\.profile'\)/.test(graphCard),
+)
+check(
+  'graph page: shallow profiling never asks for full confirmation',
+  /profileRelations = async \(probeId\)/.test(source) &&
+    /probeId \? \{ confirm: \[probeId\] \} : \{\}/.test(source) &&
+    /graphAction\(\s*'\/relations\/profile'/.test(source),
+)
+const profileAction = source.slice(source.indexOf('const profileRelations ='), source.indexOf('const shareSource ='))
+check(
+  'graph page: a full check starts only from one pending plan button',
+  /onClick: \(\) => void profileRelations\(need\.probeId\)/.test(graphCard) &&
+    /disabled: graphBusy/.test(graphCard) &&
+    !/reviewEdge\([^)]*'approve'/.test(profileAction),
+)
+check(
+  'graph page: profile results show tested, untested and elapsed counts',
+  /graph\.profileSummary/.test(graphCard) &&
+    /graph\.profileCandidates/.test(graphCard) &&
+    /graph\.profileNone/.test(graphCard),
+)
+check(
+  'graph page: pending work explains the sample reason and expiry',
+  /graph\.profilePendingHint/.test(graphCard) &&
+    /graph\.profilePendingMeta/.test(graphCard) &&
+    /graph\.profilePendingMetaNoRows/.test(graphCard) &&
+    /graph\.profileConfirmOne/.test(graphCard) &&
+    /need\.estimatedRows/.test(graphCard) &&
+    /need\.expiresInSeconds/.test(graphCard),
+)
+check(
+  'graph page: edge evidence keeps sampling, observed counts and coverage',
+  /edgeProfileEvidence\(edge\)/.test(graphCard) &&
+    /profile\.method !== 'server_profile'/.test(graphCard) &&
+    /sampling\.observedRows/.test(graphCard) &&
+    /sampling\.observedDistinct/.test(graphCard) &&
+    /sampling\.truncated/.test(graphCard) &&
+    /observed\.matchedDistinct/.test(graphCard) &&
+    /observed\.unmatchedDistinct/.test(graphCard) &&
+    /observed\.orphanRows/.test(graphCard) &&
+    /coverage\.reason/.test(graphCard) &&
+    /coverage\.queries/.test(graphCard) &&
+    /coverage\.ms/.test(graphCard),
+)
+check(
+  'graph page: a full check reports orphans instead of zero sample counters',
+  /profile\.depth === 'full'/.test(graphCard) &&
+    /graph\.profileEvidenceFull/.test(graphCard) &&
+    /graph\.profileEvidenceFullPartial/.test(graphCard) &&
+    /observed\.orphanRows/.test(graphCard) &&
+    /coverage\.complete\s*\?/.test(graphCard),
+)
+check(
+  'graph page: unmeasured fanout is omitted instead of printed as a dash',
+  /if \(typeof \(edge\.stats && edge\.stats\.avgFanout\) === 'number'\) parts\.push\(fmt\(t\('graph\.fanout'\)/.test(
+    graphCard,
+  ),
+)
+check(
+  'graph page: expired evidence is marked instead of looking fresh',
+  /profileExpired\(profile\)/.test(graphCard) &&
+    /is-stale/.test(graphCard) &&
+    /graph\.profileEvidenceStale/.test(graphCard) &&
+    /graph\.profileEvidenceExpires/.test(graphCard),
+)
+check(
+  'graph page: profile flags and source have their own labels',
+  /profileFlagLabel/.test(graphCard) &&
+    /graph\.profileFlagCommonDomain/.test(graphCard) &&
+    /graph\.profileFlagDirectionAmbiguous/.test(graphCard) &&
+    /source === 'profiled'/.test(graphCard) &&
+    /graph\.sourceProfiled/.test(graphCard),
+)
+check(
+  'graph page: a profile result is cleared when the datasource changes',
+  /setGraphProfile\(null\)/.test(graphCard),
+)
+check(
+  'graph page: profile notice distinguishes a sample from a full check',
+  /notice\.profiled/.test(source) && /notice\.profileConfirmed/.test(source),
+)
 
 /* A join that arrived from a shared bundle still carries the places it was read
    from. The row shows every one of them, not just the first. */
@@ -3677,11 +3783,11 @@ check(
   /tab !== 'graph' \? null : renderCost\(\)/.test(source) && /const renderCost = \(\)/.test(source) && /cost\.title/.test(source),
 )
 check(
-  'graph page: the four thresholds are editable numbers',
+  'graph page: the three thresholds are editable numbers',
   /key: 'slowMs'/.test(costCard) &&
     /key: 'timingWindow'/.test(costCard) &&
-    /key: 'trustSamples'/.test(costCard) &&
-    /key: 'bigTableRows'/.test(costCard),
+    /key: 'bigTableRows'/.test(costCard) &&
+    !/trustSamples/.test(costCard),
 )
 check(
   'graph page: a threshold is saved on its own',
@@ -3691,8 +3797,8 @@ check(
   'graph page: each threshold names itself and explains what it changes',
   /cost\.slowMsHint/.test(costCard) &&
     /cost\.timingWindowHint/.test(costCard) &&
-    /cost\.trustSamplesHint/.test(costCard) &&
-    /cost\.bigTableRowsHint/.test(costCard),
+    /cost\.bigTableRowsHint/.test(costCard) &&
+    !/cost\.trustSamplesHint/.test(costCard),
 )
 check(
   'graph page: the panel caps match the ones the server clamps to',
@@ -3741,11 +3847,12 @@ check(
     /edgeStatusClass\(edge\.status\)/.test(traceCard),
 )
 check(
-  'trace page: each step carries the four judgements',
-  /judgeStep\(edge\.id, 'ok'\)/.test(traceCard) &&
-    /judgeStep\(edge\.id, 'too_many', 'not_unique'\)/.test(traceCard) &&
+  'trace page: each step carries failure feedback and never promotes trust',
+  /judgeStep\(edge\.id, 'too_many', 'not_unique'\)/.test(traceCard) &&
     /judgeStep\(edge\.id, 'missing'\)/.test(traceCard) &&
-    /judgeStep\(edge\.id, 'irrelevant'\)/.test(traceCard),
+    /judgeStep\(edge\.id, 'irrelevant'\)/.test(traceCard) &&
+    !/judgeStep\([^)]*'ok'/.test(source) &&
+    !/judgeStep\([^)]*'withdrawn'/.test(source),
 )
 check(
   'trace page: judging a step feeds the edge behind it',
@@ -3964,11 +4071,11 @@ check(
     /confirmBlock/.test(traceCard),
 )
 check(
-  'trace page: feedback sits only where a decision is needed, else behind "..."',
-  /const stageNeedsFeedback = \(row\) =>/.test(traceCard) &&
-    /flags\.pending \|\| flags\.abnormalFanout \|\| flags\.empty/.test(traceCard) &&
-    /stageNeedsFeedback\(row\)\s*\n?\s*\?/.test(traceCard) &&
-    /h\('summary', \{ className: 'dbmcp-stage-morebtn' \}, '⋯'\)/.test(traceCard),
+  'trace page: failure feedback sits behind "..." and only on real walked steps',
+  /row\.missed \|\| row\.incomplete \|\| pending \|\| weak\s*\n?\s*\? null\s*\n?\s*: h\(/.test(traceCard) &&
+    /h\('summary', \{ className: 'dbmcp-stage-morebtn' \}, '⋯'\)/.test(traceCard) &&
+    /\(row\.detail \|\| \{\}\)\.edge\s*\n?\s*\? h\(/.test(traceCard) &&
+    !/stageNeedsFeedback/.test(traceCard),
 )
 check(
   'trace page: an opened stage reads SQL, binds, timing and negative verdicts',

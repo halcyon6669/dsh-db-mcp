@@ -79,23 +79,6 @@ class BundleShape(unittest.TestCase):
             bundle.bundle_fingerprint([first]), hashlib.sha1(seed.encode("utf-8")).hexdigest()[:12]
         )
 
-    def test_export_carries_the_shape_and_not_the_local_counters(self):
-        edge = _edge("t_order", "id", "t_line", "order_id", status="trusted")
-        edge["stats"]["confirmCount"] = 3
-        exported = bundle.export_bundle(
-            {"edges": [edge], "schemaVersion": relations.SCHEMA_VERSION},
-            {"scenes": [_scene()], "schemaVersion": scenes.SCHEMA_VERSION},
-            datasource="trace-demo",
-        )
-        self.assertEqual(exported["schemaVersion"], bundle.SCHEMA_VERSION)
-        self.assertEqual(exported["datasource"], "trace-demo")
-        self.assertEqual(len(exported["edges"]), 1)
-        self.assertEqual(len(exported["scenes"]), 1)
-        # Trust is local: a shared edge arrives pending, with zero confirmations.
-        self.assertNotIn("confirmCount", json.dumps(exported["edges"][0]))
-        self.assertIn("fingerprint", exported)
-        # The status travels only as a *hint* — the recipient recomputes its own.
-        self.assertEqual(exported["edges"][0]["status"], "trusted")
 
     def test_export_does_not_carry_confirm_count_or_history(self):
         edge = _edge("t_order", "id", "t_line", "order_id", status="confirmed")
@@ -189,15 +172,6 @@ class ImportingABundle(unittest.TestCase):
 
     # -- trust and conflicts ------------------------------------------------
 
-    def test_an_imported_edge_starts_pending_with_zero_confirmations(self):
-        edge = self._wire(_edge("t_order", "id", "t_line", "order_id", status="trusted"))
-        result = bundle.import_bundle(self.profile, self._bundle(edges=[edge]))
-        imported = result["relationsDoc"]["edges"][0]
-        self.assertEqual(imported["status"], "pending")
-        self.assertEqual(imported["stats"]["confirmCount"], 0)
-        self.assertEqual(imported["source"], "imported")
-        self.assertTrue(imported.get("importId"))
-        self.assertTrue(relations.needs_confirm(imported["stats"]) is False)
 
     def test_a_different_condition_keeps_the_local_one(self):
         wire = self._wire(_edge("t_order", "id", "t_line", "order_id"))
@@ -545,18 +519,144 @@ class ImportingABundle(unittest.TestCase):
         self.assertEqual((relations.path_of(self.profile).read_bytes(), scenes.path_of(self.profile).read_bytes()), before)
 
 
-class StatusFromCatalog(unittest.TestCase):
-    """Trust is local: a shared status is a hint, checked against a local catalog.
-
-    The catalog is a *cached* table/column directory passed in by the caller. No
-    connection is opened here. With no catalog the reader cannot compare, so all
-    edges arrive pending with a reason the panel can show.
-    """
+class TrustBoundary(unittest.TestCase):
+    """Bundle contents are untrusted input; local trust is never imported."""
 
     def setUp(self):
         self.saved = dict(os.environ)
         self.tmp = tempfile.TemporaryDirectory()
-        os.environ["DB_MCP_RUNTIME"] = str(self.tmp.name)
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
+        self.profile = {"id": "trace-demo", "kind": "gauss"}
+
+    def tearDown(self):
+        os.environ.clear()
+        os.environ.update(self.saved)
+        self.tmp.cleanup()
+
+    def _wire(self, **extra):
+        wire = {
+            "from": {"table": "t_order", "column": "id"},
+            "to": {"table": "t_line", "column": "order_id"},
+            "condition": "t_order.id > 0",
+            "note": "shared note",
+            "places": ["checkout"],
+            "evidence": [{"kind": "audit_sql", "predicate": "t_order.id = t_line.order_id", "sql": "select 1"}],
+        }
+        wire.update(extra)
+        return wire
+
+    def _payload(self, *wires):
+        return {"schemaVersion": bundle.SCHEMA_VERSION, "kind": bundle.KIND, "edges": list(wires), "scenes": []}
+
+    def test_export_carries_context_but_no_local_trust_or_measurements(self):
+        edge = _edge("t_order", "id", "t_line", "order_id")
+        edge.update({
+            "status": "approved",
+            "approval": {"by": "human", "at": "now"},
+            "verification": {"valid": True, "checkedBy": "catalog"},
+            "id": "e_forged",
+            "source": "manual",
+            "importId": "i_local",
+            "evidence": [{"kind": "audit_sql", "predicate": "t_order.id = t_line.order_id", "sql": "select 1"}],
+        })
+        edge["stats"].update({"confirmCount": 9, "hitCount": 4, "avgMs": 12})
+        edge["history"] = [{"action": "approved", "by": "human"}]
+        exported = bundle.export_bundle({"edges": [edge]}, {"scenes": []})
+        wire = exported["edges"][0]
+        self.assertEqual(set(wire), {"from", "to", "condition", "note", "places", "evidence"})
+        text = json.dumps(exported)
+        for local in ("approval", "verification", "stats", "history", "confirmCount", "hitCount", "importId", "e_forged"):
+            self.assertNotIn(local, text)
+        self.assertEqual(wire["evidence"][0]["kind"], "audit_sql")
+
+    def test_forged_status_approval_verification_and_id_are_ignored(self):
+        wire = self._wire(
+            id="e_forged",
+            status="approved",
+            source="fk",
+            approval={"by": "human", "reviewer": "admin"},
+            verification={"valid": True, "checkedBy": "catalog"},
+            stats={"confirmCount": 99, "hitCount": 77, "avgFanout": 0.1},
+            history=[{"action": "approved", "by": "human"}],
+        )
+        result = bundle.import_bundle(self.profile, self._payload(wire))
+        self.assertEqual(result["imported"], 1)
+        self.assertNotIn("downgraded", result)
+        self.assertNotIn("respectStatus", result)
+        edge = result["relationsDoc"]["edges"][0]
+        expected_id = relations.edge_id(
+            relations._endpoint("t_order", "id", "from"),
+            relations._endpoint("t_line", "order_id", "to"),
+        )
+        self.assertEqual(edge["id"], expected_id)
+        self.assertNotEqual(edge["id"], "e_forged")
+        self.assertEqual(edge["status"], "candidate")
+        self.assertEqual(edge["source"], "imported")
+        self.assertIsNone(edge["approval"])
+        self.assertIsNone(edge["verification"])
+        self.assertEqual(edge["stats"]["confirmCount"], 0)
+        self.assertEqual(edge["stats"]["hitCount"], 0)
+        self.assertEqual([item["action"] for item in edge["history"]], ["created"])
+        self.assertTrue(edge["importId"].startswith("i_"))
+        self.assertNotIn("approved", [item.get("action") for item in edge["history"]])
+
+    def test_import_keeps_only_bounded_sanitized_shared_evidence(self):
+        evidence = [{"kind": "audit_sql", "predicate": f"p{p}", "sql": "x" * 50} for p in range(70)]
+        evidence.insert(0, {"kind": "manual_claim", "ok": True, "extra": None})
+        wire = self._wire(evidence=evidence)
+        result = bundle.import_bundle(self.profile, self._payload(wire))
+        saved = result["relationsDoc"]["edges"][0]["evidence"]
+        self.assertEqual(len(saved), relations.EVIDENCE_LIMIT)
+        self.assertEqual(saved[0]["predicate"], "p20")
+        self.assertEqual(saved[-1]["predicate"], "p69")
+        self.assertEqual(saved[-1]["kind"], "audit_sql")
+
+    def test_import_never_overwrites_existing_local_trust_or_measurements(self):
+        local = _edge("t_order", "id", "t_line", "order_id", condition="t_order.id > 0")
+        local.update({"status": "approved", "approval": {"by": "human"}, "source": "manual"})
+        local["stats"].update({"confirmCount": 2, "hitCount": 3})
+        result = bundle.import_bundle(
+            self.profile,
+            self._payload(self._wire(status="rejected", evidence=[{"kind": "audit_sql", "predicate": "new"}])),
+            relations_doc={"edges": [local], "schemaVersion": relations.SCHEMA_VERSION},
+            scenes_doc={"scenes": [], "schemaVersion": scenes.SCHEMA_VERSION},
+        )
+        self.assertEqual(result["imported"], 0)
+        self.assertEqual(result["skipped"], 1)
+        kept = result["relationsDoc"]["edges"][0]
+        self.assertEqual(kept["status"], "approved")
+        self.assertEqual(kept["approval"], {"by": "human"})
+        self.assertEqual(kept["stats"]["hitCount"], 3)
+        self.assertEqual(kept["evidence"], [])
+
+    def test_condition_conflict_keeps_the_local_edge_even_for_rejected_input(self):
+        local = _edge("t_order", "id", "t_line", "order_id", condition="t_order.id > 1")
+        result = bundle.import_bundle(
+            self.profile,
+            self._payload(self._wire(condition="t_order.id > 0", status="rejected")),
+            relations_doc={"edges": [local], "schemaVersion": relations.SCHEMA_VERSION},
+            scenes_doc={"scenes": [], "schemaVersion": scenes.SCHEMA_VERSION},
+        )
+        self.assertEqual(result["imported"], 0)
+        self.assertEqual(len(result["conflicts"]), 1)
+        self.assertEqual(result["relationsDoc"]["edges"][0]["condition"], "t_order.id > 1")
+
+    def test_plan_is_pure_and_preview_staleness_still_works(self):
+        before = (relations.path_of(self.profile).exists(), scenes.path_of(self.profile).exists())
+        payload = self._payload(self._wire())
+        preview = bundle.import_bundle(self.profile, payload, expected_revision="old-revision")
+        self.assertTrue(preview["stalePreview"])
+        self.assertFalse(preview["relationsDoc"]["edges"][0]["status"] == "approved")
+        self.assertEqual((relations.path_of(self.profile).exists(), scenes.path_of(self.profile).exists()), before)
+
+
+class CatalogCache(unittest.TestCase):
+    """The metadata cache is still reusable by the catalog refresh feature."""
+
+    def setUp(self):
+        self.saved = dict(os.environ)
+        self.tmp = tempfile.TemporaryDirectory()
+        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
         self.profile = {"id": "trace-demo", "kind": "gauss"}
 
     def tearDown(self):
@@ -566,101 +666,9 @@ class StatusFromCatalog(unittest.TestCase):
 
     def _catalog(self):
         return {
-            "savedAt": bundle._now(),
-            "tables": {
-                "t_order": {"columns": {"id": "integer", "code": "character varying(16)"}},
-                "t_line": {"columns": {"order_id": "integer", "sku": "character varying(32)"}},
-            }
+            "savedAt": "2026-01-01T00:00:00.000Z",
+            "tables": {"t_order": {"columns": {"id": "integer"}}, "t_line": {"columns": {"order_id": "integer"}}},
         }
-
-    def _wire(self, status, frm=("t_order", "id"), to=("t_line", "order_id")):
-        edge = _edge(frm[0], frm[1], to[0], to[1], status=status)
-        wire = {
-            "from": dict(edge["from"]),
-            "to": dict(edge["to"]),
-            "condition": None,
-            "note": None,
-            "places": [],
-            "status": status,
-        }
-        return wire
-
-    def _payload(self, *wires):
-        return {"schemaVersion": bundle.SCHEMA_VERSION, "edges": list(wires), "scenes": []}
-
-    def test_no_catalog_means_all_pending_with_a_reason(self):
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")))
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        self.assertFalse(result.get("catalogChecked"))
-        self.assertTrue(result.get("catalogHint"))
-        self.assertTrue(any(item.get("reason") == "not_checked" for item in result.get("downgraded", [])))
-
-    def test_catalog_checked_confirmed_stays_confirmed_with_zero_count(self):
-        wire = self._wire("confirmed")
-        wire["stats"] = {"confirmCount": 3}
-        result = bundle.import_bundle(self.profile, self._payload(wire), catalog=self._catalog())
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertTrue(result.get("catalogChecked"))
-        self.assertEqual(edge["status"], "confirmed")
-        self.assertEqual(edge["stats"]["confirmCount"], 0)
-        self.assertEqual(result.get("downgraded"), [])
-
-    def test_catalog_checked_trusted_becomes_confirmed(self):
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")), catalog=self._catalog())
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_pending_stays_pending_even_with_catalog(self):
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("pending")), catalog=self._catalog())
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-
-    def test_missing_table_is_pending_with_a_reason(self):
-        wire = self._wire("trusted", frm=("t_order", "id"), to=("t_ghost", "order_id"))
-        result = bundle.import_bundle(self.profile, self._payload(wire), catalog=self._catalog())
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        self.assertTrue(edge.get("stale"))
-        self.assertTrue(any(item.get("reason") == "missing_table" for item in result.get("downgraded", [])))
-
-    def test_missing_column_is_pending_with_a_reason(self):
-        wire = self._wire("trusted", frm=("t_order", "id"), to=("t_line", "no_such_col"))
-        result = bundle.import_bundle(self.profile, self._payload(wire), catalog=self._catalog())
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        self.assertTrue(any(item.get("reason") == "missing_column" for item in result.get("downgraded", [])))
-
-    def test_type_incompatible_is_pending_with_a_reason(self):
-        wire = self._wire("trusted", frm=("t_order", "code"), to=("t_line", "order_id"))
-        result = bundle.import_bundle(self.profile, self._payload(wire), catalog=self._catalog())
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        self.assertTrue(any(item.get("reason") == "type_incompatible" for item in result.get("downgraded", [])))
-
-    def test_catalog_lookup_is_case_insensitive(self):
-        wire = self._wire("confirmed", frm=("T_ORDER", "ID"), to=("T_LINE", "ORDER_ID"))
-        result = bundle.import_bundle(self.profile, self._payload(wire), catalog=self._catalog())
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_toggle_pending_all_forces_everything_pending(self):
-        result = bundle.import_bundle(
-            self.profile, self._payload(self._wire("trusted")), catalog=self._catalog(), respect_status=False
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        self.assertTrue(any(item.get("reason") == "pending_all" for item in result.get("downgraded", [])))
-
-    def test_rejected_with_condition_conflict_keeps_the_local_edge(self):
-        wire = self._wire("rejected")
-        wire["condition"] = "o.state = 'PAID'"
-        local = [_edge("t_order", "id", "t_line", "order_id", condition="o.state = 'NEW'")]
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(wire),
-            relations_doc={"edges": local, "schemaVersion": relations.SCHEMA_VERSION},
-            scenes_doc={"scenes": [], "schemaVersion": scenes.SCHEMA_VERSION},
-            catalog=self._catalog(),
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["condition"], "o.state = 'NEW'")
-        self.assertEqual(len(result["conflicts"]), 1)
 
     def test_a_catalog_cache_round_trips_and_missing_is_none(self):
         catalog = self._catalog()
@@ -668,334 +676,13 @@ class StatusFromCatalog(unittest.TestCase):
         store.save_catalog(self.profile, catalog)
         loaded = store.load_catalog(self.profile)
         self.assertEqual(loaded["tables"], catalog["tables"])
-        self.assertTrue(loaded.get("savedAt"), "a written cache carries its read time")
+        self.assertTrue(loaded.get("savedAt"))
 
-    def test_a_fresh_timestamped_catalog_keeps_a_confirmation(self):
-        catalog = self._catalog()
-        catalog["savedAt"] = bundle._now()
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")), catalog=catalog)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-        self.assertFalse(result.get("catalogStale"))
-
-    def test_a_catalog_without_a_timestamp_is_old_and_downgrades_with_a_reason(self):
-        # A cache written before timestamps existed is honest about being old:
-        # it cannot vouch for today's types, so nothing is promoted from it.
-        catalog = self._catalog()
-        catalog.pop("savedAt")
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")), catalog=catalog)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        self.assertTrue(result.get("catalogStale"))
-        self.assertTrue(any(item.get("reason") == "stale_cache" for item in result.get("downgraded", [])))
-
-    def test_a_seven_day_old_catalog_is_stale(self):
-        import datetime
-
-        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=8)).isoformat()
-        catalog = self._catalog()
-        catalog["savedAt"] = old
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")), catalog=catalog)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        self.assertTrue(result.get("catalogStale"))
-        self.assertTrue(any(item.get("reason") == "stale_cache" for item in result.get("downgraded", [])))
-
-    def test_a_recent_catalog_is_fresh_and_reports_its_age(self):
-        catalog = self._catalog()
-        catalog["savedAt"] = bundle._now()
-        result = bundle.import_bundle(self.profile, self._payload(self._wire("trusted")), catalog=catalog)
-        self.assertFalse(result.get("catalogStale"))
-        self.assertEqual(result.get("catalogSavedAt"), catalog["savedAt"])
-
-
-class SchemaAwarePreview(unittest.TestCase):
-    """The cache is keyed by datasource + schema, so a lookup has an order.
-
-    A table can live in more than one schema and carry different columns in each
-    — a currency code as ``char(3)`` in one and ``integer`` in another. Taking
-    either one silently would bind a join to a column it does not match, so the
-    lookup tries the configured schema first, then the other cached schemas, and
-    refuses to decide when they disagree: ``pending`` with ``ambiguous_schema``.
-    """
-
-    def setUp(self):
-        import os
-        import tempfile
-
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        self.tmp = tempfile.TemporaryDirectory()
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        self.profile = {"id": "trace-demo", "kind": "gauss"}
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def _payload(self, status="confirmed"):
-        wire = {
-            "from": {"table": "t_order", "column": "id"},
-            "to": {"table": "t_line", "column": "order_id"},
-            "status": status,
-        }
-        return {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
-
-    def _catalog(self, columns_line, stamp=None):
-        return {
-            "savedAt": stamp or bundle._now(),
-            "tables": {
-                "t_order": {"columns": {"id": "integer"}},
-                "t_line": {"columns": dict(columns_line)},
-            },
-        }
-
-    def test_the_configured_schema_is_asked_for_first(self):
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"order_id": "integer"}),
-            schemas={"sales": self._catalog({"order_id": "integer"})},
-            preferred_schema="sales",
-        )
-        self.assertEqual(result.get("catalogSchema"), "sales")
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_another_cached_schema_is_tried_when_the_first_lacks_the_table(self):
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=None,
-            schemas={"public": self._catalog({"order_id": "integer"})},
-            preferred_schema="sales",
-        )
-        self.assertEqual(result.get("catalogSchema"), "public")
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_disagreeing_columns_across_schemas_are_ambiguous_not_a_guess(self):
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"order_id": "character varying(8)"}),
-            schemas={"sales": self._catalog({"order_id": "integer"})},
-            preferred_schema="public",
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("ambiguous_schema", reasons)
-
-    def test_agreement_across_schemas_is_not_ambiguous(self):
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"order_id": "integer"}),
-            schemas={"sales": self._catalog({"order_id": "integer"})},
-            preferred_schema="public",
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_a_table_no_cached_schema_holds_is_still_missing(self):
-        empty = {"savedAt": bundle._now(), "tables": {"t_order": {"columns": {"id": "integer"}}}}
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=empty,
-            schemas={"sales": empty},
-            preferred_schema="public",
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("missing_table", reasons)
-
-    def test_a_table_whose_stamp_is_old_downgrades_even_when_the_file_is_new(self):
-        import datetime
-
-        old = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=30)).isoformat()
-        catalog = self._catalog({"order_id": "integer"})
-        catalog["tables"]["t_line"]["readAt"] = old
-        result = bundle.import_bundle(self.profile, self._payload(), catalog=catalog)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("stale_cache", reasons)
-
-    def test_a_table_stamp_is_compared_on_its_own_not_on_the_file_stamp(self):
-        catalog = self._catalog({"order_id": "integer"})
-        catalog["tables"]["t_line"]["readAt"] = bundle._now()
-        result = bundle.import_bundle(self.profile, self._payload(), catalog=catalog)
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "confirmed")
-
-    def test_a_column_only_another_schema_holds_is_named_not_adopted(self):
-        # The configured schema knows both tables but not `t_line.order_id`; the
-        # `sales` cache holds that column. Switching to `sales` would silently
-        # answer from a schema the caller did not configure, so the answer is
-        # "pending" with a reason that names where the column was seen.
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={"sales": self._catalog({"order_id": "integer"})},
-            preferred_schema="public",
-        )
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("column_in_other_schema", reasons)
-        self.assertEqual(result.get("catalogSchema"), "public", "the configured schema stays the answer")
-        self.assertIn("sales", json.dumps(result, ensure_ascii=False), "the reason names the schema")
-        # The schema name is data, not prose: the panel has to be able to point at
-        # it without parsing a sentence, so it travels in `detail`.
-        self.assertEqual(edge.get("downgradeDetail"), "sales", "the edge carries the schema")
-        entry = [item for item in result["downgraded"] if item.get("reason") == "column_in_other_schema"][0]
-        self.assertEqual(entry.get("detail"), "sales", "the plan entry carries the schema")
-
-    def test_a_column_two_other_schemas_hold_names_both_of_them(self):
-        # With the column in `sales` and in `archive`, naming only the first one
-        # found would be a half-truth: the reader would go to `sales` and find the
-        # join still not working in `archive`. Both are listed, in a stable order.
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={
-                "sales": self._catalog({"order_id": "integer"}),
-                "archive": self._catalog({"order_id": "bigint"}),
-            },
-            preferred_schema="public",
-        )
-        edge = result["relationsDoc"]["edges"][0]
-        self.assertEqual(edge["status"], "pending")
-        entry = [item for item in result["downgraded"] if item.get("reason") == "column_in_other_schema"][0]
-        self.assertEqual(entry.get("detail"), "archive, sales", "every schema holding the column is named")
-        self.assertEqual(edge.get("downgradeDetail"), "archive, sales")
-        self.assertEqual(result.get("catalogSchema"), "public", "the configured schema still answers")
-
-    def test_the_schema_list_does_not_depend_on_cache_insertion_order(self):
-        # Two caches in the other order must produce the same sentence, otherwise
-        # the message changes between two identical runs.
-        first = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={
-                "sales": self._catalog({"order_id": "integer"}),
-                "archive": self._catalog({"order_id": "bigint"}),
-            },
-            preferred_schema="public",
-        )
-        second = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={
-                "archive": self._catalog({"order_id": "bigint"}),
-                "sales": self._catalog({"order_id": "integer"}),
-            },
-            preferred_schema="public",
-        )
-        pick = lambda result: [
-            item.get("detail") for item in result["downgraded"] if item.get("reason") == "column_in_other_schema"
-        ]
-        self.assertEqual(pick(first), pick(second))
-
-    def test_a_column_no_cached_schema_holds_is_plainly_missing(self):
-        # Neither schema carries the column: this is not a schema question at all.
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={"sales": self._catalog({"sku": "text"})},
-            preferred_schema="public",
-        )
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("missing_column", reasons)
-
-    def test_two_schemas_with_different_column_sets_do_not_merge(self):
-        # `t_line` carries sku in `public` and order_id in `sales`. A reader that
-        # unioned the two would think this table holds both columns and confirm a
-        # join the configured schema cannot serve.
-        result = bundle.import_bundle(
-            self.profile,
-            self._payload(),
-            catalog=self._catalog({"sku": "text"}),
-            schemas={"sales": self._catalog({"order_id": "integer"})},
-            preferred_schema="public",
-        )
-        sales = self._catalog({"order_id": "integer"})
-        self.assertIsNone(
-            bundle._schema_columns(sales, "t_line", "sku"),
-            "a cache only claims the columns it read itself",
-        )
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("column_in_other_schema", reasons)
-
-
-class UnreadTables(unittest.TestCase):
-    """Unknown and absent are different words, so the cache has to keep them apart.
-
-    A refresh that timed out, gave up on its deadline, or failed did not learn
-    that a table is absent — it only failed to look. Recording those tables under
-    ``unread`` lets a preview say "not checked" instead of "missing table", which
-    is the difference between "your join is wrong" and "look again".
-    """
-
-    def setUp(self):
-        import os
-        import tempfile
-
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        self.tmp = tempfile.TemporaryDirectory()
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        self.profile = {"id": "trace-demo", "kind": "gauss"}
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def _payload(self):
-        wire = {
-            "from": {"table": "t_order", "column": "id"},
-            "to": {"table": "t_line", "column": "order_id"},
-            "status": "confirmed",
-        }
-        return {"schemaVersion": bundle.SCHEMA_VERSION, "edges": [wire], "scenes": []}
-
-    def _catalog(self, unread=()):
-        return {
-            "savedAt": bundle._now(),
-            "unread": list(unread),
-            "tables": {"t_order": {"columns": {"id": "integer"}}},
-        }
-
-    def test_a_table_the_refresh_never_read_is_not_checked(self):
-        result = bundle.import_bundle(self.profile, self._payload(), catalog=self._catalog(["t_line"]))
-        self.assertEqual(result["relationsDoc"]["edges"][0]["status"], "pending")
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("not_checked", reasons)
-        self.assertNotIn("missing_table", reasons)
-
-    def test_a_table_that_was_read_and_absent_is_still_missing(self):
-        result = bundle.import_bundle(self.profile, self._payload(), catalog=self._catalog([]))
-        reasons = [item.get("reason") for item in result.get("downgraded", [])]
-        self.assertIn("missing_table", reasons)
-
-    def test_the_plan_lists_what_was_not_checked(self):
-        result = bundle.import_bundle(self.profile, self._payload(), catalog=self._catalog(["t_line"]))
-        self.assertEqual(result.get("catalogNotChecked"), ["t_line"])
-
-    def test_a_table_read_later_stops_being_unread(self):
-        import store
-
-        store.save_catalog(self.profile, self._catalog(["t_line"]))
+    def test_reading_a_table_clears_its_unread_mark(self):
+        store.save_catalog(self.profile, {"tables": {}, "unread": ["t_line"]})
         store.save_catalog(self.profile, {"tables": {"t_line": {"columns": {"order_id": "integer"}}}}, read=[("t_line", {"order_id": "integer"})])
         loaded = store.load_catalog(self.profile)
-        self.assertNotIn("t_line", loaded.get("unread") or [], "reading a table clears its unread mark")
+        self.assertNotIn("t_line", loaded.get("unread") or [])
 
 
 if __name__ == "__main__":

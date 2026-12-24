@@ -1,12 +1,13 @@
-> **Design notes.** The current-state specification for the plugin: what it
-> manages, the data model, the four gates, and the reasoning behind each decision.
-> Written in Chinese. For what changed in which version see
-> [../CHANGELOG.md](../CHANGELOG.md); for usage start at [../README.md](../README.md)
-> and [guide.md](guide.md), for the wire format [reference.md](reference.md).
+> **Archived design notes.** This document records the original build-out and the
+> reasoning behind it; relation trust, mining and bundle exchange have since been
+> redesigned. For the current contract see [reference.md](reference.md), and for
+> current usage [guide.md](guide.md) / [guide.zh.md](guide.zh.md). For what changed
+> in which version see [../CHANGELOG.md](../CHANGELOG.md).
 
 # DSH 数据库插件 `dsh-db-mcp` 设计说明
 
-> 状态：只描述**当前**的闸门、数据模型、配置项与工具面，随版本修订。
+> 状态：**历史设计存档**；关系可信度、日志挖掘与分享包已由
+> [reference.md](reference.md) 中的当前契约取代。
 > 逐版本的「改了什么、为什么改」在 [CHANGELOG.md](../CHANGELOG.md)；
 > P2 → P7 的建站过程留在 git 历史里（`git log --follow docs/design-notes.md`）。
 > 决策来源：D1=SQLite+PostgreSQL+openGauss+MySQL+Oracle；D2=默认只读 + 三道闸门（全局写开关 + 单源只读 + DDL 开关）；D3=插件内 venv + 官方 mcp SDK；D4=页面以数据源管理与关系图为主，另有一页 SQL 执行页（只此一页、只一条路由、只跑你勾选的数据源；见 §4.5）

@@ -2900,19 +2900,17 @@ export function createHost(options = {}) {
     return TEXT_POLICIES.includes(value) ? value : "auto";
   }
 
-  /* What a step may cost before a trace refuses to run it: the same four numbers
+  /* What a step may cost before a trace refuses to run it: the same three numbers
      `server/relations.py` reads out of this file. They live here so the panel can
      show and edit them; the Python side re-reads the file on every use. */
   const COST_DEFAULTS = {
     slowMs: 200,
     timingWindow: 5,
-    trustSamples: 3,
     bigTableRows: 1000000,
   };
   const COST_CAPS = {
     slowMs: [10, 60000],
     timingWindow: [1, 20],
-    trustSamples: [1, 20],
     bigTableRows: [1000, 1000000000],
   };
 
@@ -2932,6 +2930,51 @@ export function createHost(options = {}) {
       );
     }
     return cost;
+  }
+
+  /* Data profiling budgets. The Python profiler clamps every value again;
+     these copies let the settings page edit them and reject bad input early. */
+  const PROFILING_DEFAULTS = {
+    maxPairs: 20,
+    rowCap: 500,
+    batchSize: 50,
+    budgetMs: 15000,
+    lowCardMax: 8,
+    lowCardPercent: 5,
+    minSample: 20,
+    sampleTtlHours: 24,
+    fullTtlDays: 7,
+    confirmTtlSeconds: 120,
+  };
+  const PROFILING_CAPS = {
+    maxPairs: [1, 20],
+    rowCap: [10, 500],
+    batchSize: [1, 50],
+    budgetMs: [500, 15000],
+    lowCardMax: [1, 100],
+    lowCardPercent: [1, 100],
+    minSample: [1, 500],
+    sampleTtlHours: [1, 168],
+    fullTtlDays: [1, 30],
+    confirmTtlSeconds: [10, 300],
+  };
+
+  function profilingSettings(value, rejected) {
+    const source = cleanRecord(value);
+    const settings = {};
+    for (const key of Object.keys(PROFILING_DEFAULTS)) {
+      const [low, high] = PROFILING_CAPS[key];
+      settings[key] = numberField(
+        source,
+        key,
+        low,
+        high,
+        PROFILING_DEFAULTS[key],
+        `profiling.${key}`,
+        rejected,
+      );
+    }
+    return settings;
   }
 
   /* The catalog refresh limits, in milliseconds. One slow table used to be able to
@@ -3064,6 +3107,7 @@ export function createHost(options = {}) {
       textPolicy: textPolicy(value.textPolicy),
       cost: costSettings(value.cost),
       catalog: catalogLimits(value.catalog),
+      profiling: profilingSettings(value.profiling),
       httpPort:
         Number.isInteger(port) && port >= HTTP_PORT_MIN && port <= HTTP_PORT_MAX
           ? port
@@ -3101,7 +3145,7 @@ export function createHost(options = {}) {
   function keepUnknown(raw, next) {
     const base = raw.error ? {} : cleanRecord(raw.value);
     const nested = {};
-    for (const key of ["limits", "cost", "catalog"]) {
+    for (const key of ["limits", "cost", "catalog", "profiling"]) {
       nested[key] = { ...cleanRecord(base[key]), ...next[key] };
     }
     return { ...base, ...next, ...nested };
@@ -3171,6 +3215,7 @@ export function createHost(options = {}) {
     const limitsPatch = objectPatch(patch.limits, "limits", rejected);
     const costPatch = objectPatch(patch.cost, "cost", rejected);
     const catalogPatch = objectPatch(patch.catalog, "catalog", rejected);
+    const profilingPatch = objectPatch(patch.profiling, "profiling", rejected);
     const rebuilt = {
       allowWrite: booleanSetting(patch, "allowWrite", current.allowWrite, ignored),
       auditLog: booleanSetting(patch, "auditLog", current.auditLog, ignored),
@@ -3228,6 +3273,12 @@ export function createHost(options = {}) {
         catalogPatch === undefined
           ? current.catalog
           : { ...current.catalog, ...catalogPatch },
+        rejected,
+      ),
+      profiling: profilingSettings(
+        profilingPatch === undefined
+          ? current.profiling
+          : { ...current.profiling, ...profilingPatch },
         rejected,
       ),
       httpPort: port,
@@ -4368,7 +4419,7 @@ export function createHost(options = {}) {
   // already spawns the bundled venv Python; here we do the same for bundle_cli,
   // passing the runtime dir and reading exactly one JSON line back. `spawn`
   // (not execFile) is used because the command arrives on stdin.
-  function callBundleCli(command) {
+  function callBundleCli(command, script = "bundle_cli.py", label = "bundle CLI") {
     return new Promise((resolve) => {
       const packageDir =
         options.packageDir || fileURLToPath(new URL("..", import.meta.url));
@@ -4378,7 +4429,7 @@ export function createHost(options = {}) {
           ? join(dir, ".venv", "Scripts", "python.exe")
           : join(dir, ".venv", "bin", "python");
       const interpreter = existsSync(venvPython) ? venvPython : "python";
-      const child = spawn(interpreter, [join(serverDir, "bundle_cli.py")], {
+      const child = spawn(interpreter, [join(serverDir, script)], {
         cwd: serverDir,
         windowsHide: true,
         env: {
@@ -4435,14 +4486,14 @@ export function createHost(options = {}) {
         if (!lines.length)
           return finish({
             ok: false,
-            error: { code: "infra_error", message: (err || "bundle CLI produced no output").slice(-400) },
+              error: { code: "infra_error", message: (err || `${label} produced no output`).slice(-400) },
           });
         try {
           finish(JSON.parse(lines[lines.length - 1]));
         } catch (error) {
           finish({
             ok: false,
-            error: { code: "infra_error", message: "bundle CLI returned invalid JSON: " + String(error.message) },
+            error: { code: "infra_error", message: `${label} returned invalid JSON: ` + String(error.message) },
           });
         }
       });
@@ -6344,6 +6395,9 @@ export function createHost(options = {}) {
             cost: settingsNow.cost,
             catalog: settingsNow.catalog,
             catalogRules: catalogRules(),
+            profiling: settingsNow.profiling,
+            profilingDefaults: PROFILING_DEFAULTS,
+            profilingCaps: PROFILING_CAPS,
             tools: listing.tools,
             groups: listing.groups,
             scopeTool: listing.scopeTool,
@@ -6561,6 +6615,7 @@ export function createHost(options = {}) {
           statementTimeoutMs: payload.statementTimeoutMs,
           cost: payload.cost,
           catalog: payload.catalog,
+          profiling: payload.profiling,
           httpEnabled: payload.httpEnabled,
           httpPort: payload.httpPort,
         });
@@ -6687,9 +6742,25 @@ export function createHost(options = {}) {
           from_column: trimmed(payload.from_column),
           to_table: trimmed(payload.to_table),
           to_column: trimmed(payload.to_column),
+          from_schema: trimmed(payload.from_schema) || undefined,
+          to_schema: trimmed(payload.to_schema) || undefined,
           datasource: trimmed(payload.datasource) || undefined,
           condition: trimmed(payload.condition) || undefined,
           note: trimmed(payload.note) || undefined,
+        });
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/relations/verify") {
+        const edgeId = trimmed(payload.edge_id);
+        if (!edgeId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "edge_id is required",
+            hint: "the ids come from GET /relations",
+          });
+        const result = await callTool("verify_relation", {
+          edge_id: edgeId,
+          datasource: trimmed(payload.datasource) || undefined,
         });
         return sendJson(response, result.status, result.body);
       }
@@ -6711,10 +6782,34 @@ export function createHost(options = {}) {
           reason: trimmed(payload.reason) || undefined,
           note: trimmed(payload.note) || undefined,
           datasource: trimmed(payload.datasource) || undefined,
-          fanout: typeof payload.fanout === "number" ? payload.fanout : undefined,
-          ms: typeof payload.ms === "number" ? payload.ms : undefined,
         });
         return sendJson(response, result.status, result.body);
+      }
+      if (
+        route === "/relations/approve" ||
+        route === "/relations/reject" ||
+        route === "/relations/revoke"
+      ) {
+        const edgeId = trimmed(payload.edge_id);
+        if (!edgeId)
+          return sendJson(response, 400, {
+            ok: false,
+            error: "edge_id is required",
+            hint: "the ids come from GET /relations",
+          });
+        const action = route.slice("/relations/".length);
+        const result = await callBundleCli(
+          {
+            op: action,
+            edge_id: edgeId,
+            datasource: trimmed(payload.datasource) || undefined,
+            note: typeof payload.note === "string" ? payload.note.trim() || undefined : undefined,
+            reason: typeof payload.reason === "string" ? payload.reason.trim() || undefined : undefined,
+          },
+          "review_cli.py",
+          "relation review CLI",
+        );
+        return sendJson(response, result.ok === false ? 400 : 200, result);
       }
       if (route === "/relations/condition") {
         const edgeId = trimmed(payload.edge_id);
@@ -6754,6 +6849,23 @@ export function createHost(options = {}) {
           datasource: trimmed(payload.datasource) || undefined,
           schema: trimmed(payload.schema) || undefined,
           limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
+        });
+        return sendJson(response, result.status, result.body);
+      }
+      if (route === "/relations/profile") {
+        /* The tool itself decides which column pairs are safe to sample and
+           never starts a full scan on its own. `confirm` carries only opaque
+           probe ids from an earlier result shown to the person using the panel. */
+        const result = await callTool("profile_relations", {
+          datasource: trimmed(payload.datasource) || undefined,
+          schema: trimmed(payload.schema) || undefined,
+          tables: Array.isArray(payload.tables)
+            ? payload.tables.map((name) => trimmed(name)).filter(Boolean).slice(0, 100)
+            : undefined,
+          limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
+          confirm: Array.isArray(payload.confirm)
+            ? payload.confirm.map((id) => trimmed(id)).filter(Boolean).slice(0, 20)
+            : undefined,
         });
         return sendJson(response, result.status, result.body);
       }
@@ -6819,7 +6931,6 @@ export function createHost(options = {}) {
           op: isPreview ? "preview" : "import",
           datasource: trimmed(payload.datasource) || undefined,
           payload: payload.payload,
-          respectStatus: payload.respectStatus !== false,
           expectedRevision: payload.expectedRevision || undefined,
         });
         return sendJson(response, result.ok === false ? 400 : 200, result);

@@ -22,7 +22,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /clients` | the endpoint URL plus every supported outside client: config file, detected, configured, and the configured `transport` (`stdio` or `http`). `configured` means the entry points at *this* runtime — an entry that exists but names another directory comes back `configured: false, elsewhere: true` |
 | `GET /tools` | every tool the Python server offers, with its `enabled` state and row-limit metadata, plus the current `limits`, `textPolicy` and `cost` thresholds, so the panel can switch them |
 | `POST /clients/configure` | write this server into one client's config (`{ client, transport? }`); `transport` is `stdio` (command/args/env, no endpoint needed) or `http` (shared endpoint, must be running). Omitting it keeps the old per-client default; writing one form replaces the other. `dryRun: true` returns the entry and writes nothing — not the client file, not the launcher, not `secret.key`, not the runtime directory. VS Code is written to the Copilot harness file (`$COPILOT_HOME/mcp-config.json`) with the portable entry shape (`type`, `tools`) |
-| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, trustSamples?, bigTableRows? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone |
+| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, bigTableRows? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone |
 | `GET /scopes` · `POST /scopes` | per-conversation data-source limits (`{ session, datasources }`; an empty list lifts the limit). `GET` returns `{ sessions, archived }`, each row `{ session, ids, updatedAt, title }` — `title` is the conversation's folded title when the host can read it, else `null`; `archived` holds the limits parked by archiving |
 | `POST /scopes/delete` · `POST /scopes/clear` | drop one conversation's limit (`{ session }`) or every limit at once; both return what they removed. Deleting also drops the parked copy, so unarchiving cannot resurrect it |
 | `GET /audit?limit=N&offset=M&query=Q&outcome=ok\|failed&client=C` | one page of the tool-call audit log, newest first: `limit` (default 20, max 200), `offset` (lines to skip from the newest end of the matching set), `query` (case-insensitive substring over `tool`, `client`, `datasource`, `table`, `sql`, `error`, `code` and every `sources[]` entry — `%`, `_` and quotes are literal, and a blank query filters nothing), `outcome` (`ok` / `failed`; anything else means all), and `client` (exact recorded name). Answers `entries`, `total` (every parsable line, filters ignored), `matched` (lines passing every filter), `clients` (the sorted distinct callers among the lines matching `query` and `outcome`, at most 50 — the `client` filter is deliberately left out so the dropdown can still offer the other callers), `offset`, `limit`, `file` (the live path it read), `segments` (every file the answer actually read, oldest first: `{file, name, lines, bytes, mtime}`), `segmentsTruncated` (`true` when the 40-segment read cap cut the set short) and `rotated` (the name of the newest rotation, or `null` when nothing has rotated). Every retained segment is searched, oldest first, so `total`, `matched` and `query` cover the whole history rather than the live file alone |
@@ -42,8 +42,10 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /mcp/start` · `POST /mcp/restart` | start or restart the Python MCP server |
 | `GET /relations?datasource=…[&status=…][&source=…]` | the relation graph of one datasource: every edge with its endpoints, source, status, condition, counters and history, plus `counts` over the whole graph (the filter never shrinks the counters). `datasource` is required: a call without one is `400`, the same as `GET /schema` |
 | `POST /relations/discover` | import the foreign keys the catalog declares (`{ datasource, schema? }`) |
-| `POST /relations/propose` | record a join the catalog does not declare (`{ from_table, from_column, to_table, to_column, datasource?, condition?, note? }`); it starts out `pending` |
-| `POST /relations/feedback` | move one edge (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `ok`, `too_many`, `missing`, `irrelevant` or `withdrawn`. `edge_id` is required (`400` when empty) |
+| `POST /relations/propose` | record a join the catalog does not declare (`{ from_table, from_column, to_table, to_column, datasource?, condition?, note?, from_schema?, to_schema? }`); it starts out `candidate` |
+| `POST /relations/verify` | ask the Python server to check one edge against the live catalog (`{ edge_id, datasource? }`) and store the `verification` result; the result only reflects column existence, type compatibility and target uniqueness, and does not approve the edge |
+| `POST /relations/feedback` | report that one edge failed during a walk (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `too_many`, `missing`, `irrelevant` or `withdrawn`. It can withdraw trust or record evidence, never grant trust (`ok` is refused). `edge_id` is required (`400` when empty) |
+| `POST /relations/approve` · `POST /relations/reject` · `POST /relations/revoke` | human review actions (`{ edge_id, note?, datasource? }`), run through `review_cli.py` with the host's reviewer identity. Approve requires a valid server verification (or a declared foreign key); revoke returns an approved edge to the review flow |
 | `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it, an empty `edge_id` is `400`) |
 | `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`; `edge_id` is required) |
 | `POST /relations/mine` | mine joins out of the audit log (`{ datasource?, schema?, limit? }`) |
@@ -51,8 +53,8 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /scenes/save` | create or update a scene (`{ name, tables, datasource?, note?, scene_id? }`) |
 | `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay; `scene_id` is required (`400` when empty) |
 | `POST /scenes/preview-aliases` | trial-run business-key aliases against a live value before they are saved (`{ scene_id?, value, datasource?, aliases?, tables?, limit? }`); sending `aliases` or `tables` previews a draft instead of the saved scene, and an explicitly empty `aliases` object still means "the draft". Reads the catalogue only — no scene file is written and nothing is logged |
-| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, scenes, datasource }` with its fingerprint. It carries no passwords — a graph file and a datasource file are two different kinds and cannot be mistaken for one another |
-| `POST /bundle/preview` · `POST /bundle/import` | read a graph bundle against one datasource (`{ datasource?, payload, respectStatus?, expectedRevision? }`); preview counts what would arrive and writes nothing, import applies it and refuses a bundle that changed since the preview. `respectStatus: false` imports edges at whatever status the file carries instead of keeping the local one |
+| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, scenes, datasource }` with its fingerprint. Edges carry endpoints, condition, note, places and evidence, never approvals, verification results, runtime measurements or passwords. It is a graph bundle, not a datasource backup |
+| `POST /bundle/preview` · `POST /bundle/import` | read a graph bundle against one datasource (`{ datasource?, payload, expectedRevision? }`); preview counts what would arrive and writes nothing, import applies it and refuses a bundle that changed since the preview. Every arriving edge is a local `candidate`; sender status and measurements are never inherited |
 | `POST /bundle/undo` | remove exactly the joins and scenes one import added (`{ datasource?, importId }`) and leave everything else alone |
 | `POST /bundle/refresh-catalog` | re-read the directory for one datasource (`{ datasource?, schema?, timeoutMs? }`): metadata only, never row data |
 | `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, scene?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `scene` narrows it to that scene's tables and reports the rest under `outside`; `confirm_slow` allows a step that would scan a whole table |
@@ -256,15 +258,16 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `list_datasources` | — | `[{ id, name, kind, target, readOnly, group }]` — `group` is `""` for a source no group names |
 | `list_tables` | `datasource?`, `schema?`, `limit?` | `{ datasource, tables: [{ schema, name, type }], schemas: [string], truncated, total }` — every schema the account can read is listed, the engine's own (`pg_catalog`, `dbe_perf`, `mysql`, …) included, so narrow with `schema` when browsing; `limit` defaults to 500 (capped by `DB_MCP_MAX_TABLES`) |
 | `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` |
-| `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, stats, cost, createdAt, updatedAt }], counts, total, truncated }` |
-| `propose_relation` | `from_table`, `from_column`, `to_table`, `to_column`, `datasource?`, `condition?`, `note?` | `{ edge, cost, created, reopened }` — the edge starts as `pending`; `cost` reads the target column's index and the table's row estimate |
+| `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, places, evidence, verification, approval, stats, cost, createdAt, updatedAt }], counts, total, truncated }` — `status` is one of `candidate`, `verified`, `approved`, `declared`, `stale`, `rejected` |
+| `propose_relation` | `from_table`, `from_column`, `to_table`, `to_column`, `datasource?`, `condition?`, `note?`, `from_schema?`, `to_schema?` | `{ edge, cost, created, reopened }` — the edge starts as `candidate`; `cost` reads the target column's index and the table's row estimate |
 | `discover_relations` | `datasource?`, `schema?` | `{ imported, updated, skipped, edges, counts, schema, total, truncated }` — imports the declared foreign keys into the graph; `schema` is the one it read, and a source that holds tables in several schemas is refused with the list rather than half-imported from `public` |
 | `mine_relations` | `datasource?`, `schema?`, `limit=20` | `{ mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of the audit log; see below |
-| `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?`, `fanout?`, `ms?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `ok`, `too_many`, `missing`, `irrelevant` or `withdrawn`; `ms` records how long this step took; see below |
+| `verify_relation` | `edge_id`, `datasource?` | `{ edge, verification, previousStatus }` — asks the server to read both tables and check column existence, comparable SQL types and single-column uniqueness of the target. A passing check can make a `candidate` `verified`; it never approves the edge |
+| `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `too_many`, `missing`, `irrelevant` or `withdrawn`; feedback can withdraw trust or mark an edge stale/rejected, never grant trust. `ok` is refused; see below |
 | `set_relation_condition` | `edge_id`, `condition?`, `datasource?` | `{ edge, changed }` — an empty `condition` clears it |
 | `delete_edge` | `edge_id`, `datasource?` | `{ deleted, counts }` |
-| `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `scene?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, scene, entry, summary, nodes, steps, stages, outside, pending, warnings, stoppedAt, confirmTargets }` — walks only `confirmed` and `trusted` edges; `scene` narrows the walk to that scene's tables and reports the rest under `outside`; `nodes` is the same walk as a parent/child tree; `stages` is the scene's business-order reading (null for a free walk); `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
-| `list_scenes` | `datasource?` | `{ scenes: [{ id, name, tables, tableCount, note, createdAt, updatedAt, edges, isolated, costly, stages, aliases, inputAlias, weakMatch }], total }` — a scene is a named set of tables, nothing more; `edges` are the confirmed/trusted joins between its members (`{ id, from: { table, column }, to: { table, column }, status }`, read from the relation graph, never stored) and `isolated` lists the members no such join reaches; `costly` names the joins here that would read a whole table (`{ edge, table, column, rowEstimate, reason }`), read off the edge facts so listing a scene runs no statement; `stages` is its business-order reading, `aliases` its declared business keys, `inputAlias` the key the typed value goes into, and `weakMatch` its loose links (an alias column or a weak match whose table or stage has left the scene carries `stale: true`) |
+| `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `scene?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, scene, entry, summary, nodes, steps, stages, outside, pending, warnings, stoppedAt, confirmTargets }` — walks only `approved` and `declared` edges; `pending` (kept for compatibility) lists unapproved `candidate`/`verified` edges touching tables the walk read as hints for review; `scene` narrows the walk to that scene's tables and reports the rest under `outside`; `nodes` is the same walk as a parent/child tree; `stages` is the scene's business-order reading (null for a free walk); `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
+| `list_scenes` | `datasource?` | `{ scenes: [{ id, name, tables, tableCount, note, createdAt, updatedAt, edges, isolated, costly, stages, aliases, inputAlias, weakMatch }], total }` — a scene is a named set of tables, nothing more; `edges` are the approved/declared joins between its members (`{ id, from: { table, column }, to: { table, column }, status }`, read from the relation graph, never stored) and `isolated` lists the members no such join reaches; `costly` names the joins here that would read a whole table (`{ edge, table, column, rowEstimate, reason }`), read off the edge facts so listing a scene runs no statement; `stages` is its business-order reading, `aliases` its declared business keys, `inputAlias` the key the typed value goes into, and `weakMatch` its loose links (an alias column or a weak match whose table or stage has left the scene carries `stale: true`) |
 | `save_scene` | `name`, `tables`, `datasource?`, `note?`, `scene_id?`, `stages?`, `aliases?`, `input_alias?`, `weak_match?` | `{ scene, created }` — updates the scene with that `scene_id`, else the one with that name, else creates one; `stages` optionally declares the business reading order, `aliases` the business keys, `input_alias` the key the value is typed into, `weak_match` the loose links (each omit to keep, `[]`/empty to clear); structural checks only — a live compatibility question is `preview_aliases`; a scene holds no joins, so deleting one never loses an edge |
 | `delete_scene` | `scene_id`, `datasource?` | `{ deleted }` — removes the table set only; the relation graph keeps every edge |
 | `preview_aliases` | `scene_id`, `value`, `datasource?`, `limit=10` | `{ value, keys: [{ alias, table, column, type, hits, samples, ms, truncated, warning }] }` — trial-runs a saved scene's business keys against the live catalog without saving anything; `hits` is a bounded equality count for `value`, `samples` a few real column values, and `warning` covers a stale column, disagreeing type families, a value the column cannot hold and 0 hits; samples and hit counts never reach the audit log. A draft preview passes `aliases` and `tables` together — aliases without `tables` is refused, because the columns cannot be checked without knowing which tables are on screen |
@@ -397,7 +400,9 @@ foreign keys, so `discover_relations` imports nothing and `trace_by_key` has no 
 walk. The body explains how to find the joins in the application instead — MyBatis
 mappings, JPA entities, hand-written DAOs, a `WHERE a.x = b.y` in a query — how to prove
 each candidate against the data before proposing it, and how to drive
-`propose_relation` and `feedback_relation` until the edges are `trusted`.
+`propose_relation`, `verify_relation` and the human review panel until a person
+approves the verified joins. `feedback_relation` only reports failures and can
+withdraw trust; it can never grant it.
 
 `src/skill.js` registers it as a skill provider on the host's `skills` service. Three
 properties of that registration are deliberate:
@@ -446,7 +451,7 @@ user's own profile. `secret.key` is created once and never rewritten by the Host
 
 ```json
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "updatedAt": "2026-11-07T09:00:00.000Z",
   "groups": ["docker"],
   "datasources": [
@@ -533,12 +538,13 @@ sample box controls samples and the query box controls queries. A value out of r
 The Host injects them into the agent's calls, and the Python server re-reads the same
 two numbers out of this file as its own default, so an outside client that names no limit gets
 the panel's number too.
-`cost` holds `{ "slowMs": 200, "timingWindow": 5, "trustSamples": 3, "bigTableRows": 1000000 }`:
-the four thresholds that decide what a traced step may cost. They are set on the relation
+`cost` holds `{ "slowMs": 200, "timingWindow": 5, "bigTableRows": 1000000 }`:
+the three thresholds that decide what a traced step may cost. They are set on the relation
 graph page and read by the Python server on every decision, so a change applies to the next
 trace without a restart. Out-of-range values are refused by `POST /settings`; a file edited by
 hand is read back with the out-of-range entries replaced by these defaults, since there is no
-request to answer. See [How an edge earns trust](#how-an-edge-earns-trust).
+request to answer. Cost never decides whether a relation is correct; it only decides when a
+full-table step needs explicit confirmation. See [How an edge earns trust](#how-an-edge-earns-trust).
 `textPolicy` is `auto` (default) or `full`: how a cell longer than 200 characters is
 rendered into the model context. `auto` keeps the first and last 50 characters around a
 `…(N chars)…` marker, `full` returns the value untouched, and blob cells are compressed to a
@@ -650,15 +656,23 @@ than failing the call — the atomic replace still keeps a torn document off dis
   "edges": [
     {
       "id": "e_9c1f2a",
-      "from": { "table": "t_trans", "column": "order_id" },
-      "to": { "table": "t_order", "column": "id" },
-      "source": "fk",
-      "status": "confirmed",
+      "from": { "table": "t_trans", "column": "order_id", "schema": "public" },
+      "to": { "table": "t_order", "column": "id", "schema": "public" },
+      "source": "audit_mined",
+      "status": "approved",
       "condition": null,
-      "note": "t_trans_order_id_fkey",
+      "note": "orders are reached through order_id",
+      "places": ["src/OrderMapper.xml:42"],
+      "evidence": [{ "kind": "sql", "summary": "JOIN t_order ON …", "hash": "…" }],
+      "verification": {
+        "valid": true, "checkedAt": "…", "checkedBy": "server",
+        "fromType": "bigint", "toType": "bigint", "typeCompatible": true,
+        "targetUnique": true, "fromExists": true, "toExists": true, "reasons": []
+      },
+      "approval": { "approvedAt": "…", "approvedBy": "human", "note": null, "verifiedAt": "…" },
       "stats": {
-        "confirmCount": 8, "rejectCount": 0, "lastVerifiedAt": "…",
-        "avgFanout": 1.0, "hitCount": 8,
+        "hitCount": 8, "emptyCount": 0, "inconclusiveCount": 0, "rowsRead": 8,
+        "avgFanout": 1.0, "maxFanout": 1.0, "lastOutcome": "hit",
         "indexed": true, "unique": true, "rowEstimate": 1200,
         "timings": [12, 9, 14, 11, 10], "lastMs": 10, "avgMs": 11.2
       },
@@ -672,12 +686,15 @@ than failing the call — the atomic replace still keeps a torn document off dis
 
 `from` is the side that holds the key (the child table), `to` is the side it points
 at. `source` is `fk` (imported from the catalog by `discover_relations`), `manual`
-(proposed by a person or a model), `inferred`, or `audit_mined`. `status` is
-`pending`, `confirmed`, `trusted`, `stale`, or `rejected`; only `confirmed` and
-`trusted` are followed. `condition` narrows a join the key alone does not express
-(`when status = 'POSTED'`). `history` keeps the last 50 actions. A missing file is
-an empty graph, not an error; a corrupt one is reported rather than reset, because
-resetting would throw away joins somebody confirmed by hand.
+(proposed by a person or a model), `inferred`, `audit_mined`, or `imported`.
+`status` is `candidate`, `verified`, `approved`, `declared`, `stale`, or
+`rejected`; only `approved` and `declared` are followed. `places` holds bounded
+`file:line` references, `evidence` bounded provenance (such as mined SQL
+fragments), `verification` the latest server structural check, and `approval`
+the explicit human sign-off. `condition` narrows a join the key alone does not
+express (`when status = 'POSTED'`). `history` keeps the last 50 actions. A missing
+file is an empty graph, not an error; a corrupt one is reported rather than reset,
+because resetting would throw away joins somebody approved by hand.
 
 `stats` also carries what the edge costs, and every edge is returned with a `cost`
 object holding the same values: `indexed` (is the target column the leading column
@@ -687,8 +704,9 @@ PostgreSQL and openGauss, `information_schema.TABLES.TABLE_ROWS` for MySQL,
 `ALL_TABLES.NUM_ROWS` for Oracle — never a `count(*)`), `timings` (the last
 `cost.timingWindow` measured step durations in milliseconds, five by default),
 `lastMs`, `avgMs`, and `needsConfirm`.
-`propose_relation` and `feedback_relation` fill `indexed` / `rowEstimate` from the
-catalog; every trace adds the step durations it measured to `timings`.
+`propose_relation` fills `indexed` / `rowEstimate` from the catalog; every trace
+records only its own server-observed durations, fanout and row counts. Those
+measurements never promote a relation's status.
 
 ### How `trace_by_key` walks
 
@@ -703,9 +721,10 @@ connect". It starts at one column, then follows graph edges one hop at a time:
 - **Direction.** `from` holds the key, `to` is the row it names. Leaving `from` goes
   `up` to the referenced row; leaving `to` goes `down` to the rows that reference it.
   `both` does each.
-- **Only confirmed edges.** `pending`, `stale`, and `rejected` edges are never
-  walked. A pending edge that would have continued the walk is listed under
-  `pending` with the reason, so a trace that stops early says why.
+- **Only approved or declared edges.** `candidate`, `verified`, `stale`, and
+  `rejected` edges are never walked. Unapproved `candidate` / `verified` edges
+  touching a table the walk read are listed under the compatibility key `pending`
+  as review hints, so a trace that stops early says why.
 - **The value never enters the SQL text.** Every statement binds it (`?` / `%s` /
   `:1`), and `condition.binds` carries the real value; `sql` is safe to log.
 - **Bounded.** `max_depth` is clamped to 1–6, `max_rows_per_table` to 1–200, and a
@@ -787,7 +806,7 @@ and the limits are 50 scenes per datasource and 500 tables per scene.
 
 A scene holds a membership list and nothing else — no edges, ever. The edges its
 members share are read out of the relation graph on every `list_scenes` call and
-returned as `edges` (only `confirmed` or `trusted` joins whose *both* ends are in the
+returned as `edges` (only `approved` or `declared` joins whose *both* ends are in the
 scene, each `{ id, from: { table, column }, to: { table, column }, status }`), with
 `isolated` naming the members no such join reaches. Both fields are derived, so they
 are never written to the scene file, and removing a scene leaves every edge in the
@@ -888,54 +907,61 @@ internal verdict token where a person expects a word.
 
 ### How an edge earns trust
 
-Every edge starts `pending`. `feedback_relation` is how a walk changes that, and
-the verdict decides what happens next:
+Correctness and runtime cost are separate. An edge moves through a small review
+state machine; latency, fanout and scan cost are measurements that gate expensive
+trace steps and never promote a relation.
+
+| Status | Meaning | Walked automatically |
+| ------ | ------- | -------------------- |
+| `candidate` | proposed, mined, or imported; not structurally checked | no |
+| `verified` | passed the server's structural check, waiting for a human decision | no |
+| `approved` | a human explicitly approved a verified join in the review panel | yes |
+| `declared` | the database catalog declares this foreign key | yes |
+| `stale` | verification was invalid or runtime feedback found a failure; approval cleared | no |
+| `rejected` | a human or `irrelevant` feedback blacklisted the join; approval cleared | no |
+
+`verify_relation` is the only path that writes structural verification. The Python
+server reads both endpoint tables from the live catalog and checks that both columns
+exist, that their SQL types are comparable, and that the target column is unique on
+its own (a single-column primary key or unique index; a composite key does not prove
+a one-row target). The result is stored as `verification`. A valid check promotes a
+`candidate`, `stale`, or `verified` edge to `verified`; it never approves the edge.
+An invalid check moves an active or verified edge to `stale` and clears any approval.
+
+`approve` requires a valid server verification and a `verified` status. It records
+`approval` and moves the edge to `approved`. Only the Host review CLI
+(`server/review_cli.py`) may approve, reject or revoke, with a human reviewer
+identity (`host`, `user`, or `human`); MCP callers cannot approve their own
+proposals. A `declared` foreign key is trusted from the catalog without this human
+step and is restored as `declared` when `discover_relations` finds it again.
+
+`feedback_relation` only withdraws trust or records a failed observation:
 
 | Verdict | `reason` | Status becomes | Effect |
 | ------- | -------- | -------------- | ------ |
-| `ok` | — | `confirmed`, or `trusted` once earned | the edge is followed from now on |
-| `too_many` | `wrong_column` / `needs_condition` / `not_unique` | `stale` | stops being followed until fixed |
-| `missing` | — | `stale` | a row that should have been reached was not |
-| `irrelevant` | — | `rejected` | blacklisted; only proposing it again lifts it |
-| `withdrawn` | — | `pending` | takes back a confirmation that was given by mistake |
+| `too_many` | `wrong_column` / `needs_condition` / `not_unique` | `stale` | stops being followed; approval cleared |
+| `missing` | — | `stale` | a row that should have been reached was not; approval cleared |
+| `irrelevant` | — | `rejected` | blacklisted; approval cleared |
+| `withdrawn` | — | `verified` if still structurally valid, else `candidate` | takes back a previous approval or verification |
 
-`trusted` is recomputed on every `ok`, never latched, and needs all four: three
-confirmations **in a row**, an average fanout of 5 or less, and the last few measured
-steps all faster than the slow threshold (`cost.slowMs`, 200ms by default) — at
-least `cost.trustSamples` (three) of them, so an edge nobody timed cannot be trusted.
-An index is a bonus, not a condition: an unindexed column that is genuinely fast
-earns trust all the same. `too_many` and `missing` clear the run of confirmations, so
-the count starts again from zero; `irrelevant` does not — "this edge has nothing to
-do with the value" says nothing about whether the join is right, and it is undone by
-proposing the edge again. `rejectCount` is kept for the history and the panel, not as
-a gate.
+`ok` is refused as a feedback verdict: structural proof comes from
+`verify_relation`, and runtime observations are recorded by the Python tracer
+itself, never supplied by a caller. Runtime feedback does not erase the stored
+catalog verification.
 
-A confirmation given by mistake is undone by `withdrawn`, not by a rejection: the
-edge goes back to `pending`, `confirmCount` starts again from zero so trust has to be
-re-earned by measurements, and the withdrawal is written into the history. The cost
-figures and timings stay — they measured the column, not the decision. An edge that
-is not `confirmed` or `trusted` has nothing to withdraw and answers `400`. On the
-panel every `confirmed`/`trusted` row carries **Withdraw confirmation** next to its
-record, which is the door this verdict opens.
+Trace observations are server-recorded. A `hit` proves rows were returned and
+increments observed hit, fanout and timing counters; an `empty` result is
+inconclusive (the value may simply not exist), as are timeouts. Neither promotes
+status or grants approval. A real schema failure reported by a trace makes a
+`verified`, `approved`, or `declared` edge `stale` and clears approval. The
+`slowMs`, `timingWindow`, and `bigTableRows` values under `settings.json` →
+`cost` decide when a step's cost needs explicit confirmation; they do not decide
+correctness. They are editable on the relation graph page and reread on every
+decision.
 
-Trust is withdrawn when the measurements turn against the edge. When a trace writes
-its timings, a trusted edge whose **majority** of recent samples are over the slow
-threshold drops back to `confirmed` and the change is written into the edge history
-once ("trust withdrawn"). One slow sample among four fast ones is noise and changes
-nothing; a growing fanout does the same thing through the next verdict. `confirmed`
-still walks, but stays visible as something a person vouched for rather than
-something measured.
-
-Three of those thresholds are editable on the relation graph page, together with the
-large-table cut-off (`cost.bigTableRows`, a million rows by default); the fanout cap
-and the "five times the slow threshold" factor stay constants. They live in
-`settings.json` under `cost`, and the Python server re-reads them each time it
-decides, so a change applies to the next trace without a restart.
-
-A `stale` edge returns to `pending` when it is proposed again or when
-`discover_relations` finds its key in the catalog; the next trace then has to earn
-its confirmation back. `set_relation_condition` never changes a status on its own,
-so adding a filter cannot silently re-enable a join that was rejected for a reason.
+`set_relation_condition` withdraws an approved edge back to `verified` when its
+verification is still valid, otherwise to `candidate`, clearing `approval`. A
+`stale` or `rejected` edge is never silently re-enabled by adding a filter.
 
 A condition that names a column the table does not have costs the narrowing, not
 the walk: that step is retried without the condition, reports the statement that
@@ -947,10 +973,13 @@ be worse than losing the filter.
 
 `discover_relations` can only import what the engine declares, and many schemas
 declare nothing. `mine_relations` reads the statements already in `logs/audit.jsonl`
-— every `execute_sql` and `explain_query` line keeps its `sql` — and turns the
-`on`-clause equalities it finds into candidate pairs. No statement is run again and
-no row data is involved: the log is evidence that someone believed the join, which
-is cheaper than asking and weaker than the catalog.
+— every `execute_sql` and `explain_query` line keeps its `sql` — and parses them
+with SQLGlot instead of guessing with regular expressions. It turns positive,
+conjunctive column equalities from explicit `JOIN ... ON` clauses and legacy
+comma-separated `WHERE` joins into candidate pairs. `OR`, `NOT`, non-equality or
+expression predicates, and guessed joins inside derived tables are not treated as
+proof. No statement is run again and no row data is involved: the log is evidence
+that someone wrote a join, which is cheaper than asking and weaker than the catalog.
 
 The statement says the two columns are equal; it does not say which side is the
 parent. That comes from the catalog: the side whose column is a primary key or a
@@ -958,19 +987,75 @@ single-column unique index is the parent (`to`), the other is the child (`from`)
 A column of a **composite** key does not count — in `ledger(account_no, seq)` the
 `account_no` repeats once per `seq`, so it cannot be the one side on its own.
 A pair where neither side looks unique, or where both do, is reported under
-`ambiguous` and **not** imported — the walker follows every confirmed edge, so a
-wrong one is worse than a missing one. Call `propose_relation` for those: it records
-the direction you know.
+`ambiguous` and **not** imported — the walker follows every approved or declared
+edge, so a wrong one is worse than a missing one. Call `propose_relation` for those:
+it records the direction you know. Self-join candidates are retained.
 
-Mined edges arrive `pending` with source `audit_mined`, exactly like a proposal, and
-the walker ignores them until a trace confirms them. A source is never weakened:
-`fk` beats `manual` beats `audit_mined` beats `inferred`, so re-mining cannot
-relabel a declared key, and a hand proposal is not downgraded by a log line.
+Mined edges arrive as `candidate` with source `audit_mined` and bounded SQL
+provenance in `evidence` (and `places` when present). They must pass
+`verify_relation` and then be approved by a human before `trace_by_key` walks them.
+Mining never approves an edge or overrides a human rejection. A source is never
+weakened: `fk` beats `manual` beats `audit_mined` / `imported` beats `inferred`, so
+re-mining cannot relabel a declared key, and a hand proposal is not downgraded by a
+log line. Only statements attributed to this data source are read; lines with no
+datasource attribution are ignored rather than guessed into this graph.
 
-Only statements attributed to this data source are read, plus the lines that named
-none when this source is the default one — those ran against whatever the registry
-calls the default, and attributing them to another graph would invent joins across
-databases.
+### Data profiles: evidence from values
+
+`profile_relations` looks for joins in SQLite and PostgreSQL data without relying
+on declared keys or statement history. It ranks comparable scalar column pairs
+where the parent has a complete single-column primary or unique key, then samples
+at most `rowCap` non-null child values from the head of the column. The sample is
+checked against the parent with bound parameters and strict type comparison; no
+trimming, case folding, numeric coercion or fuzzy matching is performed. LOB,
+JSON, XML, binary, array and unknown types are skipped. It is read-only and never
+approves, verifies or reopens a rejected edge.
+
+Optional `schema`, `tables` (up to 100 explicit tables; implicit scope is capped
+at 100 inspected tables and refuses a truncated schema listing), and `limit`
+narrow the run. `limit` may only lower the configured pair cap. Supported
+options are `datasource`, `schema`, `tables`, `limit`, and `confirm`. A first
+call runs only the shallow sample. Passing `confirm: ["probe_<opaque id>"]`
+runs only the named full probes from a previous result's `needsConfirm`; it does
+not accept `runId`, a column pair, or arbitrary SQL.
+
+Grades describe coverage, not trust: **A** is a complete anti-join over the child
+column with zero orphan rows; **B** is an untruncated shallow sample of at least
+`minSample` distinct rows with no misses and no warning flags; **C** is too few
+rows, an empty sample or an inconclusive query (timeout, budget, permission or
+query error); **D** found at least one missing value or carries `commonDomain`
+or `directionAmbiguous`. `commonDomain` marks a low-distinctiveness sample;
+`directionAmbiguous` means the sampled parent values also occur in the child,
+so the parent/child direction is not established. Grade A–D never promotes an
+edge or grants approval.
+
+The stored profile contains the run id, policy (`strict-v1`), source catalog
+fingerprint, depth, grade, sampling counts, observed counts, coverage, reasons,
+flags, timings, query count and expiry. Raw sampled values, generated SQL and
+bind parameters remain in process memory and are not persisted. Evidence expires
+after `sampleTtlHours` for a shallow sample or `fullTtlDays` for a full check
+and is stored on local edges. A new edge gets source `profiled`; an existing
+edge keeps its source and trust status, including approval. A rejected edge
+stays rejected and is not offered a full check. Profiling writes nothing when
+the caller uses the read-only CLI or inspection mode with `persist=False`.
+
+A full check executes one server-built anti-join and can therefore scan the
+whole child column. Shallow profiling offers it only when the pair would
+otherwise be grade B or C, sampling was truncated or only a sample, no misses or
+flags were found, and at least `minSample` rows were observed. Each offer has an
+opaque one-use `probeId`, estimated parent rows, reason and TTL. Plans are bound
+to the data source and column pair, are held only in process memory (at most
+256; oldest entries are evicted), expire after `confirmTtlSeconds`, and are
+invalidated when the involved tables' catalog fingerprint changes. Claims are
+validated before any plan is consumed. Confirmation never bypasses settings or
+the hard caps.
+
+Budgets live in `settings.json` under `profiling` and are clamped on every run
+by both the Host and Python. Defaults and hard maxima: `maxPairs` 20/20,
+`rowCap` 500/500, `batchSize` 50/50, `budgetMs` 15000/15000, `lowCardMax` 8/100,
+`lowCardPercent` 5/100, `minSample` 20/500, `sampleTtlHours` 24/168,
+`fullTtlDays` 7/30, and `confirmTtlSeconds` 120/300. The `runId` identifies one
+run only; it is neither a confirmation token nor a trust grant.
 
 ### The panel pages
 
@@ -981,34 +1066,44 @@ page in the panel where the statement is yours is the **SQL** tab;
 [Multi-source runs](#multi-source-runs) is its contract.
 
 - **Relations** (data source level) lists the edges of one data source with a
-  status chip, the source (`fk` / `manual` / `inferred` / `audit_mined`) and the
-  counters; filter chips for all / pending / confirmed / stale; the actions each
-  status allows (confirm, reject with a reason, add a condition, re-open, delete);
-  and the confirmation record of an edge that is already confirmed or trusted.
-  Three buttons fill the graph: **Import foreign keys** reads the catalog,
+  status chip, the source (`fk` / `manual` / `inferred` / `audit_mined` /
+  `imported` / `profiled`) and the observation counters; status filters cover all, candidate,
+  verified, approved, declared, stale and rejected. Actions match the state: a
+  candidate can be checked by the server (`verify_relation`) or rejected with a
+  reason; a verified edge can be approved, rejected or withdrawn; an approved or
+  declared edge can have its approval revoked, its condition edited, or be deleted.
+  The record shows the server verification, human approval and any data-profile
+  evidence separately. Four buttons fill the graph: **Import foreign keys** reads
+  the catalog,
   **Mine the log** reads the statements already audited, and **Add a join**
-  records one the catalog does not declare.
+  records one the catalog does not declare. **Profile data** runs a bounded
+  shallow sample; only its pending list's one **Run full check** button sends
+  that plan's `probeId`. Profile results show tested/untested/elapsed counts,
+  grade, misses, warning flags, row cap, coverage and expiry. Sampling, evidence
+  and confirmation are visibly separate from approval.
 - **Trace** takes a value and an optional entry table/column, walks it, and draws the
   walk as a graph — one column per depth, one box per table, one line per join — with
   the picked step read underneath it: the values it was bound to, its rows (open
   already, folded on demand), the edge status, and the points where the chain broke or
-  was truncated. Every step carries the four judgements
-  (`ok` / `too_many` with a reason / `missing` / `irrelevant`), and judging a step
-  feeds the edge that carried it — so the page is also the place where a walk
-  teaches the graph. Edges that were not followed because they are still pending
-  are listed separately, with a pointer back to the Relations page.
+  was truncated. The server records what each step actually observed (hit, empty,
+  timing, fanout); a person can report a failed step as `too_many` with a reason,
+  `missing`, or `irrelevant`, or withdraw a previous approval. Feedback only
+  withdraws trust; it cannot confirm an edge. Unapproved `candidate` / `verified`
+  edges touching the walk are listed separately as hints, with a pointer back to
+  the Relations review page.
 - **Share** exports the relation graph and every scene of one data source into a
   single JSON bundle, and imports a bundle from another machine. A bundle carries
-  no passwords, connection details or result rows — only the joins (endpoints,
-  condition, note and the `file:line` places) and the scenes (tables, stages,
-  business keys, weak links). Import is two-step: **Preview changes** computes the
+  no passwords, connection details, result rows, approvals, verification results
+  or measurements — only the joins (endpoints, condition, note, `file:line`
+  places and sender evidence) and the scenes (tables, stages, business keys, weak
+  links). Import is two-step: **Preview changes** computes the
   plan without writing anything and shows the whole-bundle fingerprint, any joins
   whose condition conflicts with the local one, and keys that point at tables the
   catalogue no longer has; only **Import for real** writes, and it does so
-  atomically across both files. Every imported edge arrives `pending` with
-  `source: "imported"` and its own `importId`, so it still needs three local
-  confirmations before it can be trusted, and **Undo this import** removes exactly
-  the edges and scenes that import added.
+  atomically across both files. Every imported edge arrives as `candidate` with
+  `source: "imported"` and its own `importId`; the receiving server must verify it
+  and a local human must approve it. **Undo this import** removes exactly the
+  edges and scenes that import added.
 
 ### Sharing a graph between machines
 
@@ -1021,14 +1116,14 @@ same pure functions in `server/bundle.py`, so the agent's tool catalog stays at
 its current size. All of the bundle logic lives in `server/bundle.py`:
 
 - `export_bundle(relations, scenes, datasource)` is pure: it copies only the
-  allow-listed fields — including each edge's `status` — but drops every counter,
-  history and source, and adds a whole-bundle fingerprint — the SHA-1, first 12
-  hex characters, of every `table.column` endpoint sorted and case-folded. That
+  allow-listed join identity and description fields plus sender `evidence` and
+  `places`, and adds a whole-bundle fingerprint — the SHA-1, first 12 hex
+  characters, of every `table.column` endpoint sorted and case-folded. That
   fingerprint is a hint about whether two bundles describe the same schema; it is
-  never an identity. The exported `status` travels only as a **hint** for the
-  reader; it is never copied into the local graph as trust.
+  never an identity. Status, source, approvals, verification results, observations
+  and measurements never leave the exporting machine.
 - `import_bundle(...)` is also pure and returns the *plan* — `imported`,
-  `updated`, `skipped`, `conflicts`, `unknown`, stale keys, the `downgraded` list,
+  `updated`, `skipped`, `conflicts`, `unknown`, stale keys,
   `sceneConflicts`, `scenes` (how many scenes it would actually **write**), the
   fingerprint and whether it matches
   the local graph — plus the two documents
@@ -1049,48 +1144,23 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   Skipping rather than overwriting is what keeps the undo honest: an overwrite
   would make **Undo this import** delete a scene that predates the import.
 
-  **Trust is never inherited; a confirmation is only a reference.** Status is
-  decided by the local catalog first, then the sender's hint: an endpoint missing
-  from the cached table/column catalog, an incompatible column type, or no catalog
-  to check at all forces the edge to `pending` (a missing table or column is also
-  marked `stale`) regardless of what the sender claimed. Only when the catalog
-  agrees does a sender `confirmed`/`trusted` become local `confirmed` — never
-  `trusted` — with `confirmCount` reset to zero; a sender `pending` stays
-  `pending`. Each edge lowered to pending carries a `downgradeReason`
-  (`missing_table`, `missing_column`, `type_incompatible`, `not_checked`,
-  `ambiguous_schema`, or
-  `pending_all` when the reader chose the "make everything pending" toggle, or
-  `stale_cache` when the cached directory is old), and is listed in `downgraded`.
-  The preview reads **only** the locally cached catalog (`store.load_catalog`);
-  it opens no connection and queries no data. With no cache it reports
-  `catalogHint` and imports everything pending. The toggle `respectStatus=False`
-  forces every edge pending.
+  **Trust is never inherited.** An imported join always arrives as a
+  `candidate` with `source: "imported"` and a fresh `importId`; the sender's
+  approvals, verification, observations and status are not in the bundle and
+  cannot be forged into the plan. The one exception is a condition that conflicts
+  with a local join: it is reported under `conflicts` and never overwritten.
+  Imported `evidence` and `places` are bounded sender provenance. The receiving
+  server must resolve the endpoints against its own live catalog with
+  `verify_relation`, and a local human must explicitly approve the result before
+  `trace_by_key` can follow it.
 
-  **Known-unknown is not missing.** A table the cache never managed to read is
-  not a table that does not exist, so when a refresh left an endpoint unread the
-  edge is lowered with `not_checked` rather than `missing_table`; only a table
-  the refresh looked for and could not find under any case variant is
-  `missing_table`. The plan reports every unreachable table in
-  `catalogNotChecked`, apart from `downgraded`.
-
-  **The column exists, just not here.** When the configured schema has the
-  endpoint's table but not the column, the edge is still lowered to `pending`, and
-  the reason is `column_in_other_schema` with a `detail` naming the cached schema
-  that does hold it. The answer keeps coming from the configured schema — the
-  import does not switch schemas on its own, because a column with the right name
-  in another schema is a hint for a person, not a join. If no cached schema holds
-  the column the reason is plain `missing_column`.
-
-  **One table, several schemas.** The cache file is keyed by data source *and*
-  schema (`<source>.json` for the schema-free key, `<source>__<schema>.json`
-  otherwise), so one source can be cached per schema. The preview looks in the
-  configured schema first and then in every other schema cached for that source:
-  a table found in a fallback schema still resolves, and the plan names the
-  schema that answered in `catalogSchema`. If two cached schemas disagree about
-  the type of the same column the edge is lowered with `ambiguous_schema` instead
-  of guessing — a disagreement means no cached type can be trusted for that
-  column. A cache only ever claims the columns it read itself; two schemas are
-  never merged into one table view.
+  **An import is not a catalog refresh and cannot make an edge stale.** Bundle
+  preview and import read only the local relation graph and scenes; they do not
+  open a database connection or query cached table metadata. Tables absent from
+  the local cache are reported under `unknown` as a review hint, not deleted or
+  marked `stale` automatically. Separately, the Share page's refresh button reads
+  metadata for the tables a pasted bundle mentions and reports what it could
+  check; that result does not approve, downgrade or walk anything.
 
   The cache is filled as a side effect of the catalog tools (`list_tables`,
   `describe_table`, `discover_relations`), each stamping only the tables *it*
@@ -1101,12 +1171,9 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   variants an engine may insist on (Oracle upper case, GaussDB lower case), with
   no table ceiling; it reports `checked`, `missing` and `notChecked` separately,
   where `notChecked` means timed out, past the run's deadline, or otherwise
-  failed. Tables are read in order of how much the bundle trusts them: endpoints
-  of `confirmed`/`trusted` edges first, then scene members, then endpoints of
-  `pending` edges, each table once however many edges name it — so when the
-  deadline runs out it is the least trusted tables that go unread, never a mixed
-  selection from every rank. The Share page shows all three counts and the schema
-  that was read.
+  failed. Tables are read once each, in bundle order, and the Share page shows all
+  three counts and the schema that was read. The refresh does not assign trust:
+  verification happens later against the live catalog through `verify_relation`.
   A refresh is bounded twice: one table may take 5 seconds and the whole run 60
   seconds by default, both editable on the Tools page, in the card they share with
   the connection deadline and the retry pause (they live in
@@ -1129,10 +1196,9 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   cannot make an old table look fresh. A table's staleness is judged by its own
   stamp, falling back to the file-level `savedAt` for a cache written before
   per-table stamps existed. A cache older than seven days (or one with no
-  timestamp) is treated as stale: the preview still works and can still be
-  applied, but it reports `catalogStale`, says how old the cache is, and lowers
-  every status-lifted edge with reason `stale_cache`. The cache is local metadata
-  only: it is never exported in a bundle and never contains row values.
+  timestamp) is treated as stale metadata and reported for the refresh hint. It
+  never silently changes an edge's status. The cache is local metadata only: it
+  is never exported in a bundle and never contains row values.
 
   A cache write that fails never fails the metadata read that triggered it, so
   the failure is recorded rather than swallowed: `catalog-health.json` in the

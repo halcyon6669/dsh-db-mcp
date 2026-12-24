@@ -57,7 +57,20 @@ function sandbox() {
   const dir = mkdtempSync(join(tmpdir(), 'dbmcp-ui-'))
   const runtime = join(dir, 'runtime')
   mkdirSync(runtime, { recursive: true })
-  return { dir, runtime, remove: () => rmSync(dir, { recursive: true, force: true }) }
+  /* The page starts the bundled MCP child on first use, just like a real
+     runtime does. Point every sandbox at the interpreter with the server's
+     drivers so these tests never depend on whichever Python happens to be on
+     PATH, and unlink the junction before deleting the sandbox. */
+  const venv = linkVenv(runtime)
+  return {
+    dir,
+    runtime,
+    venv,
+    remove: () => {
+      if (venv) venv.remove()
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
 }
 
 /**
@@ -1490,7 +1503,7 @@ async function main() {
         JSON.stringify({ allowWrite: false, catalog: { connectTimeoutMs: 2000, connectCooldownMs: 60_000 } }),
         'utf8',
       )
-      venv = linkVenv(box.runtime)
+      venv = box.venv
       if (!venv && process.env.DB_MCP_TEST_STRICT === '1') {
         /* CI installs the runtime venv on purpose. If it is missing here, the
            case would quietly pass by not running — exactly the green green that

@@ -8,8 +8,8 @@ files in the exact shape 1.1.0 produced (taken from the 1.1.0 release commit) an
 checks that:
 
 * both files load without error and keep every edge and scene;
-* an old ``trusted`` edge is not silently demoted just because it has no timings,
-  and an old ``confirmed`` edge is not promoted without the new evidence;
+* an old ``trusted`` or ``confirmed`` edge migrates to ``verified``, never to
+  human ``approved``, and keeps its measured timing history empty until observed;
 * the missing fields get sane defaults — empty timings, no ``needsConfirm``, empty
   stages/aliases/weakMatch, and no input alias — so the panel renders them
   rather than crashing on ``undefined``.
@@ -147,30 +147,32 @@ class UpgradeFrom110(unittest.TestCase):
         self.assertEqual(len(doc["edges"]), 2)
         self.assertEqual({edge["id"] for edge in doc["edges"]}, {"e_trusted", "e_confirmed"})
 
-    def test_an_old_trusted_edge_is_not_demoted_just_by_loading(self):
+    def test_an_old_trusted_edge_migrates_to_verified_never_approved(self):
         self._relations_file()
         doc = relations.load(self.profile)
         trusted = next(edge for edge in doc["edges"] if edge["id"] == "e_trusted")
-        self.assertEqual(trusted["status"], "trusted")
+        self.assertEqual(trusted["status"], "verified")
+        self.assertEqual(trusted["stats"]["legacyStatus"], "trusted")
+        self.assertIsNone(trusted["approval"])
+        self.assertIsNone(trusted["verification"])
 
-        # The new withdrawal rule needs a majority of *measured* slow samples.
-        # With no timings at all there is nothing to withdraw on, so a trace that
-        # happens to walk it cannot strip the badge on day one.
+        # Legacy stats are not server verification or human approval, and timing
+        # observations alone never change the status.
         stats = trusted["stats"]
         self.assertEqual(relations._samples(stats), [])
         self.assertFalse(relations.mostly_slow(stats))
         self.assertEqual(relations.note_timings(self.profile, {"e_trusted": 12}), 1)
         again = relations.load(self.profile)
         still = next(edge for edge in again["edges"] if edge["id"] == "e_trusted")
-        self.assertEqual(still["status"], "trusted", "a fast sample must not demote it")
+        self.assertEqual(still["status"], "verified", "a fast sample must not promote or demote it")
 
-    def test_an_old_confirmed_edge_is_not_promoted_without_new_evidence(self):
+    def test_an_old_confirmed_edge_is_not_promoted_to_approved(self):
         self._relations_file()
         doc = relations.load(self.profile)
         confirmed = next(edge for edge in doc["edges"] if edge["id"] == "e_confirmed")
-        # Three confirmations used to be enough; now timing samples are required
-        # too, so the old stats alone must not silently mint a trusted edge.
-        self.assertFalse(relations._earns_trust(confirmed["stats"]))
+        self.assertEqual(confirmed["status"], "verified")
+        self.assertEqual(confirmed["stats"]["legacyStatus"], "confirmed")
+        self.assertIsNone(confirmed["approval"])
 
     def test_missing_cost_fields_get_sane_defaults(self):
         self._relations_file()

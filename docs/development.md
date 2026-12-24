@@ -25,8 +25,9 @@ server/engines.py   per-engine connect / introspect / query / DDL
 server/store.py     reads the registry written by the Host
 server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
 server/relations.py the relation graph: edges, discovery, proposals, conditions
+server/review_cli.py the human approval / withdrawal command line
 server/scenes.py    saved table sets, stages, aliases and the alias preview
-server/tracing.py   the trace walker over confirmed and trusted edges
+server/tracing.py   the trace walker over approved and declared edges
 server/mining.py    joins mined out of the audit log
 server/audit.py     reads and appends logs/audit.jsonl
 server/bundle.py    the shareable relation-graph bundle: export, preview, import

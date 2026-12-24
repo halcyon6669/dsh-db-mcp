@@ -2331,11 +2331,18 @@ def _sqlite_indexes(cursor, table: str) -> list[dict]:
     for row in listing:
         name = row[1]
         cursor.execute(f"PRAGMA index_info({_quote('sqlite', name)})")
+        columns = [item[2] for item in cursor.fetchall()]
+        expression = any(column is None for column in columns)
+        partial = bool(row[4]) if len(row) > 4 else False
         indexes.append(
             {
                 "name": name,
-                "columns": [item[2] for item in cursor.fetchall()],
+                "columns": columns,
                 "unique": bool(row[2]),
+                "complete": bool(columns) and not expression and not partial,
+                "partial": partial,
+                "expression": expression,
+                "enabled": True,
             }
         )
     return indexes
@@ -2370,14 +2377,24 @@ def _pg_indexes(cursor, table: str, owner: str) -> list[dict]:
         "select indexname, indexdef from pg_indexes where schemaname = %s and tablename = %s order by indexname",
         (owner, table),
     )
-    return [
-        {
-            "name": name,
-            "columns": _index_columns(definition),
-            "unique": str(definition or "").upper().startswith("CREATE UNIQUE"),
-        }
-        for name, definition in cursor.fetchall()
-    ]
+    indexes: list[dict] = []
+    for name, definition in cursor.fetchall():
+        text = str(definition or "")
+        columns = _index_columns(text)
+        expression = any(not column.replace("_", "a").replace("$", "a").isalnum() for column in columns)
+        partial = " WHERE " in f" {text.upper()} "
+        indexes.append(
+            {
+                "name": name,
+                "columns": columns,
+                "unique": text.upper().startswith("CREATE UNIQUE"),
+                "complete": bool(columns) and not expression and not partial,
+                "partial": partial,
+                "expression": expression,
+                "enabled": True,
+            }
+        )
+    return indexes
 
 
 def _pg_comments(cursor, table: str, owner: str) -> tuple[str | None, dict[str, str]]:
@@ -2428,18 +2445,41 @@ def _mysql_foreign_keys(cursor, table: str, owner: str) -> list[dict]:
 
 
 def _mysql_indexes(cursor, table: str, owner: str) -> list[dict]:
-    cursor.execute(
-        "select index_name, non_unique, column_name from information_schema.statistics "
-        "where table_schema = %s and table_name = %s order by index_name, seq_in_index",
-        (owner, table),
-    )
+    try:
+        cursor.execute(
+            "select index_name, non_unique, column_name, sub_part, expression "
+            "from information_schema.statistics "
+            "where table_schema = %s and table_name = %s order by index_name, seq_in_index",
+            (owner, table),
+        )
+    except Exception:  # noqa: BLE001 - expression is MySQL 8 only
+        cursor.execute(
+            "select index_name, non_unique, column_name, sub_part, null "
+            "from information_schema.statistics "
+            "where table_schema = %s and table_name = %s order by index_name, seq_in_index",
+            (owner, table),
+        )
     grouped: dict[str, dict] = {}
-    for name, non_unique, column in cursor.fetchall():
+    for name, non_unique, column, sub_part, expression in cursor.fetchall():
         entry = grouped.setdefault(
             str(name),
-            {"name": str(name), "columns": [], "unique": not int(non_unique or 0)},
+            {
+                "name": str(name),
+                "columns": [],
+                "unique": not int(non_unique or 0),
+                "complete": True,
+                "partial": False,
+                "expression": False,
+                "enabled": True,
+            },
         )
-        entry["columns"].append(column)
+        entry["columns"].append(column if column is not None else str(expression or ""))
+        if column is None and expression:
+            entry["expression"] = True
+        if sub_part is not None:
+            entry["partial"] = True
+    for entry in grouped.values():
+        entry["complete"] = bool(entry["columns"]) and not entry["partial"] and not entry["expression"]
     return list(grouped.values())
 
 
@@ -2487,20 +2527,43 @@ def _oracle_foreign_keys(cursor, table: str, owner: str) -> list[dict]:
 
 def _oracle_indexes(cursor, table: str, owner: str) -> list[dict]:
     cursor.execute(
-        "select i.index_name, i.uniqueness, c.column_name "
+        "select i.index_name, i.uniqueness, c.column_name, i.status, i.index_type, i.visibility "
         "from all_indexes i join all_ind_columns c "
         "  on c.index_owner = i.owner and c.index_name = i.index_name "
         "where i.table_owner = :1 and i.table_name = :2 order by i.index_name, c.column_position",
         [owner, table],
     )
     grouped: dict[str, dict] = {}
-    for name, uniqueness, column in cursor.fetchall():
+    for name, uniqueness, column, status, index_type, visibility in cursor.fetchall():
         entry = grouped.setdefault(
             str(name),
-            {"name": str(name), "columns": [], "unique": str(uniqueness).upper() == "UNIQUE"},
+            {
+                "name": str(name),
+                "columns": [],
+                "unique": str(uniqueness).upper() == "UNIQUE",
+                "complete": True,
+                "partial": False,
+                "expression": False,
+                "enabled": str(status).upper() == "VALID" and str(visibility).upper() != "INVISIBLE",
+            },
         )
         entry["columns"].append(column)
+        if column is None or "FUNCTION-BASED" in str(index_type).upper():
+            entry["expression"] = True
+    for entry in grouped.values():
+        entry["complete"] = bool(entry["columns"]) and not entry["expression"]
     return list(grouped.values())
+
+
+def usable_index(index: dict) -> bool:
+    """Whether an index is a whole, enabled, non-partial key on plain columns."""
+    return (
+        bool(index)
+        and index.get("complete", True) is True
+        and index.get("enabled", True) is True
+        and not index.get("partial", False)
+        and not index.get("expression", False)
+    )
 
 
 def _oracle_comments(cursor, table: str, owner: str) -> tuple[str | None, dict[str, str]]:
@@ -2784,6 +2847,8 @@ def column_cost(profile: dict, connection, table: str, column: str, schema: str 
     indexed = wanted in [str(name).casefold() for name in info.get("primaryKey") or []]
     if not indexed:
         for index in info.get("indexes") or []:
+            if not usable_index(index):
+                continue
             columns = [str(part).casefold() for part in index.get("columns") or []]
             if columns and columns[0] == wanted:
                 indexed = True
@@ -2804,6 +2869,8 @@ def indexed_columns(profile: dict, connection, table: str, schema: str | None = 
         return set()
     covered: set[str] = {name for name in (info.get("primaryKey") or [])}
     for index in info.get("indexes") or []:
+        if not usable_index(index):
+            continue
         for name in index.get("columns") or []:
             covered.add(name)
     return {name for name in covered if name}
@@ -3700,4 +3767,3 @@ def explain_query(profile: dict, connection, sql: str) -> dict:
     finally:
         cursor.close()
     return {"sql": statement, "plan": plan}
-

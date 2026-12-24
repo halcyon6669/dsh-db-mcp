@@ -60,8 +60,8 @@ try {
   check('initialize handshake', client.serverInfo !== null, JSON.stringify(client.serverInfo))
   const names = client.tools.map((tool) => tool.name).sort()
   check(
-    'twenty-one tools listed',
-    names.length === 21 && names.includes('test_connection') && names.includes('get_ddl'),
+    'twenty-three tools listed',
+    names.length === 23 && names.includes('test_connection') && names.includes('get_ddl') && names.includes('verify_relation') && names.includes('profile_relations'),
     names.join(', '),
   )
   check(
@@ -73,6 +73,8 @@ try {
       'list_tables',
       'list_edges',
       'propose_relation',
+      'verify_relation',
+      'profile_relations',
       'discover_relations',
       'mine_relations',
       'trace_by_key',
@@ -141,9 +143,10 @@ try {
       (/\/bundle\/preview/.test(hostSource) && /op:\s*isPreview\s*\?\s*["']preview["']/.test(hostSource)),
   )
   check(
-    'the bundle routes forward the status toggle and the preview revision',
-    /respectStatus: payload\.respectStatus !== false/.test(hostSource) &&
-      /expectedRevision: payload\.expectedRevision/.test(hostSource),
+    'the bundle routes forward the preview revision and no sender trust toggle',
+    !/respectStatus/.test(hostSource) &&
+      /expectedRevision: payload\.expectedRevision/.test(hostSource) &&
+      /callBundleCli\(\{[\s\S]{0,240}op: isPreview \? "preview" : "import",[\s\S]{0,240}expectedRevision: payload\.expectedRevision/.test(hostSource),
   )
 
   const sources = await client.callTool('list_datasources', {})

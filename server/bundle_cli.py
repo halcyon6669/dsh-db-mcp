@@ -34,11 +34,8 @@ import store
 def _wanted_tables(payload: dict) -> list:
     """The tables a bundle actually mentions, most trustworthy first.
 
-    Edge endpoints come before scene members, and an edge whose status is
-    ``confirmed``/``trusted`` comes before a ``pending`` one. That order is what a
-    limited budget should spend itself on: a confirmed join is the one a reader
-    will act on, while a pending edge is a guess the sender has not checked. A
-    scene member sits in between — someone wrote it down on purpose.
+    Edge endpoints come before scene members. Old bundles may carry a sender
+    status hint; it affects read order only and is never copied into local trust.
 
     Reading "the first 500 tables" answered a question nobody asked and left the
     rest of a real schema silently unknown; this reads what is needed and nothing
@@ -55,7 +52,7 @@ def _wanted_tables(payload: dict) -> list:
         order.append(text)
 
     edges = payload.get("edges") if isinstance(payload, dict) else None
-    trusted = {"confirmed", "trusted"}
+    trusted = {"approved", "verified", "declared", "confirmed", "trusted"}
     edge_items = [edge for edge in (edges if isinstance(edges, list) else []) if isinstance(edge, dict)]
 
     def add_edges(want_trusted: bool) -> None:
@@ -451,18 +448,8 @@ def run(command: dict) -> dict:
             ),
         }
 
-    # The cached catalog is read only: no connection is opened, no data queried.
-    # When it is absent the resolver reports "not checked" and imports pending.
-    preferred = command.get("schema")
-    if not isinstance(preferred, str) or not preferred.strip():
-        preferred = store.catalog_schema(profile)
-    catalog = store.load_catalog(profile, preferred)
-    schemas = {
-        name: store.load_catalog(profile, name)
-        for name in store.catalog_schemas(profile)
-        if name and name != preferred
-    }
-    respect_status = command.get("respectStatus") is not False
+    # Preview, import and undo are pure file transformations. No database
+    # connection is opened and no sender status is consulted.
     expected_revision = command.get("expectedRevision")
 
     if op == "preview":
@@ -470,11 +457,7 @@ def run(command: dict) -> dict:
         plan = bundle.import_bundle(
             profile,
             payload,
-            catalog=catalog,
-            respect_status=respect_status,
             expected_revision=expected_revision,
-            schemas=schemas,
-            preferred_schema=preferred,
         )
         # The documents are large and private; the panel only needs the counts
         # and the conflicts to ask for a decision.
@@ -489,11 +472,7 @@ def run(command: dict) -> dict:
         result = bundle.import_bundle(
             profile,
             payload,
-            catalog=catalog,
-            respect_status=respect_status,
             expected_revision=expected_revision,
-            schemas=schemas,
-            preferred_schema=preferred,
         )
         if result.get("stalePreview"):
             return _fail(

@@ -162,14 +162,16 @@ for real before you commit the source.
 | `mcp__db__describe_table` | columns, types, nullability, primary key, plus indexes, comments and a size estimate |
 | `mcp__db__list_edges` | the relation graph: what joins what, with each edge's status and counts |
 | `mcp__db__propose_relation` | record a join the catalog does not declare |
+| `mcp__db__verify_relation` | check a candidate's columns, comparable types and single-column unique target against the live catalog |
 | `mcp__db__discover_relations` | import the declared foreign keys into the graph |
 | `mcp__db__mine_relations` | mine joins out of the statements already in the audit log |
-| `mcp__db__trace_by_key` | find where a value lives and which confirmed joins carry it across tables |
+| `mcp__db__profile_relations` | rank column pairs and sample/bounded-check values for join evidence; full probes require an explicit `probeId` confirmation and never change trust |
+| `mcp__db__trace_by_key` | find where a value lives and which approved or declared joins carry it across tables |
 | `mcp__db__list_scenes` | the scenes of a source: named sets of tables a trace may stay inside |
 | `mcp__db__save_scene` | create or update a scene |
 | `mcp__db__delete_scene` | remove a scene — the relation graph keeps every edge |
 | `mcp__db__preview_aliases` | trial-run a scene's business keys against the live catalog before saving |
-| `mcp__db__feedback_relation` | confirm, reject or retire a join after a trace step |
+| `mcp__db__feedback_relation` | report a failed join: withdraw trust, mark it stale or reject it |
 | `mcp__db__set_relation_condition` | attach the extra predicate a join needs to be true |
 | `mcp__db__delete_edge` | remove one edge from the graph for good |
 | `mcp__db__sample_rows` | a few rows of a table |
@@ -202,29 +204,35 @@ text the model sees is bounded.
 
 The catalog knows the foreign keys someone declared. Real databases often do not
 declare them, or declare them somewhere a login cannot read — so "what joins what"
-is kept as a graph you can correct. `discover_relations` imports the declared keys;
-`mine_relations` mines the joins out of statements the audit log already holds, and
-`propose_relation` adds a join by hand for the schemas that declare nothing. Every edge
-carries a status, and `trace_by_key` only walks the ones you have confirmed, so a
-guess never silently becomes a fact.
+is kept as a graph you can correct. `discover_relations` imports the declared keys as
+walkable `declared` edges. `mine_relations` extracts suggestions from audited SQL with
+SQLGlot, and `propose_relation` records a model-found join as a `candidate`; neither
+grants trust. `verify_relation` checks a candidate against the live catalog — both
+columns exist, their types are comparable, and the target is a single-column primary
+or unique key — and records the result as `verified` or `stale`. Only a human can
+approve a verified edge in the review panel. `trace_by_key` walks only `approved` and
+`declared` edges, so a suggestion never silently becomes a fact. Runtime traces record
+their own bounded observations; client-supplied counts cannot manufacture trust, and
+`feedback_relation` can only withdraw it.
 
-The **Relations** tab shows that graph per data source: the join path, a status chip,
-where the edge came from, how many times it was confirmed, whether the target column
-is indexed, and what a step through it costs on average. Pending edges can be
-confirmed, rejected with a reason, or given a condition; a stale edge shows what
-failed and offers a re-check; a rejected edge can be re-opened. Confirmed and trusted
-edges keep their confirmation record, so nothing is a black box. Two buttons fill
-the graph: **Import foreign keys** reads the catalog, **Mine the log** reads the
-statements already audited. A **Cost thresholds** card under the graph sets what a
-step may cost — the slow-step cut-off, how many timings the window keeps, how many
-samples trust needs, and what counts as a large table — so the rules that award trust
-are yours to tune instead of constants you have to read in the source.
+The **Relations** tab shows that graph per data source: the join path, a status chip
+(`candidate`, `verified`, `approved`, `declared`, `stale` or `rejected`), where the
+edge came from, provenance and verification evidence, whether the target column is
+indexed, and scan cost. A human can approve a verified candidate, reject it with a
+reason, revoke an approval or edit its condition. A stale edge shows why it failed so
+it can be fixed and checked again; a rejected edge stays on the blacklist until an
+explicit new proposal. Editing a condition or server-detected schema failure withdraws
+approval, so the edge needs a fresh human decision. Two buttons fill the graph:
+**Import foreign keys** reads the catalog, **Mine the log** reads the statements
+already audited. The scan-cost card sets the slow-step cut-off, timing window and
+large-table threshold that guard expensive scans; these numbers never award trust.
 
-The **Trace** tab takes one value and shows the walk: each step's table, condition,
+The **Trace** tab takes one value and shows the walk across approved and declared joins: each step's table, condition,
 row count, how long it took, a few sample cells, and the edge that carried it there.
 Steps where the chain broke, was capped, or produced a warning are marked as such,
-and every step can be judged right / too many (with a reason) / missing / unrelated —
-which feeds the edge behind it. The walk is read as a **graph**: one column per
+and a failing step can be reported as too many (with a reason), missing or unrelated —
+which withdraws trust in the edge behind it. Positive runtime hits are recorded as
+observations, not as structural proof or approval. The walk is read as a **graph**: one column per
 depth, left to right, one box per table the walk reached, and every join drawn as a
 line labelled with the pair of columns it compares — so the shape of the walk is the
 whole view instead of a picture next to a list. Clicking a box reads that step
@@ -259,8 +267,9 @@ So the package ships a skill for it, **`db-relations-from-code`**, in `skills/`.
 the reading list: find the joins in the application (MyBatis mappings, JPA entities,
 hand-written DAOs, a `WHERE a.x = b.y`), prove each candidate against the data with an
 orphan count before proposing it, qualify both ends so a duplicate table name cannot
-resolve to the wrong schema, and drive `propose_relation` + `feedback_relation` until
-the edges are `trusted` rather than left `pending`.
+resolve to the wrong schema, then call `verify_relation` and give the human reviewer
+the evidence needed to approve the verified edge in the relation panel. It also
+explains how failing traces withdraw trust instead of confirming joins.
 
 Installing the plugin is all it takes — no second copy to keep in sync. The body stays
 in this package and is read from there on every invocation, and a copy you keep yourself
@@ -271,7 +280,7 @@ client) the provider is simply not registered and everything else still works. S
 
 ## Trace by value, and scenes
 
-The **Trace** tab starts from one value and walks confirmed joins; the **Scenes** tab
+The **Trace** tab starts from one value and walks approved and declared joins; the **Scenes** tab
 holds named sets of tables that narrow that walk to one business process. See the
 [guide's Scenes section](docs/guide.md#scenes) for the panel workflow, and the
 [reference's `trace_by_key` contract](docs/reference.md#how-tracebykey-walks) and

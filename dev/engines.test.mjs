@@ -29,6 +29,7 @@ const testFiles = [
   join(packageDir, 'dev', 'aggregate.test.py'),
   join(packageDir, 'dev', 'writes.test.py'),
   join(packageDir, 'dev', 'relations.test.py'),
+  join(packageDir, 'dev', 'profiling.test.py'),
   join(packageDir, 'dev', 'trace.test.py'),
   join(packageDir, 'dev', 'mining.test.py'),
   join(packageDir, 'dev', 'scenes.test.py'),

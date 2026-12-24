@@ -4,6 +4,7 @@
  */
 import { createServer } from 'node:http'
 import { mkdtemp, rm, readFile, writeFile, mkdir, readdir, unlink, utimes } from 'node:fs/promises'
+import { existsSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 
@@ -11,6 +12,7 @@ import { createHost } from '../src/host.js'
 import { auditOk, withoutManualPress } from '../src/tools.js'
 
 import { listenForFetch } from './port.mjs'
+import { resolveTestPython } from './python.mjs'
 
 let passed = 0
 let failed = 0
@@ -515,7 +517,7 @@ try {
   const recovered = await post('/settings', { allowWrite: false })
   check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
   const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
-  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,auditRetentionSegments,catalog,cost,disabledTools,httpEnabled,httpPort,limits,statementTimeoutMs,textPolicy,updatedAt', Object.keys(rewritten).join(','))
+  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,auditRetentionSegments,catalog,cost,disabledTools,httpEnabled,httpPort,limits,profiling,statementTimeoutMs,textPolicy,updatedAt', Object.keys(rewritten).join(','))
   check(
     'a corrupt file is not resurrected with a partial section',
     rewritten.limits && rewritten.cost && rewritten.catalog && typeof rewritten.httpPort === 'number',
@@ -890,6 +892,18 @@ try {
   }
 
   /* ---- HTTP endpoint and outside clients ---- */
+  /* The HTTP endpoint and the MCP bridge use the runtime's own venv. Link the
+     interpreter with the server drivers into this throwaway runtime now, after
+     the missing-venv diagnostic above, so the test does not accidentally probe
+     whichever `python` happens to be on PATH. */
+  const testPython = resolveTestPython()
+  if (testPython && /\.venv[\\/]/.test(testPython.python)) {
+    try {
+      symlinkSync(dirname(dirname(testPython.python)), join(dir, '.venv'), 'junction')
+    } catch {
+      /* unavailable venv link; the checks below report the real child failure */
+    }
+  }
   // The endpoint only auto-starts inside a live plugin, so a bare host reports
   // its configured port and a null URL until something starts it.
   const http = await get('/http/status')
@@ -1168,25 +1182,24 @@ try {
     JSON.stringify(clamped.body?.limits),
   )
 
-  /* The four cost thresholds are the same kind of setting as the row limits:
+  /* The three cost thresholds are the same kind of setting as the row limits:
      written by the panel, read by the Python side out of the same file. */
   const costDefaults = await get('/tools')
   check(
-    'the tool list carries the four cost thresholds',
+    'the tool list carries the three cost thresholds',
     costDefaults.body?.cost?.slowMs === 200 &&
       costDefaults.body?.cost?.timingWindow === 5 &&
-      costDefaults.body?.cost?.trustSamples === 3 &&
-      costDefaults.body?.cost?.bigTableRows === 1000000,
+      costDefaults.body?.cost?.bigTableRows === 1000000 &&
+      !('trustSamples' in (costDefaults.body?.cost || {})),
     JSON.stringify(costDefaults.body?.cost),
   )
 
-  await post('/settings', { cost: { slowMs: 50, timingWindow: 9, trustSamples: 4, bigTableRows: 5000 } })
+  await post('/settings', { cost: { slowMs: 50, timingWindow: 9, bigTableRows: 5000 } })
   const savedCost = await get('/tools')
   check(
     'cost thresholds are saved',
     savedCost.body?.cost?.slowMs === 50 &&
       savedCost.body?.cost?.timingWindow === 9 &&
-      savedCost.body?.cost?.trustSamples === 4 &&
       savedCost.body?.cost?.bigTableRows === 5000,
     JSON.stringify(savedCost.body?.cost),
   )
@@ -1197,13 +1210,12 @@ try {
     JSON.stringify(costOnDisk?.cost),
   )
 
-  await post('/settings', { cost: { slowMs: 0, timingWindow: 999, trustSamples: 'x', bigTableRows: true } })
+  await post('/settings', { cost: { slowMs: 0, timingWindow: 999, bigTableRows: true } })
   const clampedCost = await get('/tools')
   check(
     'out of range cost thresholds fall back to the defaults',
     clampedCost.body?.cost?.slowMs === 200 &&
       clampedCost.body?.cost?.timingWindow === 5 &&
-      clampedCost.body?.cost?.trustSamples === 3 &&
       clampedCost.body?.cost?.bigTableRows === 1000000,
     JSON.stringify(clampedCost.body?.cost),
   )
@@ -1211,7 +1223,7 @@ try {
   await post('/settings', { cost: { slowMs: 50 } })
   const partialCost = await get('/tools')
   check(
-    'a partial cost patch keeps the other three',
+    'a partial cost patch keeps the other two',
     partialCost.body?.cost?.slowMs === 50 && partialCost.body?.cost?.timingWindow === 5,
     JSON.stringify(partialCost.body?.cost),
   )
@@ -1299,6 +1311,11 @@ try {
     ['POST', '/relations/condition'],
     ['POST', '/relations/delete'],
     ['POST', '/relations/mine'],
+    ['POST', '/relations/verify'],
+    ['POST', '/relations/profile'],
+    ['POST', '/relations/approve'],
+    ['POST', '/relations/reject'],
+    ['POST', '/relations/revoke'],
     ['POST', '/scenes/save'],
     ['POST', '/scenes/delete'],
     ['POST', '/trace'],
@@ -1701,6 +1718,13 @@ try {
   await post('/http/stop', {}).catch(() => {})
   await new Promise((resolve) => server.close(resolve))
   await host.dispose?.().catch(() => {})
+  if (existsSync(join(dir, '.venv'))) {
+    try {
+      unlinkSync(join(dir, '.venv'))
+    } catch {
+      /* junction already removed */
+    }
+  }
   await rm(dir, { recursive: true, force: true })
 }
 

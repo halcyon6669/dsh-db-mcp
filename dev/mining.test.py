@@ -90,8 +90,14 @@ class ConservativeParsing(unittest.TestCase):
             [{("t_trans", "order_id"), ("t_order", "id")}],
         )
 
-    def test_a_self_join_does_not_become_an_edge(self):
-        self.assertEqual(mine("select * from t_node a join t_node b on b.parent_id = a.id"), [])
+    def test_a_self_join_is_a_candidate_for_catalog_orientation(self):
+        # The same table on both sides is how a parent_id hierarchy is written.
+        # It is still only a candidate: uniqueness and types are checked before
+        # anyone can approve the direction.
+        self.assertEqual(
+            mine("select * from t_node a join t_node b on b.parent_id = a.id"),
+            [{("t_node", "parent_id"), ("t_node", "id")}],
+        )
 
     def test_a_join_without_an_on_clause_yields_nothing(self):
         self.assertEqual(mine("select * from t_trans cross join t_order"), [])
@@ -183,6 +189,32 @@ class StatementShapes(unittest.TestCase):
             mine("select * from T_TRANS T join T_ORDER O on O.ID = T.ORDER_ID"),
             [{("t_trans", "order_id"), ("t_order", "id")}],
         )
+
+    def test_or_branches_and_negated_subqueries_are_not_mandatory_joins(self):
+        sql = (
+            "select * from t_trans t join t_order o on t.order_id = o.id or t.alt_id = o.id "
+            "where not exists (select 1 from t_note n where n.trans_id = t.id)"
+        )
+        self.assertEqual(mine(sql), [])
+
+    def test_positive_exists_and_in_subqueries_yield_candidate_pairs(self):
+        exists = "select * from t_trans t where exists (select 1 from t_note n where n.trans_id = t.id)"
+        membership = "select * from t_order o where o.id in (select t.order_id from t_trans t)"
+        self.assertEqual(mine(exists), [{("t_note", "trans_id"), ("t_trans", "id")}])
+        self.assertEqual(mine(membership), [{("t_order", "id"), ("t_trans", "order_id")}])
+
+    def test_evidence_identifies_the_statement_and_exact_predicate(self):
+        sql = "select * from t_trans t join t_order o on o.id = t.order_id"
+        found = mining.candidates([line(sql), line(sql)], ("shop",))
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["hits"], 2)
+        evidence = found[0]["evidence"]
+        self.assertEqual(len(evidence), 1)
+        self.assertEqual(evidence[0]["kind"], "audit_sql")
+        self.assertEqual(evidence[0]["dialect"], "generic")
+        self.assertEqual(evidence[0]["predicate"], "t_order.id = t_trans.order_id")
+        self.assertEqual(len(evidence[0]["statementSha256"]), 64)
+        self.assertFalse(any(key in found[0] for key in ("status", "source")))
 
 
 if __name__ == "__main__":

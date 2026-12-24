@@ -277,7 +277,7 @@ function renderTrace(value) {
   const pending = Array.isArray(value.pending) ? value.pending : []
   for (const item of pending) {
     const edge = item.edge || {}
-    tail.push(`pending: ${spellColumn(edge.from)} -> ${spellColumn(edge.to)} was not followed (${item.reason || 'not confirmed'})`)
+    tail.push(`not followed: ${spellColumn(edge.from)} -> ${spellColumn(edge.to)} [${edge.status || 'unapproved'}] (${item.reason || 'needs verification and human approval'})`)
   }
   for (const warning of value.warnings || []) {
     tail.push(`warning [${warning.code}]: ${warning.message}`)
@@ -383,7 +383,7 @@ export function renderResult(value) {
       lines.push(`${scene.name}  — ${scene.tableCount ?? tables.length} table(s)${scene.note ? `  (${scene.note})` : ''}`);
       lines.push(`  tables: ${tables.join(', ')}`);
       const edges = scene.edges || [];
-      lines.push(edges.length ? '  confirmed joins:' : '  no confirmed join between its members yet');
+      lines.push(edges.length ? '  walkable joins:' : '  no approved or declared join between its members yet');
       for (const edge of edges) {
         lines.push(`    ${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${edge.status}]`);
       }
@@ -445,27 +445,34 @@ export function renderResult(value) {
   if (value.edge && value.previousStatus) {
     const edge = value.edge
     const stats = edge.stats || {}
-    const notes = [`${edge.source} · ${value.previousStatus} -> ${edge.status}`]
-    if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
-    if (stats.rejectCount) notes.push(`${stats.rejectCount} rejected`)
+    const notes = [`${edge.source}${value.previousStatus !== edge.status ? ` · ${value.previousStatus} -> ${edge.status}` : ` · ${edge.status}`}`]
+    if (stats.hitCount) notes.push(`${stats.hitCount} hit`)
+    if (stats.emptyCount) notes.push(`${stats.emptyCount} inconclusive`)
+    if (stats.rejectCount) notes.push(`${stats.rejectCount} reported failure`)
     if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
     const last = stats.lastFailure
     const why = last ? `\nlast failure: ${last.verdict}${last.reason ? ` (${last.reason})` : ''}` : ''
-    return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.join(' · ')}]${why}`
+    const check = value.verification || edge.verification
+    const invalid = check && check.valid === false
+      ? `\nverification failed: ${(check.reasons || ['not verified']).join('; ')}`
+      : ''
+    const next = edge.status === 'candidate' || edge.status === 'verified'
+      ? '\nnext: a human reviews the evidence and approves it in the relation review panel'
+      : ''
+    return `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.join(' · ')}]${why}${invalid}${next}`
   }
   if (value.edge && !Array.isArray(value.edges)) {
     const edge = value.edge
     const stats = edge.stats || {}
     const notes = [edge.source, edge.status]
-    if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
+    if (stats.hitCount) notes.push(`${stats.hitCount} hit`)
     if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
-    /* A fresh edge is pending, so the very next thing the caller wants is
-       feedback_relation — which takes this id. */
+    /* The id is what verify_relation, review, delete_edge and set_relation_condition take. */
     if (edge.id) notes.push(edge.id)
     const condition = edge.condition ? `  when ${edge.condition}` : ''
     const headline = `${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${notes.filter(Boolean).join(' · ')}]${condition}`
     const changes = []
-    if (value.created) changes.push('new edge — it starts out pending')
+    if (value.created) changes.push('new edge — candidate until verified and approved by a human')
     if (value.reopened) changes.push('reopened — the earlier verdict was dropped')
     if (value.changed === true) changes.push(edge.condition ? 'condition set' : 'condition cleared')
     if (value.changed === false) changes.push('nothing changed')
@@ -490,7 +497,7 @@ export function renderResult(value) {
       lines.push('the log holds no statement that joined two tables for this source')
       return lines.join('\n')
     }
-    const tally = ['pending', 'confirmed', 'trusted', 'stale', 'rejected']
+    const tally = ['candidate', 'verified', 'approved', 'declared', 'stale', 'rejected']
       .filter((status) => value.counts && value.counts[status])
       .map((status) => `${value.counts[status]} ${status}`)
     if (tally.length) lines.push(`graph now: ${tally.join(', ')}`)
@@ -506,7 +513,7 @@ export function renderResult(value) {
   }
   if (value.deleted && value.counts) {
     const edge = value.deleted
-    const tally = ['pending', 'confirmed', 'trusted', 'stale', 'rejected']
+    const tally = ['candidate', 'verified', 'approved', 'declared', 'stale', 'rejected']
       .filter((status) => value.counts[status])
       .map((status) => `${value.counts[status]} ${status}`)
     const left = tally.length ? `${tally.join(', ')} left` : 'the graph is empty now'
@@ -514,7 +521,7 @@ export function renderResult(value) {
   }
   if (Array.isArray(value.edges) && value.counts) {
     const counts = value.counts || {}
-    const tally = ['pending', 'confirmed', 'trusted', 'stale', 'rejected']
+    const tally = ['candidate', 'verified', 'approved', 'declared', 'stale', 'rejected']
       .filter((status) => counts[status])
       .map((status) => `${counts[status]} ${status}`)
     if (!value.edges.length) {
@@ -524,11 +531,10 @@ export function renderResult(value) {
     const lines = value.edges.map((edge) => {
       const stats = edge.stats || {}
       const notes = [edge.source, edge.status]
-      if (stats.confirmCount) notes.push(`${stats.confirmCount} confirmed`)
+      if (stats.hitCount) notes.push(`${stats.hitCount} hit`)
       if (typeof stats.avgFanout === 'number') notes.push(`fanout ${stats.avgFanout}`)
-      /* The id is what feedback_relation, delete_edge and set_relation_condition
-         take; without it on the line the only place it surfaced was the error a
-         wrong guess produced, so a caller had to fail first to learn it. */
+      if (stats.inconclusiveCount) notes.push(`${stats.inconclusiveCount} inconclusive`)
+      /* The id is what verify_relation, review, delete_edge and set_relation_condition take. */
       if (edge.id) notes.push(edge.id)
       const condition = edge.condition ? `  when ${edge.condition}` : ''
       /* `note` is where a caller records the evidence a join came from — a

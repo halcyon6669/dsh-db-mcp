@@ -21,6 +21,37 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+### Added
+- **Relations has a four-step trust workflow.** A proposed or mined join is a
+  `candidate`; the server checks columns, type compatibility and a
+  single-column unique target with `verify_relation` to mark it `verified`;
+  only a human reviewer can `approve`, `reject` or `revoke` it. Declared foreign
+  keys remain `declared`. Traces follow only `approved` and `declared` edges
+  and record their own observations; caller feedback can withdraw trust but
+  never grant it.
+- **Data profiling suggests joins without changing trust.** On the Relations
+  page (SQLite and PostgreSQL), **Profile data** ranks comparable key/column
+  pairs, records bounded sample evidence (grades A–D, misses, flags, coverage)
+  and proposes `profiled` candidates. Full anti-join checks run only from a
+  single pending plan after explicit human confirmation or an explicit opaque
+  `probeId`; plans expire, are one-use and are bound to the source and columns.
+  `mcp__db__profile_relations`, the matching Host route and read-only CLI are
+  included.
+- **Graph sharing is evidence, not trust.** Bundle export carries join provenance
+  and sender evidence but no approvals, verifications, observations or
+  measurements; every imported or mined join still needs local verification and
+  human approval.
+
+### Changed
+- **Join mining uses SQLGlot.** `mine_relations` extracts only positive
+  conjunctive equalities from explicit joins and legacy comma joins; it keeps
+  self-joins and bounded provenance, rejects ambiguous directions, and ignores
+  unsafe predicates or derived-table guesses.
+- **Relation review is explicit.** The graph separates server verification,
+  human approval and profile evidence, offers state-specific actions and exposes
+  editable per-source review controls. Trace hints show candidate and verified
+  edges without walking them.
+
 ## [3.7.1] - 2026-12-23
 
 ### Fixed

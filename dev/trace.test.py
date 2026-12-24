@@ -107,8 +107,9 @@ class _Walk(unittest.TestCase):
 
     # -- helpers -----------------------------------------------------------
 
-    def _edge(self, from_table, from_column, to_table, to_column, status="confirmed"):
+    def _edge(self, from_table, from_column, to_table, to_column, status="approved"):
         """Record one edge and force its status, skipping the feedback stage."""
+        status = {"confirmed": "approved", "trusted": "approved", "pending": "candidate"}.get(status, status)
         relations.propose(self.profile, from_table, from_column, to_table, to_column)
         doc = relations.load(self.profile)
         for edge in doc["edges"]:
@@ -121,7 +122,7 @@ class _Walk(unittest.TestCase):
                 edge["status"] = status
         relations.save(self.profile, doc)
 
-    def _chain(self, status="confirmed"):
+    def _chain(self, status="approved"):
         self._edge("t_trans", "order_id", "t_order", "id", status)
         self._edge("t_line", "trans_id", "t_trans", "id", status)
 
@@ -192,7 +193,8 @@ class TraceOnARealDatabase(_Walk):
         self.assertIn("edges_pending", codes)
         self.assertNotIn("no_edges", codes)
         message = next(w["message"] for w in result["warnings"] if w["code"] == "edges_pending")
-        self.assertIn("feedback_relation", message)
+        self.assertIn("verify_relation", message)
+        self.assertIn("approve", message)
         self.assertNotIn("discover_relations", message)
 
     def test_a_graph_with_no_edges_still_points_at_discovery(self):
@@ -226,7 +228,7 @@ class TraceOnARealDatabase(_Walk):
         self.assertGreaterEqual(stated, len(result["pending"]))
         self.assertEqual(
             [hint["edge"]["status"] for hint in result["pending"]],
-            ["pending"] * len(result["pending"]),
+            ["candidate"] * len(result["pending"]),
         )
 
     def test_a_trusted_edge_is_walked(self):
@@ -409,7 +411,7 @@ class TraceOnARealDatabase(_Walk):
             condition="state = 'POSTED'",
         )
         doc = relations.load(self.profile)
-        doc["edges"][0]["status"] = "confirmed"
+        doc["edges"][0]["status"] = "approved"
         relations.save(self.profile, doc)
         result = self._trace("1", entry_table="t_order", entry_column="id", direction="down")
         trans = [step for step in result["steps"] if step["table"] == "t_trans"][0]
@@ -420,14 +422,12 @@ class TraceOnARealDatabase(_Walk):
         # A condition is a guess about a column that may not exist on this table.
         # The typo must cost the narrowing, not the whole trace.
         self._chain()
-        relations.propose(
-            self.profile,
-            "t_line",
-            "trans_id",
-            "t_trans",
-            "id",
-            condition="no_such_column = 1",
-        )
+        doc = relations.load(self.profile)
+        next(
+            edge for edge in doc["edges"]
+            if edge["from"]["table"] == "t_line" and edge["to"]["table"] == "t_trans"
+        )["condition"] = "no_such_column = 1"
+        relations.save(self.profile, doc)
         result = self._trace("1", entry_table="t_order", entry_column="id", direction="down")
         self.assertNotIn("error", result, result.get("warnings"))
         line = [step for step in result["steps"] if step["table"] == "t_line"][0]
@@ -450,7 +450,7 @@ class TraceOnARealDatabase(_Walk):
             condition="state = 'POSTED'",
         )
         doc = relations.load(self.profile)
-        doc["edges"][0]["status"] = "confirmed"
+        doc["edges"][0]["status"] = "approved"
         relations.save(self.profile, doc)
         result = self._trace("1", entry_table="t_order", entry_column="id", direction="down")
         order = [step for step in result["steps"] if step["table"] == "t_order"][0]
@@ -1450,7 +1450,7 @@ class QueryConfirmation(_Walk):
 class TheTreeShape(_Walk):
     """`nodes` mirrors `steps`, indented; a table already read is not repeated."""
 
-    def _edge(self, from_table, from_column, to_table, to_column, status="confirmed"):
+    def _edge(self, from_table, from_column, to_table, to_column, status="approved"):
         super()._edge(from_table, from_column, to_table, to_column, status)
 
     def _fan(self):
@@ -1611,7 +1611,7 @@ class TwoSchemasThatShareAName(unittest.TestCase):
             {
                 "id": "e_1",
                 "source": "fk",
-                "status": "pending",
+                "status": "candidate",
                 "from": {"table": "sales_order", "column": "customer_id", "schema": "archive"},
                 "to": {"table": "customer", "column": "id", "schema": "archive"},
             }
@@ -1743,7 +1743,7 @@ class TwoSchemasThatShareAName(unittest.TestCase):
             {
                 "id": "e_1",
                 "source": "fk",
-                "status": "confirmed",
+                "status": "approved",
                 "from": {"table": "sales_order", "column": "customer_id", "schema": "sales"},
                 "to": {"table": "customer", "column": "id", "schema": "sales"},
             }
@@ -1775,7 +1775,7 @@ class TwoSchemasThatShareAName(unittest.TestCase):
         edge = {
             "id": "e_2",
             "source": "fk",
-            "status": "confirmed",
+            "status": "approved",
             "from": {"table": "sales_order", "column": "customer_id"},
             "to": {"table": "customer", "column": "id"},
         }

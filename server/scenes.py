@@ -9,7 +9,7 @@ say so rather than pretend the table is not there.
 Deliberately not here: scenes do not own edges. Joins live in the relation graph,
 which is the only place that claims two tables are connected; a scene only decides
 which of those connections a given trace is allowed to use. Keeping the two apart
-means deleting a scene can never lose a join somebody confirmed.
+means deleting a scene can never lose a join somebody approved.
 """
 
 from __future__ import annotations
@@ -28,11 +28,11 @@ SCENE_LIMIT = 50
 TABLE_LIMIT = 500
 
 # The two edge states a walk trusts. Repeated here rather than imported from
-# `tracing` because tracing imports this module; a scene's "confirmed" answer must
+# `tracing` because tracing imports this module; a scene's "walkable" answer must
 # mean exactly what the walker will follow.
-LINK_STATUSES = ("confirmed", "trusted")
+LINK_STATUSES = ("approved", "declared")
 
-# How a scene stage locates its rows. `edge` follows a confirmed join; `alias`
+# How a scene stage locates its rows. `edge` follows an approved or declared join; `alias`
 # locates straight on a business key; `weak` is a deliberately loose association
 # that is never used as a walk seed (phase C).
 LOCATE_KINDS = ("edge", "alias", "weak")
@@ -520,7 +520,7 @@ def list_scenes(profile: dict, with_links: bool = True) -> dict:
     whole graph. The two extra fields close that gap without giving the scene any
     authority over edges: `edges` is a read-only projection of the relation graph
     restricted to this scene's members, and `isolated` names the members that no
-    confirmed join reaches. Both are derived on every call, never stored.
+    approved or declared join reaches. Both are derived on every call, never stored.
 
     `with_links=False` skips the graph read for callers that only need the list.
     """
@@ -540,7 +540,7 @@ def list_scenes(profile: dict, with_links: bool = True) -> dict:
 
 
 def _described(scene: dict, edges: list[dict]) -> dict:
-    """One scene plus the confirmed joins among its own members."""
+    """One scene plus the approved and declared joins among its own members."""
     tables = list(scene.get("tables") or [])
     # Members are (schema, table) keys, not bare names: a scene may hold
     # `sales.customer` and `archive.customer` at once, and a join between them is

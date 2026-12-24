@@ -340,16 +340,13 @@ window.__ModuleLoader__.load({
         'render.timeoutHint': 'How long a single statement may run before the database is told to stop it. 0 removes the limit. Building an index on a very large table needs minutes, not seconds.',
         'render.timeoutSaved': 'Statement time limit saved.',
         'cost.title': 'Cost thresholds',
-        'cost.hint': 'What a trace is allowed to cost. These decide when a step counts as slow, when an edge has earned trust, and when an unindexed column on a big table is worth asking about first.',
+        'cost.hint': 'What a trace is allowed to cost. These decide when a step counts as slow, when an edge that stays slow needs confirmation, and when an unindexed column on a big table is worth asking about first.',
         'cost.slowMs': 'Slow step',
         'cost.slowMsUnit': 'ms',
-        'cost.slowMsHint': 'A measured step slower than this blocks automatic trust. Only steps under this count as cheap.',
+        'cost.slowMsHint': 'A measured step slower than this counts as slow; a run of these makes the edge ask for confirmation before it walks again. Only steps under this count as cheap.',
         'cost.timingWindow': 'Timing window',
         'cost.timingWindowUnit': 'step(s)',
         'cost.timingWindowHint': 'How many recent measurements are kept per edge. Older ones are dropped so the average follows the current cost.',
-        'cost.trustSamples': 'Samples to trust',
-        'cost.trustSamplesUnit': 'step(s)',
-        'cost.trustSamplesHint': 'How many measured steps an edge needs before it can be trusted. Cannot be larger than the window.',
         'cost.bigTableRows': 'Large table',
         'cost.bigTableRowsUnit': 'rows',
         'cost.bigTableRowsHint': 'Above this many rows an unindexed column is treated as a full table scan, and tracing asks before running that step. Row counts come from the catalog, never count(*).',
@@ -509,9 +506,6 @@ window.__ModuleLoader__.load({
         'share.undoDone': 'Removed the joins and scenes from that import.',
         'share.needBundle': 'Choose a bundle file first.',
         'share.error': 'The bundle was not accepted.',
-        'share.statusMode': 'How to import join status',
-        'share.statusOriginal': 'Use the sender status (when the catalog allows)',
-        'share.statusPendingAll': 'Make every join pending',
         'share.noCatalog': 'No cached catalog for this source — nothing was checked, so every join arrives pending.',
         'share.refreshCatalog': 'Refresh directory',
         'share.refreshCatalogHint': 'Read table and column metadata for the tables this bundle mentions — no row data. Click to refresh the cached directory.',
@@ -532,23 +526,44 @@ window.__ModuleLoader__.load({
         'share.notCheckedTables': 'The directory was not read completely ({n} table(s) not checked): {names}',
         'share.catalogAge': 'Directory cached {age} ago',
         'share.staleCatalog': 'This directory cache is over 7 days old — refresh it before trusting the status match. You can still continue.',
-        'share.downgraded': 'Lowered to pending (trust is never inherited):',
-        'share.reason.missing_table': 'missing table',
-        'share.reason.missing_column': 'missing column',
-        'share.reason.type_incompatible': 'incompatible types',
-        'share.reason.not_checked': 'catalog not checked',
-        'share.reason.pending_all': 'imported as pending by choice',
-        'share.reason.stale_cache': 'cached directory is old',
-        'share.reason.ambiguous_schema': 'two schemas disagree about this column',
-        'share.reason.column_in_other_schema': 'the configured schema has no such column',
         'share.stalePreview': 'The graph changed since the preview — look at the new preview and confirm again.',
         'graph.title': 'Relation graph',
-        'graph.hint': 'Every join this datasource knows about. An edge is a claim, so it only gets followed once you have confirmed it — pending edges are listed but never walked.',
+        'graph.hint': 'Every join this datasource knows about. Candidate and verified joins are never walked until a human approves them; database-declared foreign keys are walked automatically. Failed checks stay listed with their reasons.',
         'graph.busy': 'working…',
         'graph.noSources': 'Add a data source first; a graph belongs to one datasource.',
         'graph.discover': 'Import foreign keys',
         'graph.schemaPick': 'Which schema',
         'graph.mine': 'Mine the log',
+        'graph.profile': 'Profile data',
+        'graph.profileTitle': 'Data profile result',
+        'graph.profileDismiss': 'Dismiss',
+        'graph.profileHint': 'A bounded sample checks whether a column pair overlaps on real data. Passing a sample never approves a join. A full check reads all distinct child values and runs only when you ask.',
+        'graph.profileSummary': 'Checked {tested} column pair(s); {untested} not checked ({ms} ms).',
+        'graph.profileCandidates': '{n} column pair(s) produced data-profile evidence. Results are recorded as candidate or verified, never approved.',
+        'graph.profileNone': 'No column pair produced usable evidence in this run.',
+        'graph.profilePending': '{n} pair(s) need a full-table check',
+        'graph.profilePendingHint': 'The sample was truncated or had too little distinct data to conclude. A full check may scan the whole child column.',
+        'graph.profilePendingMeta': 'About {rows} parent rows · {reason} · plan valid for {seconds}s',
+        'graph.profilePendingMetaNoRows': 'Parent row estimate unavailable · {reason} · plan valid for {seconds}s',
+        'graph.profileConfirmOne': 'Run full check',
+        'graph.profileEvidence': 'Data profile',
+        'graph.profileGrade': 'grade',
+        'graph.profileDepthFull': 'full check',
+        'graph.profileDepthShallow': 'sample',
+        'graph.profileTruncated': 'truncated',
+        'graph.profileNotTruncated': 'not truncated',
+        'graph.profileCoverageComplete': 'complete',
+        'graph.profileCoveragePartial': 'partial',
+        'graph.profileEvidenceSampling': 'Sampled {rows} of up to {cap} child rows ({distinct} distinct); sample {truncated}.',
+        'graph.profileEvidenceObserved': 'Probed {probed} distinct value(s): {matched} found in the parent, {unmatched} missing; {parentFound} distinct parent key(s) matched; {orphans} child row(s) without a parent.',
+        'graph.profileEvidenceFull': 'Full anti-join checked every non-null child value: {orphans} child row(s) have no parent.',
+        'graph.profileEvidenceFullPartial': 'Full anti-join did not complete ({reason}); no complete orphan count is available.',
+        'graph.profileEvidenceCoverage': 'Coverage: {coverage}, {queries} query(ies), {ms} ms.',
+        'graph.profileEvidenceFlags': 'Flags: {flags}.',
+        'graph.profileEvidenceExpires': 'Evidence expires {at}.',
+        'graph.profileEvidenceStale': 'Evidence expired {at}; run the profile again on live data.',
+        'graph.profileFlagCommonDomain': 'common domain values (weak signal)',
+        'graph.profileFlagDirectionAmbiguous': 'direction ambiguous',
         'graph.add': 'Add a join',
         'graph.cancel': 'Cancel',
         'graph.save': 'Save the join',
@@ -563,25 +578,31 @@ window.__ModuleLoader__.load({
         'graph.saveCondition': 'Save condition',
         'graph.whenClause': 'when',
         'graph.filterAll': 'All',
-        'graph.filterPending': 'Pending',
-        'graph.filterConfirmed': 'Confirmed',
-        'graph.filterBroken': 'Broken',
+        'graph.filterPending': 'Candidates',
+        'graph.filterVerified': 'Verified',
+        'graph.filterConfirmed': 'Approved',
+        'graph.filterBroken': 'Needs attention',
         'graph.searchEdges': 'Search a table, a column, a condition…',
         'graph.empty': 'No relations recorded yet. Import the declared foreign keys, or add a join by hand.',
         'graph.emptyFiltered': 'No edge in this state.',
         'graph.emptySearch': 'No edge matches this search.',
         'graph.truncated': 'Showing the first {n} edges; the rest stay in the file.',
-        'graph.statusPending': 'pending',
-        'graph.statusConfirmed': 'confirmed',
-        'graph.statusTrusted': 'trusted',
+        'graph.statusPending': 'candidate',
+        'graph.statusVerified': 'verified',
+        'graph.statusApproved': 'approved',
+        'graph.statusDeclared': 'declared',
         'graph.statusStale': 'stale',
         'graph.statusRejected': 'rejected',
         'graph.sourceFk': 'foreign key',
         'graph.sourceManual': 'added by hand',
         'graph.sourceInferred': 'inferred',
-        'graph.sourceMined': 'mined from the audit log',
+'graph.sourceMined': 'mined from the audit log',
+'graph.sourceImported': 'imported from a shared bundle',
+'graph.sourceProfiled': 'data profile',
         'graph.readFrom': 'read from',
-        'graph.confirmedTimes': '{n} confirmed',
+        'graph.observedTimes': '{n} successful probes (not proof)',
+        'graph.verifiedAt': 'checked {at}',
+        'graph.approvedAt': 'approved {at}',
         'graph.rejectedTimes': '{n} rejected',
         'graph.fanout': '{value} row(s) per value on average',
         'graph.rows': '~{n} rows',
@@ -590,6 +611,8 @@ window.__ModuleLoader__.load({
         'graph.indexNo': 'no index',
         'graph.indexUnknown': 'index unknown',
         'graph.when': 'on {at}',
+        'graph.verificationFailed': 'Catalog check failed:',
+        'graph.rejectedBecause': 'Rejected:',
         'graph.failedBecause': 'Last attempt failed: {verdict} ({reason})',
         'graph.verdictTooMany': 'matched too many rows',
         'graph.verdictTooManyReason': '{reason} (matched too many rows)',
@@ -597,20 +620,23 @@ window.__ModuleLoader__.load({
         'graph.reasonWrongColumn': 'wrong column',
         'graph.reasonNeedsCondition': 'needs a condition',
         'graph.reasonNotUnique': 'value is not unique',
-        'graph.rejectHint': 'Why is this join wrong? The answer decides how it is repaired.',
-        'graph.confirm': 'Confirm',
+        'graph.rejectHint': 'What went wrong while tracing? The join is marked stale until you fix it and verify it again.',
+        'graph.verify': 'Verify',
+        'graph.reverify': 'Verify again',
+        'graph.confirm': 'Approve',
+        'graph.report': 'Report runtime issue',
         'graph.reject': 'Reject',
         'graph.addCondition': 'Add condition',
         'graph.reopen': 'Reopen',
         'graph.remove': 'Delete',
-        'graph.record': 'Confirmation record',
+        'graph.record': 'Review record',
         'graph.hideRecord': 'Hide record',
-        'graph.withdraw': 'Withdraw confirmation',
-        'graph.withdrawHint': 'Take the confirmation back — the edge returns to pending.',
-        'graph.recordHint': 'This edge is followed. Withdraw a confirmation if it was wrong.',
+        'graph.withdraw': 'Revoke approval',
+        'graph.withdrawHint': 'Revoke approval — the join returns to verified and is not walked until you approve it again.',
+        'graph.recordHint': 'Who proposed, checked, and approved this join, and what changed.',
         'graph.noHistory': 'No record yet.',
         'trace.title': 'Trace a value',
-        'trace.hint': 'Give it a value and it finds where the value lives, then walks the confirmed joins that carry it across tables. The statements are built here from the relation graph — this page takes a value, never SQL.',
+        'trace.hint': 'Give it a value and it finds where the value lives, then walks approved joins and database-declared foreign keys that carry it across tables. The statements are built here from the relation graph — this page takes a value, never SQL.',
         'trace.noSources': 'Add a data source first; a trace runs against one datasource.',
         'trace.value': 'Value',
         'trace.valuePlaceholder': 'order id, code, sku…',
@@ -624,7 +650,7 @@ window.__ModuleLoader__.load({
         'trace.run': 'Trace',
         'trace.running': 'walking…',
         'trace.needValue': 'Type a value to look for.',
-        'trace.nothing': 'Nothing was reached: no confirmed edge leads anywhere from this value.',
+        'trace.nothing': 'Nothing was reached: no approved join or declared foreign key leads anywhere from this value.',
         'trace.summary': 'Started at {table}.{column} — {tables} table(s) reached in {ms}ms',
         'trace.summaryShort': '{tables} table(s) reached in {ms}ms',
         'trace.counts': '{steps} step(s), {rows} row(s) read, depth {depth}',
@@ -650,9 +676,8 @@ window.__ModuleLoader__.load({
         'trace.truncated': 'capped',
         'trace.stopped': 'Where it stopped',
         'trace.pendingTitle': 'Edges not followed',
-        'trace.pendingHint': 'These joins would have continued the walk, but they are still pending. Confirm one on the Relations page and trace again.',
+        'trace.pendingHint': 'These joins would have continued the walk, but they are not approved yet. Verify and approve one on the Relations page, then trace again.',
         'trace.warnings': 'Warnings',
-        'trace.judgeOk': 'This is right',
         'trace.judgeWrong': 'Something is off',
         'trace.judgeMissing': 'Rows are missing',
         'trace.judgeIrrelevant': 'Not related at all',
@@ -667,7 +692,7 @@ window.__ModuleLoader__.load({
         'trace.readGraphHint': 'The same walk as the depth-by-depth relation graph.',
         'stage.notFound': 'Not found',
         'stage.missedHint': 'This stage was not reached — the walk broke at the join before it.',
-        'stage.byEdge': 'along a confirmed join',
+        'stage.byEdge': 'along an approved or declared join',
         'stage.byAlias': 'by business key',
         'stage.weak': 'weak link',
         'stage.weakTitle': 'Loose matches — shown, never walked',
@@ -697,7 +722,7 @@ window.__ModuleLoader__.load({
         'trace.outsideChip': 'outside',
         'trace.addToScene': 'Add to this scene',
         'trace.legend': 'Join confidence:',
-        'trace.legendFeedback': '✓ and ✗ judge that join, not the rows.',
+        'trace.legendFeedback': 'A ✗ reports that join as failing at runtime; it is not an approval.',
         'trace.appearsIn': 'This value lives in {n} places — start from:',
         'trace.whyNamed': 'the column you named',
         'trace.whyEdge': 'a declared join points here',
@@ -785,15 +810,15 @@ window.__ModuleLoader__.load({
         'scene.keepOne': 'A scene needs at least one table.',
         'scene.catalogEmpty': 'This datasource listed no table.',
         'scene.moreTables': '{n} more — search to narrow it down',
-        'scene.linksTitle': 'Confirmed joins between members',
-        'scene.linksEmpty': 'No confirmed join between these members yet.',
-        'scene.linksHint': 'Both ends are in the scene and the join is confirmed or trusted. Open one on the Relations page.',
-        'scene.isolatedTitle': 'Members with no confirmed join inside the scene',
+        'scene.linksTitle': 'Walkable joins between members',
+        'scene.linksEmpty': 'No approved or declared join between these members yet.',
+        'scene.linksHint': 'Both ends are in the scene and the join is approved or declared. Candidates and failed checks are not walked; open one on the Relations page.',
+        'scene.isolatedTitle': 'Members with no walkable join inside the scene',
         'scene.isolatedHint': 'Each one is read and then the walk stops. The join belongs to the relation graph, never to the scene.',
         'scene.costlyTitle': 'Joins here that would read a whole table: {n}',
         'scene.costlyHint': 'This scene can be connected and still expensive. A walk stops at such a step and asks; the count comes from the join facts, so nothing is queried to show it.',
-        'scene.noJoinAtAll': 'Nothing confirmed joins this table yet — inside the scene or outside it.',
-        'scene.joinsOutside': 'Its confirmed joins all lead out of the scene:',
+        'scene.noJoinAtAll': 'Nothing approved or declared joins this table yet — inside the scene or outside it.',
+        'scene.joinsOutside': 'Its walkable joins all lead out of the scene:',
         'scene.adopt': 'Add {n} to the scene',
         'scene.noCandidate': 'No column of this table shares a name with another member.',
         'scene.useCandidate': 'Use {n}',
@@ -801,7 +826,7 @@ window.__ModuleLoader__.load({
         'scene.addLink': 'Add a join',
         'scene.aliasTitle': 'Business keys',
         'scene.aliasHint': 'One business key — a serial number, a batch id — carried by several tables under different column names. A value can then locate a table with no join at all.',
-        'scene.aliasEmpty': 'No business key yet. A scene can be read by its tables alone, but then every stage needs a confirmed join.',
+        'scene.aliasEmpty': 'No business key yet. A scene can be read by its tables alone, but then every stage needs an approved or declared join.',
         'scene.addAlias': 'Add a business key',
         'scene.aliasDefault': 'Key',
         'scene.aliasName': 'Key name',
@@ -831,7 +856,7 @@ window.__ModuleLoader__.load({
         'scene.stageName': 'Stage name',
         'scene.stageTable': 'Table it reads',
         'scene.stageLocate': 'How the stage is reached',
-        'scene.stageLocateEdge': 'by a confirmed join',
+        'scene.stageLocateEdge': 'by an approved or declared join',
         'scene.stageLocateAlias': 'by a business key',
         'scene.stageLocateWeak': 'by a weak link',
         'scene.stageColumns': 'Columns to show, comma separated (at most 4)',
@@ -855,8 +880,10 @@ window.__ModuleLoader__.load({
         'scene.deleted': 'Deleted the scene "{name}".',
         'scene.dirty': 'Unsaved changes',
         'notice.discovered': 'Imported the declared foreign keys.',
-        'notice.minedMany': 'Mined {n} join(s) out of the audit log; they arrive as pending.',
+        'notice.minedMany': 'Mined {n} join(s) out of the audit log; they arrive as candidates.',
         'notice.minedNone': 'The audit log held no join that is not already in the graph.',
+        'notice.profiled': 'Checked {tested} column pair(s) and recorded {candidates} result(s).',
+        'notice.profileConfirmed': 'Full check finished. Review the new evidence before approving.',
         'notice.verdict': 'Recorded: {verdict}.',
         'verdict.ok': 'Confirmed this step',
         'verdict.tooMany': 'Flagged: too many rows',
@@ -869,7 +896,12 @@ window.__ModuleLoader__.load({
         'notice.conditionSet': 'Condition saved.',
         'notice.conditionCleared': 'Condition cleared.',
         'notice.edgeDeleted': 'Edge deleted.',
-        'notice.edgeProposed': 'Join recorded; it starts out pending.',
+        'notice.verifyDone': 'Checked the join against the live catalog.',
+        'notice.approved': 'Approved. The trace may now follow this join.',
+        'notice.rejected': 'Rejected. This join will not be followed.',
+        'notice.revoked': 'Approval revoked. The join is waiting for review again.',
+        'notice.reopened': 'Reopened as a candidate. Verify it again before approval.',
+        'notice.edgeProposed': 'Join recorded as a candidate; it must be verified and approved before tracing.',
         'notice.edgeExisted': 'That join was already in the graph — nothing was added.',
         'header.backToChat': 'Back to chat',
         'header.docs': 'Docs',
@@ -1256,16 +1288,13 @@ window.__ModuleLoader__.load({
         'render.timeoutHint': '单条语句最多能跑多久，超时后数据库会收到取消。0 表示不限制。超大表建索引要的是分钟，不是秒。',
         'render.timeoutSaved': '语句超时已保存。',
         'cost.title': '代价阈值',
-        'cost.hint': '一次追踪最多能花多少代价。这些数字决定哪一步算慢、边什么时候可以自动信任、以及大表上的无索引列什么时候要先问一句。',
+        'cost.hint': '一次追踪最多能花多少代价。这些数字决定哪一步算慢、持续很慢的边什么时候需要先确认、以及大表上的无索引列什么时候要先问一句。',
         'cost.slowMs': '慢步骤',
         'cost.slowMsUnit': '毫秒',
-        'cost.slowMsHint': '实测超过这个耗时的步骤会阻止自动信任。只有低于它的实测才算便宜。',
+        'cost.slowMsHint': '实测超过这个耗时的步骤算慢；连续几次都慢的边会先问过你再走。只有低于它的实测才算便宜。',
         'cost.timingWindow': '计时窗口',
         'cost.timingWindowUnit': '步',
         'cost.timingWindowHint': '每条边保留最近多少次耗时。更早的会被丢掉，让平均值跟着当前代价走。',
-        'cost.trustSamples': '信任所需样本',
-        'cost.trustSamplesUnit': '步',
-        'cost.trustSamplesHint': '一条边要累计多少次实测才能被信任。不能大于计时窗口。',
         'cost.bigTableRows': '大表',
         'cost.bigTableRowsUnit': '行',
         'cost.bigTableRowsHint': '超过这个行数的表，无索引列会被当成全表扫描，追踪到这一步会先问一句再跑。行数取自数据库目录统计，绝不是 count(*)。',
@@ -1425,9 +1454,6 @@ window.__ModuleLoader__.load({
         'share.undoDone': '已移除那次导入的连接和场景。',
         'share.needBundle': '请先选一个包文件。',
         'share.error': '这个包未被接受。',
-        'share.statusMode': '连接状态的导入方式',
-        'share.statusOriginal': '按原状态导入（目录允许时）',
-        'share.statusPendingAll': '全部作为待确认',
         'share.noCatalog': '这个数据源没有已缓存的目录——未作对照，所有连接都按待确认导入。',
         'share.refreshCatalog': '刷新目录',
         'share.refreshCatalogHint': '只读这个包里提到的表的元数据，不读业务数据。点击可刷新缓存的目录。',
@@ -1448,23 +1474,44 @@ window.__ModuleLoader__.load({
         'share.notCheckedTables': '目录未完整读取（{n} 张未查）：{names}',
         'share.catalogAge': '目录缓存于 {age} 前',
         'share.staleCatalog': '这份目录缓存已超过 7 天——建议先刷新再相信状态对照。你仍可继续。',
-        'share.downgraded': '降为待确认（信任不可继承）：',
-        'share.reason.missing_table': '缺少表',
-        'share.reason.missing_column': '缺少列',
-        'share.reason.type_incompatible': '类型不兼容',
-        'share.reason.not_checked': '未对照目录',
-        'share.reason.pending_all': '选择按待确认导入',
-        'share.reason.stale_cache': '目录缓存较旧',
-        'share.reason.ambiguous_schema': '两个 schema 对这个列的判断不一致',
-        'share.reason.column_in_other_schema': '配置的 schema 里没有这个列',
         'share.stalePreview': '预览之后关系图有变化——请查看新的预览再确认。',
         'graph.title': '关系图',
-        'graph.hint': '这个数据源知道的所有表间连接。一条边是一个「说法」，只有你确认过才会被跟随——待确认的边会列出来，但从不参与追踪。',
+        'graph.hint': '这个数据源知道的所有表间连接。候选和已验证的连接不会自动参与追踪，必须由人批准；数据库声明的外键会自动跟随。检查失败的连接连同原因一起保留。',
         'graph.busy': '处理中…',
         'graph.noSources': '先添加数据源；关系图属于某一个数据源。',
         'graph.discover': '导入外键',
         'graph.schemaPick': '选择模式',
         'graph.mine': '从日志挖掘',
+        'graph.profile': '按数据分析',
+        'graph.profileTitle': '数据画像结果',
+        'graph.profileDismiss': '收起',
+        'graph.profileHint': '先用有界抽样检查两列的取值是否真的重叠。样本通过不会自动批准连接；全量确认会读取子表列的全部去重值，只有你点击时才会运行。',
+        'graph.profileSummary': '已检查 {tested} 对列；未检查 {untested} 对（{ms} 毫秒）。',
+        'graph.profileCandidates': '{n} 对列得到数据画像证据，只记录为候选或已验证，不会自动批准。',
+        'graph.profileNone': '本次运行没有列对得到可用证据。',
+        'graph.profilePending': '{n} 对列需要全表确认',
+        'graph.profilePendingHint': '抽样被截断，或去重值太少，无法下结论。全量确认可能扫描整个子表列。',
+        'graph.profilePendingMeta': '父表约 {rows} 行 · {reason} · 方案 {seconds} 秒内有效',
+        'graph.profilePendingMetaNoRows': '父表行数未知 · {reason} · 方案 {seconds} 秒内有效',
+        'graph.profileConfirmOne': '执行全量确认',
+        'graph.profileEvidence': '数据画像',
+        'graph.profileGrade': '等级',
+        'graph.profileDepthFull': '全量确认',
+        'graph.profileDepthShallow': '抽样',
+        'graph.profileTruncated': '已截断',
+        'graph.profileNotTruncated': '未截断',
+        'graph.profileCoverageComplete': '完整',
+        'graph.profileCoveragePartial': '部分',
+        'graph.profileEvidenceSampling': '从最多 {cap} 行子表中抽到 {rows} 行（{distinct} 个去重值）；抽样状态：{truncated}。',
+        'graph.profileEvidenceObserved': '探测 {probed} 个去重值：父表找到 {matched} 个，缺失 {unmatched} 个；匹配到 {parentFound} 个父键；{orphans} 行子记录找不到父记录。',
+        'graph.profileEvidenceFull': '全量反连接检查覆盖子表全部非空值：{orphans} 行子记录找不到父记录。',
+        'graph.profileEvidenceFullPartial': '全量反连接检查未完成（{reason}），没有可靠的空父记录计数。',
+        'graph.profileEvidenceCoverage': '覆盖情况：{coverage}，执行 {queries} 次查询，耗时 {ms} 毫秒。',
+        'graph.profileEvidenceFlags': '标记：{flags}。',
+        'graph.profileEvidenceExpires': '证据有效期至 {at}。',
+        'graph.profileEvidenceStale': '证据已于 {at} 过期；请对当前数据重新画像。',
+        'graph.profileFlagCommonDomain': '常见枚举值（弱信号）',
+        'graph.profileFlagDirectionAmbiguous': '方向不明确',
         'graph.add': '添加连接',
         'graph.cancel': '取消',
         'graph.save': '保存连接',
@@ -1479,25 +1526,31 @@ window.__ModuleLoader__.load({
         'graph.saveCondition': '保存条件',
         'graph.whenClause': '条件',
         'graph.filterAll': '全部',
-        'graph.filterPending': '待确认',
-        'graph.filterConfirmed': '已确认',
-        'graph.filterBroken': '已失效',
+        'graph.filterPending': '候选',
+        'graph.filterVerified': '已验证',
+        'graph.filterConfirmed': '已批准',
+        'graph.filterBroken': '需处理',
         'graph.searchEdges': '搜表名、字段名、条件…',
         'graph.empty': '还没有记录任何连接。导入已声明的外键，或者手动添加一条。',
         'graph.emptyFiltered': '这个状态下没有边。',
         'graph.emptySearch': '没有符合这个搜索的边。',
         'graph.truncated': '只显示前 {n} 条，其余留在文件里。',
-        'graph.statusPending': '待确认',
-        'graph.statusConfirmed': '已确认',
-        'graph.statusTrusted': '自动信任',
+        'graph.statusPending': '候选',
+        'graph.statusVerified': '已验证',
+        'graph.statusApproved': '已批准',
+        'graph.statusDeclared': '外键声明',
         'graph.statusStale': '已失效',
         'graph.statusRejected': '已拒绝',
         'graph.sourceFk': '外键',
         'graph.sourceManual': '手动添加',
         'graph.sourceInferred': '推断',
-        'graph.sourceMined': '从审计日志挖掘',
+'graph.sourceMined': '从审计日志挖掘',
+'graph.sourceImported': '从共享包导入',
+'graph.sourceProfiled': '数据画像',
         'graph.readFrom': '读自',
-        'graph.confirmedTimes': '确认 {n} 次',
+        'graph.observedTimes': '运行命中 {n} 次（不构成证明）',
+        'graph.verifiedAt': '检查于 {at}',
+        'graph.approvedAt': '批准于 {at}',
         'graph.rejectedTimes': '拒绝 {n} 次',
         'graph.fanout': '平均对应 {value} 行',
         'graph.rows': '约 {n} 行',
@@ -1506,6 +1559,8 @@ window.__ModuleLoader__.load({
         'graph.indexNo': '无索引',
         'graph.indexUnknown': '索引未知',
         'graph.when': '于 {at}',
+        'graph.verificationFailed': '目录检查未通过：',
+        'graph.rejectedBecause': '已拒绝：',
         'graph.failedBecause': '上次验证失败：{verdict}（{reason}）',
         'graph.verdictTooMany': '匹配到过多行',
         'graph.verdictTooManyReason': '{reason}（命中过多）',
@@ -1513,20 +1568,23 @@ window.__ModuleLoader__.load({
         'graph.reasonWrongColumn': '连错列',
         'graph.reasonNeedsCondition': '需要加条件',
         'graph.reasonNotUnique': '值不唯一',
-        'graph.rejectHint': '这条连接为什么不对？选择决定它怎么修。',
-        'graph.confirm': '确认',
+        'graph.rejectHint': '追踪时出了什么问题？这条连接会标记为失效，等你修好并重新验证。',
+        'graph.verify': '验证',
+        'graph.reverify': '重新验证',
+        'graph.confirm': '批准',
+        'graph.report': '报告运行问题',
         'graph.reject': '拒绝',
         'graph.addCondition': '加条件',
         'graph.reopen': '重新打开',
         'graph.remove': '删除',
-        'graph.record': '确认记录',
+        'graph.record': '审核记录',
         'graph.hideRecord': '收起记录',
-        'graph.withdraw': '撤销确认',
-        'graph.withdrawHint': '撤销这次确认——这条边退回待确认。',
-        'graph.recordHint': '这条边会被跟随。如果确认错了，可以在这里撤销。',
+        'graph.withdraw': '撤销批准',
+        'graph.withdrawHint': '撤销批准——连接退回已验证，重新批准前不会被跟随。',
+        'graph.recordHint': '谁提出、谁检查、谁批准了这条连接，以及之后发生了什么。',
         'graph.noHistory': '还没有记录。',
         'trace.title': '按值追踪',
-        'trace.hint': '给它一个值，它会先找出这个值落在哪张表哪一列，再沿已确认的 join 跨表走。SQL 由服务端按关系图拼装——这一页只收一个值，永远不收 SQL。',
+        'trace.hint': '给它一个值，它会先找出这个值落在哪张表哪一列，再沿已批准的 join 和数据库声明的外键跨表走。SQL 由服务端按关系图拼装——这一页只收一个值，永远不收 SQL。',
         'trace.noSources': '先添加数据源；追踪是针对单个数据源跑的。',
         'trace.value': '值',
         'trace.valuePlaceholder': '订单号、编码、SKU…',
@@ -1540,7 +1598,7 @@ window.__ModuleLoader__.load({
         'trace.run': '追踪',
         'trace.running': '正在走…',
         'trace.needValue': '先输入要查的值。',
-        'trace.nothing': '什么都没走到：从这个值出发没有已确认的边。',
+        'trace.nothing': '什么都没走到：从这个值出发没有已批准的连接或已声明的外键。',
         'trace.summary': '从 {table}.{column} 出发 — 命中 {tables} 张表，耗时 {ms}ms',
         'trace.summaryShort': '命中 {tables} 张表，耗时 {ms}ms',
         'trace.counts': '{steps} 步，读取 {rows} 行，深度 {depth}',
@@ -1566,9 +1624,8 @@ window.__ModuleLoader__.load({
         'trace.truncated': '已截断',
         'trace.stopped': '中断位置',
         'trace.pendingTitle': '未跟随的边',
-        'trace.pendingHint': '这些 join 本可以继续往下走，但它们还是待确认状态。到「关系图」页确认一条再重新追踪。',
+        'trace.pendingHint': '这些 join 本可以继续往下走，但还没有批准。到「关系图」页先验证再批准，然后重新追踪。',
         'trace.warnings': '警告',
-        'trace.judgeOk': '这一步是对的',
         'trace.judgeWrong': '不太对',
         'trace.judgeMissing': '漏了行',
         'trace.judgeIrrelevant': '根本无关',
@@ -1583,7 +1640,7 @@ window.__ModuleLoader__.load({
         'trace.readGraphHint': '同一次追踪，按深度分列的关系图来读。',
         'stage.notFound': '未找到',
         'stage.missedHint': '这一阶段没有走到——追踪在上一条边上断了。',
-        'stage.byEdge': '沿已确认的边定位',
+        'stage.byEdge': '沿已批准或外键声明的连接定位',
         'stage.byAlias': '按业务键定位',
         'stage.weak': '弱关联',
         'stage.weakTitle': '宽松匹配——只展示，不走',
@@ -1613,7 +1670,7 @@ window.__ModuleLoader__.load({
         'trace.outsideChip': '场景外',
         'trace.addToScene': '纳入本次追踪',
         'trace.legend': '连线可信度：',
-        'trace.legendFeedback': '✓ / ✗ 是对这条连线的反馈，不是对结果行的。',
+        'trace.legendFeedback': '✗ 表示这条连接在运行时出了问题，不是批准操作。',
         'trace.appearsIn': '这个值出现在 {n} 处，从这里出发：',
         'trace.whyNamed': '你点名的列',
         'trace.whyEdge': '有一条已确认的连接指向这里',
@@ -1701,15 +1758,15 @@ window.__ModuleLoader__.load({
         'scene.keepOne': '一个场景至少要有 1 张表。',
         'scene.catalogEmpty': '这个数据源没有列出任何表。',
         'scene.moreTables': '还有 {n} 张——用搜索缩小范围',
-        'scene.linksTitle': '成员之间已确认的连接',
-        'scene.linksEmpty': '这些成员之间还没有已确认的连接。',
-        'scene.linksHint': '两端都在场景里、状态为已确认或自动信任的连接。点一条可以到关系图查看。',
-        'scene.isolatedTitle': '场景里没有已确认连接的成员',
+        'scene.linksTitle': '成员之间可行走的连接',
+        'scene.linksEmpty': '这些成员之间还没有已批准或目录声明的连接。',
+        'scene.linksHint': '两端都在场景里、状态为已批准或目录声明的连接。候选和未通过检查的边不会被行走；点一条可以到关系图查看。',
+        'scene.isolatedTitle': '场景里没有可行走连接的成员',
         'scene.isolatedHint': '读到这些表，追踪就停住了。连接属于关系图，不属于场景。',
         'scene.costlyTitle': '本场景有 {n} 条会整表扫描的连接',
         'scene.costlyHint': '场景连接齐全也可能很贵。走到这种步骤，追踪会停下来先问你；这个数字来自边的既有事实，展示它不查询任何数据。',
-        'scene.noJoinAtAll': '这张表目前没有任何已确认的连接——场景内外都没有。',
-        'scene.joinsOutside': '它已确认的连接都指向场景外：',
+        'scene.noJoinAtAll': '这张表目前没有任何已批准或目录声明的连接——场景内外都没有。',
+        'scene.joinsOutside': '它可行走的连接都指向场景外：',
         'scene.adopt': '把 {n} 纳入场景',
         'scene.noCandidate': '这张表的列名和其他成员都不一样。',
         'scene.useCandidate': '用 {n}',
@@ -1717,7 +1774,7 @@ window.__ModuleLoader__.load({
         'scene.addLink': '添加连接',
         'scene.aliasTitle': '业务键',
         'scene.aliasHint': '一个业务键——流水号、批次号——分散在几张表里、列名还各不相同。有了它，一个值就能直接定位到没有外键关系的那张表。',
-        'scene.aliasEmpty': '还没有业务键。场景也可以只靠表读，但那样每个阶段都要有一条已确认的连接。',
+        'scene.aliasEmpty': '还没有业务键。场景也可以只靠表读，但那样每个阶段都要有一条已批准或目录声明的连接。',
         'scene.addAlias': '添加业务键',
         'scene.aliasDefault': '键',
         'scene.aliasName': '键名',
@@ -1747,7 +1804,7 @@ window.__ModuleLoader__.load({
         'scene.stageName': '阶段名',
         'scene.stageTable': '读哪张表',
         'scene.stageLocate': '怎么到达这个阶段',
-        'scene.stageLocateEdge': '靠已确认的连接',
+        'scene.stageLocateEdge': '靠已批准或目录声明的连接',
         'scene.stageLocateAlias': '靠业务键',
         'scene.stageLocateWeak': '靠弱关联',
         'scene.stageColumns': '要显示的列，逗号分隔（最多 4 个）',
@@ -1771,8 +1828,10 @@ window.__ModuleLoader__.load({
         'scene.deleted': '已删除场景「{name}」。',
         'scene.dirty': '未保存的改动',
         'notice.discovered': '已导入数据库声明的外键。',
-        'notice.minedMany': '已从审计日志挖掘出 {n} 条连接——它们以「待确认」状态进入关系图。',
+        'notice.minedMany': '已从审计日志挖掘出 {n} 条连接——它们以候选状态进入关系图。',
         'notice.minedNone': '审计日志里没有关系图中还没有的连接。',
+        'notice.profiled': '已检查 {tested} 对列，记录 {candidates} 条结果。',
+        'notice.profileConfirmed': '全量确认完成，批准前请查看新证据。',
         'notice.verdict': '已记录：{verdict}。',
         'verdict.ok': '已确认这一步',
         'verdict.tooMany': '已标记：命中过多',
@@ -1785,7 +1844,12 @@ window.__ModuleLoader__.load({
         'notice.conditionSet': '条件已保存。',
         'notice.conditionCleared': '条件已清除。',
         'notice.edgeDeleted': '边已删除。',
-        'notice.edgeProposed': '连接已记录，起始状态为待确认。',
+        'notice.verifyDone': '已对照在线目录检查这条连接。',
+        'notice.approved': '已批准，追踪现在可以跟随这条连接。',
+        'notice.rejected': '已拒绝，这条连接不会被跟随。',
+        'notice.revoked': '已撤销批准，这条连接重新等待审核。',
+        'notice.reopened': '已重新打开为候选连接，批准前需要重新验证。',
+        'notice.edgeProposed': '连接已记录为候选；必须先验证并批准才能用于追踪。',
         'notice.edgeExisted': '这条连接本来就在关系图里——没有新增。',
         'header.backToChat': '返回会话',
         'header.docs': '在线文档',
@@ -5206,10 +5270,16 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-bg-layer-2);
       }
       /* The left border is the status, so a list of edges reads at a glance. */
-      .dbmcp-edge.is-pending {
+      .dbmcp-edge.is-pending,
+      .dbmcp-edge.is-candidate {
         border-left-color: var(--dsw-alias-state-warn-primary);
       }
-      .dbmcp-edge.is-confirmed {
+      .dbmcp-edge.is-verified {
+        border-left-color: var(--dsw-alias-brand-primary);
+      }
+      .dbmcp-edge.is-confirmed,
+      .dbmcp-edge.is-approved,
+      .dbmcp-edge.is-declared {
         border-left-color: var(--dsw-alias-state-idle-primary);
       }
       .dbmcp-edge.is-trusted {
@@ -5243,11 +5313,18 @@ window.__ModuleLoader__.load({
         flex: 0 0 auto;
         text-transform: lowercase;
       }
-      .dbmcp-edge-chip.is-pending {
+      .dbmcp-edge-chip.is-pending,
+      .dbmcp-edge-chip.is-candidate {
         border-color: var(--dsw-alias-state-warn-primary);
         color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-label-primary));
       }
-      .dbmcp-edge-chip.is-confirmed {
+      .dbmcp-edge-chip.is-verified {
+        border-color: var(--dsw-alias-brand-primary);
+        color: color-mix(in srgb, var(--dsw-alias-brand-primary) 70%, var(--dsw-alias-label-primary));
+      }
+      .dbmcp-edge-chip.is-confirmed,
+      .dbmcp-edge-chip.is-approved,
+      .dbmcp-edge-chip.is-declared {
         border-color: var(--dsw-alias-state-idle-primary);
         color: color-mix(in srgb, var(--dsw-alias-state-idle-primary) 55%, var(--dsw-alias-label-primary));
       }
@@ -11625,7 +11702,10 @@ function groupTables(tables) {
          want of one: fetching them up front would list every table of the
          source each time the page opens. */
       const [graphSchemaChoices, setGraphSchemaChoices] = React.useState([])
-      const [graphFilter, setGraphFilter] = React.useState(() => String(savedPanel.graphFilter || 'all'))
+      const [graphFilter, setGraphFilter] = React.useState(() => {
+        const stored = String(savedPanel.graphFilter || 'all')
+        return stored === 'pending' ? 'candidate' : (stored === 'confirmed' || stored === 'trusted') ? 'verified' : stored
+      })
       const [graphOpen, setGraphOpen] = React.useState('')
       /* A graph of fifty joins is read by looking for one: the needle narrows the
          rows on screen without touching the counts, which stay the graph's own. */
@@ -11634,6 +11714,10 @@ function groupTables(tables) {
       const [graphReason, setGraphReason] = React.useState('')
       const [graphCondition, setGraphCondition] = React.useState(null)
       const [graphConditionDraft, setGraphConditionDraft] = React.useState('')
+      /* The last profile answer belongs to the source it was measured on. It is
+         transient evidence, not saved panel state, because it names concrete
+         tables and columns from one live inspection. */
+      const [graphProfile, setGraphProfile] = React.useState(null)
       /* Sharing moves a whole graph + scenes through one JSON bundle. The text
          read from a chosen file and the last preview are transient: a bundle can
          carry somebody's table names, so neither is written to the browser store. */
@@ -11643,7 +11727,6 @@ function groupTables(tables) {
       /* Default is "import by the sender's status (when the catalog allows it)";
          the toggle makes every edge arrive pending. Both are decided here, not
          remembered — the same bundle can be imported into different databases. */
-      const [shareRespectStatus, setShareRespectStatus] = React.useState(true)
       const [shareLastImport, setShareLastImport] = React.useState('')
       const [shareBusy, setShareBusy] = React.useState(false)
       const [shareError, setShareError] = React.useState(null)
@@ -12544,7 +12627,6 @@ function groupTables(tables) {
       const COST_RULES = [
         { key: 'slowMs', min: 10, max: 60000, fallback: 200 },
         { key: 'timingWindow', min: 1, max: 20, fallback: 5 },
-        { key: 'trustSamples', min: 1, max: 20, fallback: 3 },
         { key: 'bigTableRows', min: 1000, max: 1000000000, fallback: 1000000 },
       ]
 
@@ -12556,27 +12638,21 @@ function groupTables(tables) {
           ? t('cost.slowMs')
           : rule.key === 'timingWindow'
             ? t('cost.timingWindow')
-            : rule.key === 'trustSamples'
-              ? t('cost.trustSamples')
-              : t('cost.bigTableRows')
+            : t('cost.bigTableRows')
 
       const costUnit = (rule) =>
         rule.key === 'slowMs'
           ? t('cost.slowMsUnit')
           : rule.key === 'timingWindow'
             ? t('cost.timingWindowUnit')
-            : rule.key === 'trustSamples'
-              ? t('cost.trustSamplesUnit')
-              : t('cost.bigTableRowsUnit')
+            : t('cost.bigTableRowsUnit')
 
       const costHint = (rule) =>
         rule.key === 'slowMs'
           ? t('cost.slowMsHint')
           : rule.key === 'timingWindow'
             ? t('cost.timingWindowHint')
-            : rule.key === 'trustSamples'
-              ? t('cost.trustSamplesHint')
-              : t('cost.bigTableRowsHint')
+            : t('cost.bigTableRowsHint')
 
       const costValues = React.useMemo(() => {
         const stored = (tools && tools.cost) || {}
@@ -12735,6 +12811,25 @@ function groupTables(tables) {
         const added = Number(payload.imported || 0)
         setNotice({
           message: added > 0 ? fmt(t('notice.minedMany'), { n: added }) : t('notice.minedNone'),
+          isError: false,
+        })
+      }
+
+      /* Data-profiling starts as a bounded sampled check. Only an explicit
+         button press on one pending pair pays for a full-table confirmation. */
+      const profileRelations = async (probeId) => {
+        const payload = await graphAction(
+          '/relations/profile',
+          probeId ? { confirm: [probeId] } : {},
+        )
+        if (!payload) return
+        setGraphProfile(payload)
+        const tested = Number(payload.testedPairs || 0)
+        const recorded = Array.isArray(payload.candidates) ? payload.candidates.length : 0
+        setNotice({
+          message: probeId
+            ? t('notice.profileConfirmed')
+            : fmt(t('notice.profiled'), { tested, candidates: recorded }),
           isError: false,
         })
       }
@@ -12906,7 +13001,6 @@ function groupTables(tables) {
           const data = await apiPost('/bundle/preview', {
             datasource: shareTarget,
             payload,
-            respectStatus: shareRespectStatus,
             schema: schemaValue(),
           })
           if (!data || data.ok === false) {
@@ -12932,7 +13026,6 @@ function groupTables(tables) {
           const data = await apiPost('/bundle/import', {
             datasource: shareTarget,
             payload,
-            respectStatus: shareRespectStatus,
             expectedRevision: sharePlan(sharePreview).revision,
           })
           if (!data || data.ok === false) {
@@ -13148,6 +13241,42 @@ function groupTables(tables) {
           { edge_id: edge.id, verdict, reason: reason || undefined },
           fmt(t('notice.verdict'), { verdict: verdictText(verdict, reason) }),
         )
+
+      /** Ask the server to check both endpoints against the live catalog. */
+      const verifyEdge = (edge) =>
+        graphAction('/relations/verify', { edge_id: edge.id }, t('notice.verifyDone'))
+
+      /** Human-only decisions go through the review CLI, never through feedback. */
+      const reviewEdge = (edge, action) =>
+        graphAction(
+          `/relations/${action}`,
+          { edge_id: edge.id },
+          action === 'approve'
+            ? t('notice.approved')
+            : action === 'reject'
+              ? t('notice.rejected')
+              : t('notice.revoked'),
+        )
+
+      /** Re-proposing a rejected edge reopens it as a fresh candidate. */
+      const reopenEdge = (edge) => {
+        const from = edge.from || {}
+        const to = edge.to || {}
+        return graphAction(
+          '/relations/propose',
+          {
+            from_table: from.table || '',
+            from_column: from.column || '',
+            to_table: to.table || '',
+            to_column: to.column || '',
+            from_schema: from.schema || undefined,
+            to_schema: to.schema || undefined,
+            condition: edge.condition || undefined,
+            note: edge.note || undefined,
+          },
+          t('notice.reopened'),
+        )
+      }
 
       const saveCondition = (edge, condition) =>
         graphAction(
@@ -14987,21 +15116,12 @@ function groupTables(tables) {
         const sceneConflicts = plan.sceneConflicts || []
         const stale = plan.stale || []
         const planScenes = plan.scenes || 0
-        const downgraded = plan.downgraded || []
         // Literal t() calls so the i18n dead-key check can see every reason.
         // The first eight are the *import* reasons: why a sender's confirmation
         // was lowered to pending. The last three are a refresh's own reasons and
         // are labelled in the refresh block below — one map keeps the dead-key
         // check able to see all of them.
         const downgradeReason = {
-          missing_table: t('share.reason.missing_table'),
-          missing_column: t('share.reason.missing_column'),
-          type_incompatible: t('share.reason.type_incompatible'),
-          not_checked: t('share.reason.not_checked'),
-          pending_all: t('share.reason.pending_all'),
-          stale_cache: t('share.reason.stale_cache'),
-          ambiguous_schema: t('share.reason.ambiguous_schema'),
-          column_in_other_schema: t('share.reason.column_in_other_schema'),
           budget: t('share.reason.budget'),
           connection: t('share.reason.connection'),
           statement: t('share.reason.statement'),
@@ -15201,25 +15321,6 @@ function groupTables(tables) {
             ),
           ),
           h(
-            'label',
-            { className: 'dbmcp-cell' },
-            h('span', { className: 'dbmcp-label' }, t('share.statusMode')),
-            h(
-              'select',
-              {
-                className: 'dbmcp-select',
-                value: shareRespectStatus ? 'original' : 'pending',
-                'aria-label': t('share.statusMode'),
-                onChange: (event) => {
-                  setShareRespectStatus(event.target.value !== 'pending')
-                  setSharePreview(null)
-                },
-              },
-              h('option', { value: 'original' }, t('share.statusOriginal')),
-              h('option', { value: 'pending' }, t('share.statusPendingAll')),
-            ),
-          ),
-          h(
             'div',
             { className: 'dbmcp-inline' },
             h(
@@ -15278,25 +15379,6 @@ function groupTables(tables) {
                 // contradict it.
                 catalogStale && !plan.catalogHint
                   ? h('p', { className: 'dbmcp-hint is-warn' }, t('share.staleCatalog'))
-                  : null,
-                downgraded.length
-                  ? h(
-                      'div',
-                      null,
-                      h('p', { className: 'dbmcp-label' }, t('share.downgraded')),
-                      downgraded.map((item, index) =>
-                        h(
-                          'p',
-                          { key: index, className: 'dbmcp-hint' },
-                          `${spellColumn(item)} — ${downgradeReason[item.reason] || item.reason}`,
-                          // `column_in_other_schema` names the schema that does
-                          // hold the column: the answer still came from the
-                          // configured schema, so the reader needs to know where
-                          // to look rather than being sent somewhere else.
-                          item.detail ? ` (${item.detail})` : '',
-                        ),
-                      ),
-                    )
                   : null,
                 plan.importId
                   ? h('p', { className: 'dbmcp-hint' }, h('span', { className: 'dbmcp-label' }, `${t('share.undo')}: `), h('code', null, plan.importId))
@@ -16139,18 +16221,26 @@ function groupTables(tables) {
          at. The status chip is the only thing that decides which buttons the
          row offers, because a pending edge and a trusted edge are not the same
          kind of claim. */
-      const edgeStatusClass = (status) => `dbmcp-pill dbmcp-edge-chip is-${status || 'pending'}`
+      /* Older graphs wrote pending/confirmed/trusted. Read them into the review
+         vocabulary so a stored filter or an unmigrated file never loses its colour. */
+      const canonicalEdgeStatus = (status) => {
+        const raw = status || 'candidate'
+        if (raw === 'pending') return 'candidate'
+        if (raw === 'confirmed' || raw === 'trusted') return 'verified'
+        return raw
+      }
 
-      const edgeStatusLabel = (status) =>
-        status === 'confirmed'
-          ? t('graph.statusConfirmed')
-          : status === 'trusted'
-            ? t('graph.statusTrusted')
-            : status === 'rejected'
-              ? t('graph.statusRejected')
-              : status === 'stale'
-                ? t('graph.statusStale')
-                : t('graph.statusPending')
+      const edgeStatusClass = (status) => `dbmcp-pill dbmcp-edge-chip is-${canonicalEdgeStatus(status)}`
+
+      const edgeStatusLabel = (status) => {
+        const current = canonicalEdgeStatus(status)
+        if (current === 'verified') return t('graph.statusVerified')
+        if (current === 'approved') return t('graph.statusApproved')
+        if (current === 'declared') return t('graph.statusDeclared')
+        if (current === 'stale') return t('graph.statusStale')
+        if (current === 'rejected') return t('graph.statusRejected')
+        return t('graph.statusPending')
+      }
 
       const edgeSourceLabel = (source) =>
         source === 'fk'
@@ -16159,7 +16249,11 @@ function groupTables(tables) {
             ? t('graph.sourceInferred')
             : source === 'audit_mined'
               ? t('graph.sourceMined')
-              : t('graph.sourceManual')
+              : source === 'imported'
+                ? t('graph.sourceImported')
+                : source === 'profiled'
+                  ? t('graph.sourceProfiled')
+                  : t('graph.sourceManual')
 
       const edgeFanout = (edge) => {
         const value = edge.stats && edge.stats.avgFanout
@@ -16174,11 +16268,15 @@ function groupTables(tables) {
 
       const edgeMeta = (edge) => {
         const parts = [edgeSourceLabel(edge.source)]
-        const confirmed = (edge.stats && edge.stats.confirmCount) || 0
-        if (confirmed) parts.push(fmt(t('graph.confirmedTimes'), { n: confirmed }))
+        const hits = (edge.stats && edge.stats.hitCount) || 0
+        if (hits) parts.push(fmt(t('graph.observedTimes'), { n: hits }))
         const rejected = (edge.stats && edge.stats.rejectCount) || 0
         if (rejected) parts.push(fmt(t('graph.rejectedTimes'), { n: rejected }))
-        parts.push(fmt(t('graph.fanout'), { value: edgeFanout(edge) }))
+        const verification = edge.verification || {}
+        if (verification.checkedAt) parts.push(fmt(t('graph.verifiedAt'), { at: localClock(verification.checkedAt) }))
+        const approval = edge.approval || {}
+        if (approval.approvedAt) parts.push(fmt(t('graph.approvedAt'), { at: localClock(approval.approvedAt) }))
+        if (typeof (edge.stats && edge.stats.avgFanout) === 'number') parts.push(fmt(t('graph.fanout'), { value: edgeFanout(edge) }))
         const cost = edgeCost(edge)
         /* "index unknown" is only worth saying when it changes a judgement. In
            the general meta line an unknown index is noise, so leave it out and
@@ -16209,38 +16307,62 @@ function groupTables(tables) {
         )
       }
 
-      /** The line under the join path: why it stopped being trusted, if it did. */
+      /** What the catalog check or the human review found, then runtime evidence. */
       const edgeReason = (edge) => {
+        const lines = []
+        const verification = edge.verification || {}
+        const invalid = Array.isArray(verification.reasons) ? verification.reasons.filter(Boolean) : []
+        if (verification.valid === false && invalid.length) {
+          lines.push(
+            h(
+              'p',
+              { key: 'verification', className: 'dbmcp-hint dbmcp-edge-why' },
+              `${t('graph.verificationFailed')} ${invalid.join(' · ')}`,
+            ),
+          )
+        }
+        const rejection = edge.rejection || {}
+        if (rejection.reason || rejection.note) {
+          lines.push(
+            h(
+              'p',
+              { key: 'rejection', className: 'dbmcp-hint dbmcp-edge-why' },
+              `${t('graph.rejectedBecause')} ${rejection.reason || rejection.note}`,
+            ),
+          )
+        }
         const failure = edge.stats && edge.stats.lastFailure
-        if (!failure) return null
-        const reason = failure.reason
-          ? failure.reason === 'wrong_column'
-            ? t('graph.reasonWrongColumn')
-            : failure.reason === 'needs_condition'
-              ? t('graph.reasonNeedsCondition')
-              : failure.reason === 'not_unique'
-                ? t('graph.reasonNotUnique')
-                : failure.reason
-          : ''
-        /* `too_many` is the verdict all three reject reasons are filed under, so
-           "matched too many rows (wrong column)" leads with the symptom and
-           leaves the decision in brackets. The decision is the thing the reader
-           made; the row count is only its evidence. */
-        const line =
-          failure.verdict === 'too_many'
-            ? reason
-              ? fmt(t('graph.verdictTooManyReason'), { reason })
-              : t('graph.verdictTooMany')
-            : reason
-              ? fmt(t('graph.failedBecause'), {
-                  verdict: failure.verdict === 'missing' ? t('graph.verdictMissing') : failure.verdict,
-                  reason,
-                })
-              : failure.verdict === 'missing'
-                ? t('graph.verdictMissing')
-                : failure.verdict
-        const when = failure.at ? ` ${fmt(t('graph.when'), { at: localClock(failure.at) })}` : ''
-        return h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, line, when)
+        if (failure) {
+          const reason = failure.reason
+            ? failure.reason === 'wrong_column'
+              ? t('graph.reasonWrongColumn')
+              : failure.reason === 'needs_condition'
+                ? t('graph.reasonNeedsCondition')
+                : failure.reason === 'not_unique'
+                  ? t('graph.reasonNotUnique')
+                  : failure.reason
+            : ''
+          /* `too_many` is the verdict all three reject reasons are filed under, so
+             "matched too many rows (wrong column)" leads with the symptom and
+             leaves the decision in brackets. The decision is the thing the reader
+             made; the row count is only its evidence. */
+          const line =
+            failure.verdict === 'too_many'
+              ? reason
+                ? fmt(t('graph.verdictTooManyReason'), { reason })
+                : t('graph.verdictTooMany')
+              : reason
+                ? fmt(t('graph.failedBecause'), {
+                    verdict: failure.verdict === 'missing' ? t('graph.verdictMissing') : failure.verdict,
+                    reason,
+                  })
+                : failure.verdict === 'missing'
+                  ? t('graph.verdictMissing')
+                  : failure.verdict
+          const when = failure.at ? ` ${fmt(t('graph.when'), { at: localClock(failure.at) })}` : ''
+          lines.push(h('p', { key: 'runtime', className: 'dbmcp-hint dbmcp-edge-why' }, line, when))
+        }
+        return lines.length ? h('div', { className: 'dbmcp-edge-reasons' }, lines) : null
       }
 
       /** The confirmation record: who moved this edge and when. */
@@ -16336,62 +16458,191 @@ function groupTables(tables) {
 
       /** The row actions each status offers — the state machine, made visible. */
       const edgeActions = (edge) => {
-        const status = edge.status || 'pending'
+        const status = canonicalEdgeStatus(edge.status)
         const buttons = []
-        if (status === 'pending') {
+        const open = graphOpen === edge.id
+        const addCondition = () =>
           buttons.push(
-            h('button', { key: 'ok', type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy, onClick: () => void sendFeedback(edge, 'ok') }, t('graph.confirm')),
-            h('button', { key: 'no', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => setGraphReason(edge.id) }, t('graph.reject')),
-            h('button', { key: 'when', type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => { setGraphCondition(edge.id); setGraphConditionDraft(edge.condition || '') } }, t('graph.addCondition')),
+            h(
+              'button',
+              {
+                key: 'when',
+                type: 'button',
+                className: 'dbmcp-btn is-small',
+                disabled: graphBusy,
+                onClick: () => {
+                  setGraphCondition(edge.id)
+                  setGraphConditionDraft(edge.condition || '')
+                },
+              },
+              t('graph.addCondition'),
+            ),
           )
+        if (status === 'candidate') {
+          buttons.push(
+            h('button', { key: 'verify', type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy, onClick: () => void verifyEdge(edge) }, t('graph.verify')),
+            h('button', { key: 'no', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void reviewEdge(edge, 'reject') }, t('graph.reject')),
+          )
+          addCondition()
+        } else if (status === 'verified') {
+          buttons.push(
+            h('button', { key: 'approve', type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy, onClick: () => void reviewEdge(edge, 'approve') }, t('graph.confirm')),
+            h('button', { key: 'verify', type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => void verifyEdge(edge) }, t('graph.reverify')),
+            h('button', { key: 'no', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void reviewEdge(edge, 'reject') }, t('graph.reject')),
+          )
+          addCondition()
         } else if (status === 'stale') {
           buttons.push(
-            h('button', { key: 'ok', type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy, onClick: () => void sendFeedback(edge, 'ok') }, t('graph.confirm')),
-            h('button', { key: 'when', type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => { setGraphCondition(edge.id); setGraphConditionDraft(edge.condition || '') } }, t('graph.addCondition')),
+            h('button', { key: 'verify', type: 'button', className: 'dbmcp-btn is-small is-primary', disabled: graphBusy, onClick: () => void verifyEdge(edge) }, t('graph.reverify')),
+            h('button', { key: 'no', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void reviewEdge(edge, 'reject') }, t('graph.reject')),
             h('button', { key: 'gone', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void removeEdge(edge) }, t('graph.remove')),
           )
+          addCondition()
         } else if (status === 'rejected') {
           buttons.push(
-            h('button', { key: 'ok', type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => void sendFeedback(edge, 'ok') }, t('graph.reopen')),
+            h('button', { key: 'reopen', type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy, onClick: () => void reopenEdge(edge) }, t('graph.reopen')),
             h('button', { key: 'gone', type: 'button', className: 'dbmcp-btn is-small is-danger', disabled: graphBusy, onClick: () => void removeEdge(edge) }, t('graph.remove')),
           )
-        }
-        /* A confirmed row is the answer, so it carries no verdict buttons — but a
-           verdict can be given by mistake, and a badge nobody can take back is a
-           trap. One correction is offered next to the record: it returns the edge
-           to pending, which is where every other action lives. */
-        if (status === 'confirmed' || status === 'trusted') {
-          const open = graphOpen === edge.id
+        } else if (status === 'approved' || status === 'declared') {
           buttons.push(
             h(
               'button',
               {
-                key: 'record',
-                type: 'button',
-                className: 'dbmcp-btn is-small is-plain',
-                onClick: () => setGraphOpen(open ? '' : edge.id),
-              },
-              open ? t('graph.hideRecord') : t('graph.record'),
-            ),
-            h(
-              'button',
-              {
-                key: 'back',
+                key: 'report',
                 type: 'button',
                 className: 'dbmcp-btn is-small is-plain',
                 disabled: graphBusy,
-                title: t('graph.withdrawHint'),
-                onClick: () => void sendFeedback(edge, 'withdrawn'),
+                onClick: () => setGraphReason(graphReason === edge.id ? '' : edge.id),
               },
-              t('graph.withdraw'),
+              t('graph.report'),
             ),
           )
+          if (status === 'approved') {
+            addCondition()
+            buttons.push(
+              h(
+                'button',
+                {
+                  key: 'revoke',
+                  type: 'button',
+                  className: 'dbmcp-btn is-small is-plain',
+                  disabled: graphBusy,
+                  title: t('graph.withdrawHint'),
+                  onClick: () => void reviewEdge(edge, 'revoke'),
+                },
+                t('graph.withdraw'),
+              ),
+            )
+          }
         }
+        /* The record is a ledger, not a reward for approval: candidates show who
+           tried to verify them, approved edges show who signed off, and rejected
+           edges show why. */
+        buttons.push(
+          h(
+            'button',
+            {
+              key: 'record',
+              type: 'button',
+              className: 'dbmcp-btn is-small is-plain',
+              onClick: () => setGraphOpen(open ? '' : edge.id),
+            },
+            open ? t('graph.hideRecord') : t('graph.record'),
+          ),
+        )
         return buttons.length === 0 ? null : h('div', { className: 'dbmcp-inline dbmcp-edge-actions' }, buttons)
       }
 
+      const profileExpired = (profile) => {
+        const at = Date.parse((profile && profile.expiresAt) || '')
+        return Number.isFinite(at) && at <= Date.now()
+      }
+
+      const profileFlagLabel = (flag) =>
+        flag === 'commonDomain'
+          ? t('graph.profileFlagCommonDomain')
+          : flag === 'directionAmbiguous'
+            ? t('graph.profileFlagDirectionAmbiguous')
+            : String(flag)
+
+      /* Evidence stays beside the verdict it informed. A grade is not a reason
+         to hide what was measured: sample size, misses, coverage, and expiry
+         are visible before someone decides to approve the join. */
+      const edgeProfileEvidence = (edge) => {
+        const profile = edge && edge.profile
+        if (!profile || profile.method !== 'server_profile') return null
+        const sampling = profile.sampling || {}
+        const observed = profile.observed || {}
+        const coverage = profile.coverage || {}
+        const expired = profileExpired(profile)
+        const depth = profile.depth === 'full' ? t('graph.profileDepthFull') : t('graph.profileDepthShallow')
+        const coverageLabel = coverage.complete
+          ? t('graph.profileCoverageComplete')
+          : `${t('graph.profileCoveragePartial')} (${coverage.reason || 'sample_only'})`
+        const flags = (Array.isArray(profile.flags) ? profile.flags : []).map(profileFlagLabel).join(', ')
+        return h(
+          'div',
+          { className: `dbmcp-edge-profile${expired ? ' is-stale' : ''}` },
+          h(
+            'p',
+            { className: 'dbmcp-hint dbmcp-edge-profile-head' },
+            `${t('graph.profileEvidence')} · ${depth} · ${t('graph.profileGrade')} ${profile.grade}`,
+          ),
+          ...(profile.depth === 'full'
+            ? [
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  coverage.complete
+                    ? fmt(t('graph.profileEvidenceFull'), { orphans: Number(observed.orphanRows || 0) })
+                    : fmt(t('graph.profileEvidenceFullPartial'), { reason: coverage.reason || 'query_error' }),
+                ),
+              ]
+            : [
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  fmt(t('graph.profileEvidenceSampling'), {
+                    rows: Number(sampling.observedRows || 0),
+                    cap: Number(sampling.rowCap || 0),
+                    distinct: Number(sampling.observedDistinct || 0),
+                    truncated: sampling.truncated ? t('graph.profileTruncated') : t('graph.profileNotTruncated'),
+                  }),
+                ),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint' },
+                  fmt(t('graph.profileEvidenceObserved'), {
+                    probed: Number(observed.probedDistinct || 0),
+                    matched: Number(observed.matchedDistinct || 0),
+                    unmatched: Number(observed.unmatchedDistinct || 0),
+                    parentFound: Number(observed.parentFoundDistinct || 0),
+                    orphans: Number(observed.orphanRows || 0),
+                  }),
+                ),
+              ]),
+          h(
+            'p',
+            { className: 'dbmcp-hint' },
+            fmt(t('graph.profileEvidenceCoverage'), {
+              coverage: coverageLabel,
+              queries: Number(coverage.queries || 0),
+              ms: Number(coverage.ms || 0),
+            }),
+          ),
+          flags ? h('p', { className: 'dbmcp-hint' }, fmt(t('graph.profileEvidenceFlags'), { flags })) : null,
+          h(
+            'p',
+            { className: 'dbmcp-hint' },
+            expired
+              ? fmt(t('graph.profileEvidenceStale'), { at: profile.expiresAt })
+              : fmt(t('graph.profileEvidenceExpires'), { at: profile.expiresAt }),
+          ),
+        )
+      }
+
       const renderEdge = (edge) => {
-        const status = edge.status || 'pending'
+        const status = canonicalEdgeStatus(edge.status)
         const open = graphOpen === edge.id
         /* An opened row is also the row something jumped to, so it gets a focus ring:
            on a page with thirteen edges, the record alone does not say which one. */
@@ -16417,7 +16668,8 @@ function groupTables(tables) {
           h('p', { className: 'dbmcp-hint dbmcp-edge-meta' }, edgeMeta(edge)),
           edgePlaces(edge),
           edge.condition ? h('p', { className: 'dbmcp-hint dbmcp-edge-when' }, `${t('graph.whenClause')} ${edge.condition}`) : null,
-          status === 'stale' || status === 'rejected' ? edgeReason(edge) : null,
+          edgeReason(edge),
+          edgeProfileEvidence(edge),
           edgeActions(edge),
           edgeRejectMenu(edge),
           edgeConditionEditor(edge),
@@ -16478,20 +16730,22 @@ function groupTables(tables) {
         const list = (graph && graph.edges) || []
         const counts = (graph && graph.counts) || null
         const total = (graph && graph.total) || 0
-        const pending = counts ? counts.pending : 0
-        const confirmed = counts ? counts.confirmed + counts.trusted : 0
-        const broken = counts ? counts.stale + counts.rejected : 0
+        const pending = counts ? (counts.candidate || 0) + (counts.pending || 0) : 0
+        const verified = counts ? (counts.verified || 0) + (counts.confirmed || 0) + (counts.trusted || 0) : 0
+        const confirmed = counts ? (counts.approved || 0) + (counts.declared || 0) : 0
+        const broken = counts ? (counts.stale || 0) + (counts.rejected || 0) : 0
         const filters = [
           { id: 'all', label: t('graph.filterAll'), count: total },
-          { id: 'pending', label: t('graph.filterPending'), count: pending },
-          { id: 'confirmed', label: t('graph.filterConfirmed'), count: confirmed },
+          { id: 'candidate', label: t('graph.filterPending'), count: pending },
+          { id: 'verified', label: t('graph.filterVerified'), count: verified },
+          { id: 'approved', label: t('graph.filterConfirmed'), count: confirmed },
           { id: 'broken', label: t('graph.filterBroken'), count: broken },
         ]
         const matches = (edge) => {
           if (graphFilter === 'all') return true
-          if (graphFilter === 'confirmed') return edge.status === 'confirmed' || edge.status === 'trusted'
-          if (graphFilter === 'broken') return edge.status === 'stale' || edge.status === 'rejected'
-          return (edge.status || 'pending') === graphFilter
+          const status = canonicalEdgeStatus(edge.status)
+          if (graphFilter === 'approved') return status === 'approved' || status === 'declared'
+          return status === graphFilter
         }
         /* The needle reads what a reader has in hand when they go looking for one
            row: a table, a column, a condition, the file a scan found it in. */
@@ -16533,6 +16787,7 @@ function groupTables(tables) {
                   setGraphOpen('')
                   setGraphCondition('')
                   setGraphReason('')
+                  setGraphProfile(null)
                 },
               },
               sources.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)),
@@ -16555,6 +16810,82 @@ function groupTables(tables) {
           : graphSchema
             ? h('span', { className: 'dbmcp-pill' }, graphSchema)
             : null
+        const profilePanel = graphProfile
+          ? (() => {
+              const candidates = Array.isArray(graphProfile.candidates) ? graphProfile.candidates : []
+              const needs = Array.isArray(graphProfile.needsConfirm) ? graphProfile.needsConfirm : []
+              return h(
+                'div',
+                { className: 'dbmcp-profile-panel' },
+                h(
+                  'div',
+                  { className: 'dbmcp-profile-panel-head' },
+                  h('p', { className: 'dbmcp-profile-panel-title' }, t('graph.profileTitle')),
+                  h(
+                    'button',
+                    { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setGraphProfile(null) },
+                    t('graph.profileDismiss'),
+                  ),
+                ),
+                h('p', { className: 'dbmcp-hint dbmcp-profile-panel-summary' }, t('graph.profileHint')),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint dbmcp-profile-panel-summary' },
+                  fmt(t('graph.profileSummary'), {
+                    tested: Number(graphProfile.testedPairs || 0),
+                    untested: Number(graphProfile.untestedPairs || 0),
+                    ms: Number(graphProfile.elapsedMs || 0),
+                  }),
+                ),
+                h(
+                  'p',
+                  { className: 'dbmcp-hint dbmcp-profile-panel-summary' },
+                  candidates.length > 0
+                    ? fmt(t('graph.profileCandidates'), { n: candidates.length })
+                    : t('graph.profileNone'),
+                ),
+                needs.length > 0
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-profile-needs' },
+                      h('p', { className: 'dbmcp-label' }, fmt(t('graph.profilePending'), { n: needs.length })),
+                      h('p', { className: 'dbmcp-hint' }, t('graph.profilePendingHint')),
+                      needs.map((need) =>
+                        h(
+                          'div',
+                          { key: need.probeId, className: 'dbmcp-profile-need' },
+                          h('p', { className: 'dbmcp-profile-need-title' }, spellEdge(need.pair)),
+                          h(
+                            'p',
+                            { className: 'dbmcp-hint dbmcp-profile-need-meta' },
+                            need.estimatedRows === null || need.estimatedRows === undefined
+                              ? fmt(t('graph.profilePendingMetaNoRows'), {
+                                  reason: need.reason || 'sample_only',
+                                  seconds: Number(need.expiresInSeconds || 0),
+                                })
+                              : fmt(t('graph.profilePendingMeta'), {
+                                  rows: need.estimatedRows,
+                                  reason: need.reason || 'sample_only',
+                                  seconds: Number(need.expiresInSeconds || 0),
+                                }),
+                          ),
+                          h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'dbmcp-btn is-small',
+                              disabled: graphBusy,
+                              onClick: () => void profileRelations(need.probeId),
+                            },
+                            t('graph.profileConfirmOne'),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null,
+              )
+            })()
+          : null
         return h(
           Card,
           {
@@ -16565,6 +16896,7 @@ function groupTables(tables) {
               { className: 'dbmcp-inline' },
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => void discoverEdges() }, t('graph.discover')),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => void mineEdges() }, t('graph.mine')),
+              h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => void profileRelations() }, t('graph.profile')),
               h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: graphBusy || !graphTarget, onClick: () => setGraphForm(graphForm ? null : {}) }, graphForm ? t('graph.cancel') : t('graph.add')),
             ),
           },
@@ -16604,6 +16936,7 @@ function groupTables(tables) {
                 ),
               ),
           graphForm ? renderEdgeForm() : null,
+          profilePanel,
           graphError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, graphError) : null,
           graphBusy && !graph ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
           sources.length === 0 ? null : visible.length === 0
@@ -16785,7 +17118,7 @@ function groupTables(tables) {
           const names = []
           for (const edge of edges) {
             const status = String((edge && edge.status) || '')
-            if (status !== 'confirmed' && status !== 'trusted') continue
+            if (status !== 'approved' && status !== 'declared') continue
             const from = (edge.from && edge.from.table) || ''
             const to = (edge.to && edge.to.table) || ''
             if (foldName(from) === folded && !known.has(foldName(to)) && to) names.push(String(to))
@@ -17697,16 +18030,6 @@ function groupTables(tables) {
                         {
                           type: 'button',
                           className: 'dbmcp-btn is-small is-plain',
-                          title: t('trace.judgeOk'),
-                          onClick: () => void judgeStep(edge.id, 'ok'),
-                        },
-                        '✓',
-                      ),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small is-plain',
                           title: t('trace.judgeWrong'),
                           onClick: () => setTraceOpen(traceOpen === `${node.index}` ? '' : `${node.index}`),
                         },
@@ -18171,13 +18494,6 @@ function groupTables(tables) {
         if (n === null || n === undefined) return ''
         return fmt(t('stage.avgRows'), { n })
       }
-      /* Feedback belongs on the steps that need a decision: a pending edge, an
-         abnormal fanout or an empty step. A confirmed/trusted step keeps its
-         feedback behind the end-of-row "..." so the strong path reads clean. */
-      const stageNeedsFeedback = (row) => {
-        const flags = (row && row.feedback) || {}
-        return Boolean(flags.pending || flags.abnormalFanout || flags.empty)
-      }
       const renderStageRow = (row, index) => {
         const nested = Boolean(row.parent)
         const label = stageStatusText(row)
@@ -18222,52 +18538,35 @@ function groupTables(tables) {
              a stage waiting on a scan decision has no edge to judge. */
           row.missed || row.incomplete || pending || weak
             ? null
-            : stageNeedsFeedback(row)
-              ? h(
-                  'div',
-                  { className: 'dbmcp-stage-feedback' },
-                  h('span', { className: edgeStatusClass((((row.detail || {}).edge || {}).status) || 'confirmed') }, edgeStatusLabel((((row.detail || {}).edge || {}).status) || 'confirmed')),
-                  (row.detail || {}).fanout ? h('span', { className: 'dbmcp-hint' }, fanoutLabel(row.detail.fanout)) : null,
-                  (row.detail || {}).edge
-                    ? h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          onClick: () => void judgeStep((row.detail.edge || {}).id, 'ok'),
-                        },
-                        t('trace.judgeOk'),
-                      )
-                    : null,
-                )
-              : h(
-                  'details',
-                  { className: 'dbmcp-stage-more' },
-                  h('summary', { className: 'dbmcp-stage-morebtn' }, '⋯'),
-                  (row.detail || {}).sql
-                    ? h('pre', { className: 'dbmcp-stage-sql' }, String(row.detail.sql))
-                    : null,
-                  (row.detail || {}).values && (row.detail.values || []).length
-                    ? h('p', { className: 'dbmcp-hint' }, `${t('stage.binds')}: ${(row.detail.values || []).map(String).join(', ')}`)
-                    : null,
-                  typeof (row.detail || {}).ms === 'number'
-                    ? h('p', { className: 'dbmcp-hint' }, fmt(t('trace.stepMs'), { ms: row.detail.ms }))
-                    : null,
-                  (row.detail || {}).fanout ? h('p', { className: 'dbmcp-hint' }, fanoutLabel(row.detail.fanout)) : null,
-                  /* All four verdicts live here too, not only on the free-walk
-                     detail: a scene row is still a join somebody can judge. */
-                  (row.detail || {}).edge
-                    ? h(
-                        'div',
-                        { className: 'dbmcp-inline dbmcp-trace-reasons' },
-                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'not_unique') }, t('graph.reasonNotUnique')),
-                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'wrong_column') }, t('graph.reasonWrongColumn')),
-                        h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'needs_condition') }, t('graph.reasonNeedsCondition')),
-                        h('button', { type: 'button', className: 'dbmcp-btn is-small is-plain', onClick: () => void judgeStep((row.detail.edge || {}).id, 'missing') }, t('trace.judgeMissing')),
-                        h('button', { type: 'button', className: 'dbmcp-btn is-small is-danger', onClick: () => void judgeStep((row.detail.edge || {}).id, 'irrelevant') }, t('trace.judgeIrrelevant')),
-                      )
-                    : null,
-                ),
+            : h(
+                'details',
+                { className: 'dbmcp-stage-more' },
+                h('summary', { className: 'dbmcp-stage-morebtn' }, '⋯'),
+                h('span', { className: edgeStatusClass((((row.detail || {}).edge || {}).status) || 'approved') }, edgeStatusLabel((((row.detail || {}).edge || {}).status) || 'approved')),
+                (row.detail || {}).sql
+                  ? h('pre', { className: 'dbmcp-stage-sql' }, String(row.detail.sql))
+                  : null,
+                (row.detail || {}).values && (row.detail.values || []).length
+                  ? h('p', { className: 'dbmcp-hint' }, `${t('stage.binds')}: ${(row.detail.values || []).map(String).join(', ')}`)
+                  : null,
+                typeof (row.detail || {}).ms === 'number'
+                  ? h('p', { className: 'dbmcp-hint' }, fmt(t('trace.stepMs'), { ms: row.detail.ms }))
+                  : null,
+                (row.detail || {}).fanout ? h('p', { className: 'dbmcp-hint' }, fanoutLabel(row.detail.fanout)) : null,
+                /* Runtime failures are feedback, not a second approval: the only
+                   decision here is to flag a join that misbehaved. */
+                (row.detail || {}).edge
+                  ? h(
+                      'div',
+                      { className: 'dbmcp-inline dbmcp-trace-reasons' },
+                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'not_unique') }, t('graph.reasonNotUnique')),
+                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'wrong_column') }, t('graph.reasonWrongColumn')),
+                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'needs_condition') }, t('graph.reasonNeedsCondition')),
+                      h('button', { type: 'button', className: 'dbmcp-btn is-small is-plain', onClick: () => void judgeStep((row.detail.edge || {}).id, 'missing') }, t('trace.judgeMissing')),
+                      h('button', { type: 'button', className: 'dbmcp-btn is-small is-danger', onClick: () => void judgeStep((row.detail.edge || {}).id, 'irrelevant') }, t('trace.judgeIrrelevant')),
+                    )
+                  : null,
+              ),
         )
       }
       const renderStages = (stages) => {
@@ -18784,7 +19083,7 @@ function groupTables(tables) {
             ? h(
                 'p',
                 { className: 'dbmcp-hint dbmcp-trace-legend' },
-                `${t('trace.legend')} ${t('graph.statusTrusted')} / ${t('graph.statusConfirmed')} / ${t('trace.sceneClaim')} / ${t('trace.outsideChip')} — ${t('trace.legendFeedback')}`,
+                `${t('trace.legend')} ${t('graph.statusDeclared')} / ${t('graph.statusApproved')} / ${t('trace.sceneClaim')} / ${t('trace.outsideChip')} — ${t('trace.legendFeedback')}`,
               )
             : null,
           stopped.length > 0
@@ -18812,7 +19111,7 @@ function groupTables(tables) {
                   return h(
                     'p',
                     { key: `${reachText}:${index}`, className: 'dbmcp-hint dbmcp-trace-pending' },
-                    h('span', { className: edgeStatusClass('pending') }, edgeStatusLabel('pending')),
+                    h('span', { className: edgeStatusClass(item.edge && item.edge.status) }, edgeStatusLabel(item.edge && item.edge.status)),
                     ' ',
                     item.edge ? `${item.edge.from.table}.${item.edge.from.column} → ${item.edge.to.table}.${item.edge.to.column}` : '',
                     reachText ? ` （→ ${reachText}）` : '',

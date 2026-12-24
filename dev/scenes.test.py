@@ -486,11 +486,12 @@ class SceneLinks(unittest.TestCase):
         self.tmp.cleanup()
 
     def _confirm(self, frm, frm_column, to, to_column):
-        """One confirmed join, the way the Relations page leaves it."""
+        """One approved join, the state a trace walks."""
         import relations
 
         proposed = relations.propose(self.profile, frm, frm_column, to, to_column)
-        relations.feedback(self.profile, proposed["edge"]["id"], "ok")
+        relations.record_verification(self.profile, proposed["edge"]["id"], {"valid": True})
+        relations.approve(self.profile, proposed["edge"]["id"])
 
     def test_the_link_statuses_match_what_the_walker_follows(self):
         """A scene advertises exactly the edges a trace would follow. If the two
@@ -508,7 +509,7 @@ class SceneLinks(unittest.TestCase):
         edge = scene["edges"][0]
         self.assertEqual(edge["from"], {"table": "t_order", "column": "id"})
         self.assertEqual(edge["to"], {"table": "t_trans", "column": "order_id"})
-        self.assertIn(edge["status"], ("confirmed", "trusted"))
+        self.assertEqual(edge["status"], "approved")
 
     def test_a_join_leaving_the_scene_is_not_reported(self):
         self._confirm("t_order", "id", "t_trans", "order_id")

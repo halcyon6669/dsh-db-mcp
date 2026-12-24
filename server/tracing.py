@@ -1,8 +1,9 @@
 """Trace one value through the relation graph.
 
 The walker is deliberately dumb. It never invents a join: it only follows edges
-somebody confirmed, it reads rows with bound parameters, and it reports every
-place the walk stopped instead of quietly returning a shorter answer.
+approved by a human or declared by a database foreign key, it reads rows with
+bound parameters, and it reports every place the walk stopped instead of quietly
+returning a shorter answer.
 
 Two rules keep the output honest:
 
@@ -17,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 from collections import deque
 
@@ -34,10 +36,12 @@ PROBE_SECONDS = 3.0
 SAMPLE_ROWS = 10
 SAMPLE_COLUMNS = 6
 
-# Only these two are walked. A pending edge is a suggestion nobody confirmed, and
-# a rejected one is on the blacklist; following either would make the trace
-# assert joins the graph itself does not claim.
-WALK_STATUSES = ("confirmed", "trusted")
+# Only a human approval or a database-declared foreign key is walked. A candidate
+# or verified edge is waiting for approval, stale needs re-verification, and a
+# rejected one is on the blacklist; following any of them would make the trace
+# assert a join the graph does not claim.
+WALK_STATUSES = ("approved", "declared")
+HINT_STATUSES = ("candidate", "verified")
 DIRECTIONS = ("down", "up", "both")
 
 # The status a step carries when the walker stopped to ask instead of paying for
@@ -131,7 +135,7 @@ def _edge_summary(edge: dict) -> dict:
 
 
 def _pending_hints(pending: list[dict], visited: set[tuple[str, str]]) -> list[dict]:
-    """The pending edges that touch a table this walk actually read.
+    """The unapproved edges that touch a table this walk actually read.
 
     An edge hanging off a table the walk never reached is not a useful hint — the
     caller cannot act on it from here, and listing it clutters the panel. Only the
@@ -154,7 +158,7 @@ def _pending_hints(pending: list[dict], visited: set[tuple[str, str]]) -> list[d
                         "schema": to.get("schema"),
                         "column": to.get("column"),
                     },
-                    "reason": "the edge is pending — confirm it to let the trace follow it",
+                    "reason": "the edge is not approved — verify it and approve it in the panel to let the trace follow it",
                 }
             )
         elif _node_key(to.get("table"), to.get("schema")) in visited:
@@ -166,7 +170,7 @@ def _pending_hints(pending: list[dict], visited: set[tuple[str, str]]) -> list[d
                         "schema": frm.get("schema"),
                         "column": frm.get("column"),
                     },
-                    "reason": "the edge is pending — confirm it to let the trace follow it",
+                    "reason": "the edge is not approved — verify it and approve it in the panel to let the trace follow it",
                 }
             )
     return hints
@@ -174,6 +178,28 @@ def _pending_hints(pending: list[dict], visited: set[tuple[str, str]]) -> list[d
 
 def _walkable(edges) -> list[dict]:
     return [edge for edge in edges if edge.get("status") in WALK_STATUSES]
+
+
+def _schema_failure(error: BaseException) -> bool:
+    """Whether a driver error is a missing column, table, view or schema."""
+    if not error or engines._is_timeout(error):
+        return False
+    sqlstate = engines._sqlstate_of(error)
+    if sqlstate in ("42703", "42P01", "42S22", "42S02", "3F000"):
+        return True
+    if engines._error_number_of(error) in (1049, 1051, 1054, 1146):
+        return True
+    text = str(error).lower()
+    if any(code in text for code in ("ora-00904", "ora-00942", "ora-00980", "error 1054", "error 1146")):
+        return True
+    return bool(
+        re.search(
+            r"(?:no such (?:column|table|view|schema|index))"
+            r"|(?:unknown (?:column|table))"
+            r"|(?:(?:column|relation|table|view|schema|index)[^\n]{0,100}(?:does not exist|doesn't exist))",
+            text,
+        )
+    )
 
 
 def _incident(edges, table: str, schema: str | None = None) -> list[tuple]:
@@ -1187,7 +1213,7 @@ def _stage_view(chosen_scene, steps, alias_rows=None, weak_rows=None) -> dict | 
                         "values": (step.get("condition") or {}).get("binds") or [],
                     },
                     "feedback": {
-                        "pending": bool((step.get("edge") or {}).get("status") == "pending"),
+                        "pending": bool((step.get("edge") or {}).get("status") in ("candidate", "verified", "stale")),
                         "abnormalFanout": bool((step.get("fanout") or 0) > 10),
                         "empty": not (step.get("rows") or 0),
                     },
@@ -1244,7 +1270,7 @@ def trace(
     scene: str | None = None,
     entry_schema: str | None = None,
 ) -> dict:
-    """Follow one value across every confirmed join that touches it."""
+    """Follow one value across every approved or declared join that touches it."""
     started = time.perf_counter()
     text = str(value if value is not None else "").strip()
     if not text:
@@ -1285,7 +1311,7 @@ def trace(
     doc = relations.load(profile)
     all_edges = doc.get("edges") or []
     walkable = _walkable(all_edges)
-    pending = [edge for edge in all_edges if edge.get("status") == "pending"]
+    pending = [edge for edge in all_edges if edge.get("status") in HINT_STATUSES]
 
     warnings: list[dict] = []
 
@@ -1310,18 +1336,17 @@ def trace(
         return described[key]
 
     if not walkable:
-        # Two very different situations looked identical here. With nothing but
-        # pending edges, "run discover_relations" sends the caller back to a step
-        # they just completed — the edges are already in, waiting for a decision.
-        # Name the real next move instead.
+        # With nothing but unapproved edges, "run discover_relations" sends the
+        # caller back to a step they just completed. Name the real next move:
+        # verify the candidate, then have a human approve it in the panel.
         if pending:
             warnings.append(
                 {
                     "code": "edges_pending",
                     "message": (
-                        f"{len(pending)} edge(s) in this graph are still pending and none is "
-                        "confirmed, so the walk had nothing to follow — call feedback_relation "
-                        "with verdict 'ok' on the ones you trust, or trace with an entry point"
+                        f"{len(pending)} edge(s) in this graph are unapproved and none is approved "
+                        "or declared, so the walk had nothing to follow — call verify_relation, "
+                        "then approve the joins in the panel, or trace with an entry point"
                     ),
                 }
             )
@@ -1330,7 +1355,7 @@ def trace(
                 {
                     "code": "no_edges",
                     "message": (
-                        "no confirmed edge to follow — run discover_relations to import "
+                        "no approved or declared edge to follow — run discover_relations to import "
                         "the declared foreign keys, or propose_relation for a join the "
                         "catalog does not declare"
                     ),
@@ -1428,6 +1453,7 @@ def trace(
     # when the walk has no edge to follow.
 
     steps: list[dict] = []
+    observations: list[dict] = []
     stopped: list[dict] = []
     outside: list[dict] = []
     # Every expensive hop this walk refused to pay for, so one decision can cover
@@ -1676,6 +1702,7 @@ def trace(
             continue
 
         failure = None
+        failure_error = None
         # This step is being paid for because the caller approved it. Marking it
         # is not decoration: a step that ran after a confirmation has to be
         # distinguishable from one that ran because it was cheap, and if the
@@ -1700,11 +1727,13 @@ def trace(
             found = {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": binds}
             status = "error"
             failure = str(error)
+            failure_error = error
             timed_out = engines._is_timeout(error)
         except Exception as error:  # a driver error the guard did not classify
             found = {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": binds}
             status = "error"
             failure = str(error)
+            failure_error = error
             timed_out = False
         # A condition is a user's guess about a column that may not exist. Losing
         # the whole trace over a typo in it would be worse than losing the
@@ -1717,6 +1746,7 @@ def trace(
                 )
                 status = "hit" if found["rows"] else "empty"
                 failure = None
+                failure_error = None
                 warnings.append(
                     {
                         "code": "condition_failed",
@@ -1804,6 +1834,26 @@ def trace(
         elif found["truncated"]:
             step["note"] = f"stopped at {row_limit} rows; the value has more matches than that"
         steps.append(step)
+        if edge_id:
+            if status in ("hit", "empty") and not timed_out:
+                observation = {
+                    "edgeId": edge_id,
+                    "status": status,
+                    "rows": len(rows),
+                    "ms": step_ms,
+                }
+                if fanout is not None:
+                    observation["maxFanout"] = fanout
+            elif timed_out:
+                observation = {"edgeId": edge_id, "status": "timeout", "reason": failure}
+            elif failure is not None and _schema_failure(failure_error):
+                observation = {"edgeId": edge_id, "status": "invalid", "reason": failure}
+            elif failure is not None:
+                observation = {"edgeId": edge_id, "status": "error", "reason": failure}
+            else:
+                observation = None
+            if observation:
+                observations.append(observation)
 
         if not rows:
             continue
@@ -1912,24 +1962,16 @@ def trace(
             }
         )
 
-    # Every step that measured something is reported back to the graph, so the
-    # cost of an edge comes from traces that actually happened instead of from a
-    # separate bookkeeping call nobody makes.
-    measured = {
-        step["edge"]["id"]: step["ms"]
-        for step in steps
-        if step.get("edge")
-        and step.get("edge", {}).get("id")
-        and step.get("status") in ("hit", "empty")
-        and not step.get("timedOut")
-    }
+    # Every executed step is reported back as a runtime observation. Hits and
+    # empties carry the measured timing/fanout; only a real schema failure makes
+    # an approved edge stale, without touching its structural verification.
     try:
-        relations.note_timings(profile, measured)
+        relations.record_observations(profile, observations)
     except store.StoreError:
         pass
 
-    # Pending edges are reported, not followed: they are the next thing the
-    # caller can turn on, and silently ignoring them looks like a missing join.
+    # Unapproved edges are reported, not followed: they are the next thing the
+    # caller can act on, and silently ignoring them looks like a missing join.
     hints = _pending_hints(pending, visited_tables)
 
     # Phase C: alias stages are located straight on the input business key and
