@@ -15,6 +15,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PACKAGE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -285,6 +286,121 @@ class ProfilingTests(unittest.TestCase):
         with self.assertRaises(store.StoreError) as caught:
             profiling.profile_relations(bogus, self.connection)
         self.assertEqual(caught.exception.code, "user_error")
+
+    def test_gaussdb_shallow_confirm_and_pagination(self):
+        """GaussDB uses postgres-style SQL through the py_opengauss cursor.
+
+        The fake raw connection speaks py_opengauss' `prepare(sql)(*params)`
+        surface over an attached in-memory SQLite schema named `public`.
+        Metadata is stubbed because openGauss catalogs are not SQLite's. The
+        actual `_GaussConnection`/`_GaussCursor` wrapper remains in the path,
+        so placeholder rewriting and `fetchmany` are exercised end to end.
+        """
+        raw_db = sqlite3.connect(":memory:")
+        raw_db.execute("ATTACH DATABASE ':memory:' AS public")
+        raw_db.execute('CREATE TABLE "public"."customers" (id INTEGER PRIMARY KEY, email TEXT)')
+        raw_db.execute('CREATE TABLE "public"."orders" (id INTEGER PRIMARY KEY, customer_id INTEGER)')
+        raw_db.executemany(
+            'INSERT INTO "public"."customers" VALUES (?, ?)',
+            [(i, f"gauss{i}@example.test") for i in range(1, 41)],
+        )
+        raw_db.executemany(
+            'INSERT INTO "public"."orders" VALUES (?, ?)',
+            [(i, (i % 30) + 1) for i in range(1, 41)],
+        )
+        raw_db.commit()
+        self.addCleanup(raw_db.close)
+
+        metadata = {
+            "customers": {
+                "schema": "public", "table": "customers",
+                "columns": [{"name": "id", "type": "integer"}, {"name": "email", "type": "text"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+            "orders": {
+                "schema": "public", "table": "orders",
+                "columns": [{"name": "id", "type": "integer"}, {"name": "customer_id", "type": "integer"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+        }
+
+        class _FakeGaussRaw:
+            def __init__(self):
+                self.prepared = []
+                self.direct = []
+
+            def prepare(self, sql):
+                self.prepared.append(sql)
+
+                def statement(*params):
+                    if sql.lstrip().upper().startswith("SET "):
+                        statement.column_names = []
+                        return ("SET", None)
+                    translated = sql
+                    for index in range(len(params), 0, -1):
+                        translated = translated.replace(f"${index}", "?")
+                    cursor = raw_db.execute(translated, params)
+                    statement.column_names = [column[0] for column in cursor.description or []]
+                    return cursor.fetchall()
+
+                statement.column_names = []
+                return statement
+
+            def execute(self, sql):
+                self.direct.append(sql)
+
+            def close(self):
+                pass
+
+        raw = _FakeGaussRaw()
+        gauss = {
+            "id": "gauss-profile-demo", "name": "Gauss demo", "kind": "gauss",
+            "config": {"host": "127.0.0.1", "port": 15432, "database": "demo", "schema": "public"},
+            "readOnly": True,
+        }
+        connection = engines._GaussConnection(raw)
+
+        def list_tables(_profile, _connection, _schema, limit=500):
+            return {
+                "tables": [
+                    {"name": info["table"], "schema": info["schema"], "type": "TABLE"}
+                    for info in metadata.values()
+                ],
+                "truncated": False,
+            }
+
+        def describe_table(_profile, _connection, table, schema, **_kwargs):
+            info = metadata[table]
+            return {
+                "schema": schema or info["schema"], "table": table, "columns": info["columns"],
+                "primaryKey": info["primaryKey"], "indexes": info["indexes"], "rowEstimate": 40,
+            }
+
+        with mock.patch.object(engines, "list_tables", side_effect=list_tables), \
+                mock.patch.object(engines, "describe_table", side_effect=describe_table):
+            shallow = profiling.profile_relations(
+                gauss, connection, tables=["customers", "orders"], limit=1, persist=False,
+            )
+            candidate = shallow["candidates"][0]
+            self.assertEqual(candidate["from"], {"schema": "public", "table": "orders", "column": "customer_id"})
+            self.assertEqual(candidate["to"], {"schema": "public", "table": "customers", "column": "id"})
+            self.assertEqual(candidate["grade"], "B")
+            self.assertEqual(candidate["profile"]["sampling"]["observedRows"], 40)
+            self.assertEqual(candidate["profile"]["observed"]["matchedDistinct"], 30)
+            self.assertEqual(candidate["profile"]["observed"]["unmatchedDistinct"], 0)
+            self.assertTrue(any("SELECT" in sql and 'FROM "public"."orders"' in sql for sql in raw.prepared))
+            self.assertTrue(any("$1" in sql and 'FROM "public"."customers"' in sql for sql in raw.prepared))
+            self.assertFalse(any("typeof(" in sql.lower() for sql in raw.prepared))
+            plan = shallow["needsConfirm"][0]
+            full = profiling.profile_relations(gauss, connection, confirm=[plan["probeId"]], persist=False)
+
+        self.assertEqual(full["depth"], "full")
+        self.assertEqual(full["candidates"][0]["grade"], "A")
+        self.assertEqual(full["candidates"][0]["profile"]["observed"]["orphanRows"], 0)
+        self.assertTrue(full["candidates"][0]["profile"]["coverage"]["complete"])
+        self.assertTrue(any("NOT EXISTS" in sql and "COUNT(*)" in sql for sql in raw.prepared))
+        self.assertFalse(any("typeof(" in sql.lower() for sql in raw.prepared))
+        self.assertIn("ROLLBACK", raw.direct)
 
     def test_ranked_pairs_keep_each_tables_own_schema(self):
         infos = [

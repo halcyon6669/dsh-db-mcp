@@ -568,7 +568,7 @@ person decided.
 
 When a schema declares no foreign keys and the logs have no useful joins yet,
 **Profile data** on the Relations page looks for matching values instead. It is
-available for SQLite and PostgreSQL. The server ranks type-compatible child and
+available for SQLite, PostgreSQL and openGauss/GaussDB. The server ranks type-compatible child and
 parent columns where the parent is a single-column primary key or unique key,
 reads at most a bounded head sample of the child column, and checks those values
 against the parent. It records aggregate evidence — tested pairs, observed and

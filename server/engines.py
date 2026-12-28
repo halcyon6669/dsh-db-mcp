@@ -1743,6 +1743,16 @@ class _GaussCursor:
         self._index = len(self._rows)
         return rows
 
+    def fetchmany(self, size=None):
+        if size is None:
+            return self.fetchall()
+        if size <= 0:
+            return []
+        end = min(self._index + int(size), len(self._rows))
+        rows = self._rows[self._index : end]
+        self._index = end
+        return rows
+
     def __iter__(self):
         while True:
             row = self.fetchone()

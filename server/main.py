@@ -1056,7 +1056,7 @@ def profile_relations(
     The server ranks type-compatible child/parent column pairs where the parent
     has a complete single-column key, samples a bounded number of child values,
     and checks whether those values exist in the parent. It is available for
-    SQLite and PostgreSQL. Evidence is agnostic about which SQL tool wrote a
+    SQLite, PostgreSQL and openGauss/GaussDB. Evidence is agnostic about which SQL tool wrote a
     query: it observes the values, never statement history.
 
     First calls run only the bounded shallow sample and save aggregate evidence

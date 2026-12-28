@@ -1002,7 +1002,7 @@ datasource attribution are ignored rather than guessed into this graph.
 
 ### Data profiles: evidence from values
 
-`profile_relations` looks for joins in SQLite and PostgreSQL data without relying
+`profile_relations` looks for joins in SQLite, PostgreSQL and openGauss/GaussDB data without relying
 on declared keys or statement history. It ranks comparable scalar column pairs
 where the parent has a complete single-column primary or unique key, then samples
 at most `rowCap` non-null child values from the head of the column. The sample is

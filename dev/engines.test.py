@@ -2473,6 +2473,26 @@ class GaussCommandTagCounts(unittest.TestCase):
         self.assertEqual(result["columns"], ["id", "account_no"])
         self.assertNotIn("affectedRows", result, "a read reports no affectedRows")
 
+    def test_gauss_cursor_fetches_bounded_batches(self):
+        """Profiling asks every cursor for bounded pages, not the whole result.
+
+        The driver wrapper kept all rows in memory but had no `fetchmany`, so
+        `profile_relations` would turn every real Gauss sample into a
+        `query_error`. Pagination must advance the cursor exactly like the
+        other engines' cursors.
+        """
+        rows = [(1,), (2,), (3,), (4,), (5,)]
+        cursor = engines._GaussCursor(_GaussTagNode(rows, columns=["id"]))
+        cursor.execute("select id from ledger order by id")
+        self.assertEqual(cursor.fetchmany(2), [(1,), (2,)])
+        self.assertEqual(cursor.fetchmany(10), [(3,), (4,), (5,)])
+        self.assertEqual(cursor.fetchmany(2), [])
+        self.assertEqual(cursor.fetchmany(0), [])
+
+        cursor.execute("select id from ledger order by id")
+        self.assertEqual(cursor.fetchmany(1), [(1,)])
+        self.assertEqual(cursor.fetchmany(), [(2,), (3,), (4,), (5,)])
+
     def test_a_gauss_delete_reports_its_own_count(self):
         # Deliberately not only 2: `len(('DELETE', 2))` is also 2, so a count
         # equal to the tuple's length could not tell "read the tag" from

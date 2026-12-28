@@ -643,7 +643,7 @@ def _reserve_probe(entry: dict) -> str:
 def _profile_selection(profile: dict, connection, *, schema: str | None = None, tables: list[str] | None = None,
                        limit: int | None = None, confirm: list[str] | None = None, cancelled=None, persist: bool = True) -> dict:
     kind = str(profile.get("kind") or "")
-    if kind not in ("sqlite", "postgres"):
+    if kind not in ("sqlite", "postgres", "gauss"):
         raise store.StoreError("user_error", f"profiling is not available for {kind or 'this engine'} yet", "use relation mining or manual review for this datasource")
     settings = relations.profiling_settings()
     run_id = "run_" + secrets.token_urlsafe(12)

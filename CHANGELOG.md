@@ -30,7 +30,7 @@ report of each version in more detail.
   and record their own observations; caller feedback can withdraw trust but
   never grant it.
 - **Data profiling suggests joins without changing trust.** On the Relations
-  page (SQLite and PostgreSQL), **Profile data** ranks comparable key/column
+  page (SQLite, PostgreSQL and openGauss/GaussDB), **Profile data** ranks comparable key/column
   pairs, records bounded sample evidence (grades A–D, misses, flags, coverage)
   and proposes `profiled` candidates. Full anti-join checks run only from a
   single pending plan after explicit human confirmation or an explicit opaque
