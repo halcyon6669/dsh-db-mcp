@@ -39,6 +39,23 @@ function quietServer() {
 
 const close = (server) => new Promise((resolve) => server.close(resolve))
 
+/* One port `fetch` refuses but this machine lets us bind. The test cannot assume
+   10080 is bindable (Windows may answer EACCES), so probe the fixed list once. */
+async function bindableRefusedPort() {
+  for (const candidate of REFUSED_PORTS) {
+    const probe = quietServer()
+    const bound = await new Promise((resolve) => {
+      probe.once('error', () => resolve(false))
+      probe.listen(candidate, '127.0.0.1', () => resolve(true))
+    })
+    if (!bound) continue
+    await close(probe)
+    return candidate
+  }
+  throw new Error('no fetch-refused port is bindable on this machine')
+}
+const refusedPort = await bindableRefusedPort()
+
 /* A port this machine will not hand over is the same kind of answer as a port
    `fetch` refuses: ask for the next one. A fixed number in a test is a starting
    point, and something on the machine — a proxy on 5060, a local server, an OS
@@ -70,17 +87,39 @@ const close = (server) => new Promise((resolve) => server.close(resolve))
   const server = quietServer()
   let rejected = null
   try {
-    await listenForFetch(server, '127.0.0.1', 2, () => 10080)
+    await listenForFetch(server, '127.0.0.1', 2, () => refusedPort)
   } catch (error) {
     rejected = error
   }
   check(
     'listenForFetch: running out of rounds rejects and names the port',
-    Boolean(rejected) && /refused by fetch: 10080/.test(String(rejected.message)),
+    Boolean(rejected) && String(rejected.message).includes(`refused by fetch: ${refusedPort}`),
     String(rejected && rejected.message),
   )
   check('listenForFetch: nothing is left listening after it gives up', server.listening === false)
   await close(server)
+}
+
+/* A failed listen must not leave its callback behind. Node keeps a callback
+   passed to `server.listen` until a later `listening`, so the retry after an
+   occupied port used to wake the dead callback as well. When the retry landed
+   on a fetch-refused port, that callback closed the server and the live
+   callback then read `server.address() === null`. */
+{
+  const blocker = quietServer()
+  await listenForFetch(blocker)
+  const occupied = blocker.address().port
+  const server = quietServer()
+  const offers = [occupied, refusedPort, 0]
+  let asked = 0
+  const result = await listenForFetch(server, '127.0.0.1', 10, () => offers[Math.min(asked++, offers.length - 1)])
+  check(
+    'listenForFetch: a failed listen leaves no callback to wake on a later attempt',
+    result.port === server.address().port && !refusedByFetch(result.port) && asked === 3,
+    JSON.stringify({ result, asked }),
+  )
+  await close(server)
+  await close(blocker)
 }
 
 /* The default path: with no `pick`, the OS chooses and the result is usable. */

@@ -74,7 +74,34 @@ export function listenForFetch(server, host = '127.0.0.1', rounds = 10, pick = (
        for the whole loop would both stack listeners and leave one behind to
        reject a promise that already resolved. */
     const attempt = (left) => {
+      /* Do not pass `listen` a callback. Node keeps that callback registered
+         until a `listening` event, even when this attempt fails with EACCES;
+         a later attempt that succeeds would then wake the dead callback too.
+         With both listeners managed here, a failed attempt leaves nothing
+         behind. */
+      const onListening = () => {
+        server.removeListener('error', onError)
+        if (settled) return
+        const address = server.address()
+        if (!address) {
+          settle(new Error('server reported listening without an address'))
+          return
+        }
+        const { port } = address
+        if (!refusedByFetch(port)) {
+          settle(null, { port })
+          return
+        }
+        if (left <= 1) {
+          server.close(() =>
+            settle(new Error(`every port the OS offered was refused by fetch: ${port}`)),
+          )
+          return
+        }
+        server.close(() => attempt(left - 1))
+      }
       const onError = (error) => {
+        server.removeListener('listening', onListening)
         /* A port this machine will not hand over — something already holds it, or
            it is privileged — is another reason to ask for the next one, not a
            reason to fail. The loop exists to find a port that works *here*: a
@@ -89,22 +116,8 @@ export function listenForFetch(server, host = '127.0.0.1', rounds = 10, pick = (
         attempt(left - 1)
       }
       server.once('error', onError)
-      server.listen(pick(), host, () => {
-        server.removeListener('error', onError)
-        if (settled) return
-        const { port } = server.address()
-        if (!refusedByFetch(port)) {
-          settle(null, { port })
-          return
-        }
-        if (left <= 1) {
-          server.close(() =>
-            settle(new Error(`every port the OS offered was refused by fetch: ${port}`)),
-          )
-          return
-        }
-        server.close(() => attempt(left - 1))
-      })
+      server.once('listening', onListening)
+      server.listen(pick(), host)
     }
     attempt(rounds)
   })
