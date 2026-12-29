@@ -301,9 +301,9 @@ class _Profiler:
             raise _Inconclusive("budget_exhausted")
 
     def _classify(self, error: Exception) -> str:
-        text = str(error).lower()
-        if "timeout" in text or "timed out" in text or "interrupted" in text or "canceling statement" in text:
+        if engines._is_timeout(error):
             return "timeout"
+        text = engines._prose_of(error)
         if "permission" in text or "privilege" in text or "not authorized" in text or "prohibited" in text:
             return "permission_denied"
         if isinstance(error, (TimeoutError,)):
@@ -387,10 +387,31 @@ class _Profiler:
         self.samples[key] = state
         return state
 
-    def _probe_batch(self, parent: _Column, child: _Column, batch: list, child_keys: dict) -> tuple[set, set, str | None]:
+    def _probe_batch(
+        self, parent: _Column, child: _Column, batch: list, child_keys: dict,
+        parent_keys: set | None = None,
+    ) -> tuple[set, set, str | None]:
         """Return (matched keys, probed keys, error reason)."""
         probed: set = set()
         matched: set = set()
+        if self.kind == "gauss" and parent_keys is not None:
+            # py_opengauss infers a bind's type from the predicate. Some
+            # same-family SQL types cannot be bound across that boundary
+            # (Decimal into an INTEGER predicate, date into TIMESTAMP). Under
+            # strict identity their Python types can never match anyway, so
+            # record those values as probed/unmatched instead of sending a
+            # binding that the driver rejects.
+            bindable = {identity[0] for identity in parent_keys if identity}
+            compatible = []
+            for value in batch:
+                identity = _value_key(value)
+                if identity is not None and identity[0] not in bindable:
+                    probed.add(identity)
+                else:
+                    compatible.append(value)
+            batch = compatible
+            if not batch:
+                return matched, probed, None
         groups: list[tuple[str | None, list]] = [(None, batch)]
         if self.kind == "sqlite":
             grouped: dict[str, list] = {}
@@ -475,10 +496,17 @@ class _Profiler:
                 matched_keys: set = set()
                 batch_size = int(self.settings["batchSize"])
                 distinct_values = list(child_sample["distinct"])
+                parent_keys = (
+                    set(parent_state.get("keys") or {})
+                    if self.kind == "gauss" and not parent_state.get("error")
+                    else None
+                )
                 for start in range(0, len(distinct_values), batch_size):
                     self.check_live()
                     batch = distinct_values[start:start + batch_size]
-                    matched, probed, error = self._probe_batch(parent, child, batch, child_sample["keys"])
+                    matched, probed, error = self._probe_batch(
+                        parent, child, batch, child_sample["keys"], parent_keys,
+                    )
                     matched_keys.update(matched)
                     probed_keys.update(probed)
                     if error:

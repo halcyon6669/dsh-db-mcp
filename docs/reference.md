@@ -1011,6 +1011,13 @@ trimming, case folding, numeric coercion or fuzzy matching is performed. LOB,
 JSON, XML, binary, array and unknown types are skipped. It is read-only and never
 approves, verifies or reopens a rejected edge.
 
+On GaussDB, a child value whose strict type family cannot occur among the sampled
+parent keys is recorded as probed and unmatched without being sent to the driver.
+This keeps a legible type mismatch (for example `NUMERIC` values against an integer
+key) at grade D instead of turning it into a query error. Driver errors are
+classified from their message after scrubbing connection strings, so a DSN option
+such as `connect_timeout` is not mistaken for a database timeout.
+
 Optional `schema`, `tables` (up to 100 explicit tables; implicit scope is capped
 at 100 inspected tables and refuses a truncated schema listing), and `limit`
 narrow the run. `limit` may only lower the configured pair cap. Supported

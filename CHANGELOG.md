@@ -52,6 +52,13 @@ report of each version in more detail.
   editable per-source review controls. Trace hints show candidate and verified
   edges without walking them.
 
+### Fixed
+- **GaussDB profiling reports type misses as evidence.** Values whose strict type
+  family cannot occur in the parent key are recorded as unmatched probes instead
+  of being bound to a predicate the driver rejects. Driver errors are classified
+  on their message rather than the connection string, so a DSN `connect_timeout`
+  option is no longer mistaken for a query timeout.
+
 ## [3.7.1] - 2026-12-23
 
 ### Fixed

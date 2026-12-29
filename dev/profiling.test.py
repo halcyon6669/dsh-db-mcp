@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -287,6 +288,16 @@ class ProfilingTests(unittest.TestCase):
             profiling.profile_relations(bogus, self.connection)
         self.assertEqual(caught.exception.code, "user_error")
 
+    def test_gauss_error_echoing_connect_timeout_is_not_a_timeout(self):
+        profiler = profiling._Profiler({"kind": "gauss"}, None, {"budgetMs": 1000})
+        error = RuntimeError(
+            "ParameterError: could not pack parameter $1::INTEGER for transfer\n"
+            "CODE: --PIO\nLOCATION: CLIENT\nDETAIL: Decimal('1.50')\n"
+            "CONNECTOR: [IP4] pq://gaussdb:***@127.0.0.1:15432/postgres?[connect_timeout]=10"
+        )
+        self.assertEqual(profiler._classify(error), "query_error")
+        self.assertEqual(profiler._classify(TimeoutError("statement timed out")), "timeout")
+
     def test_gaussdb_shallow_confirm_and_pagination(self):
         """GaussDB uses postgres-style SQL through the py_opengauss cursor.
 
@@ -299,14 +310,14 @@ class ProfilingTests(unittest.TestCase):
         raw_db = sqlite3.connect(":memory:")
         raw_db.execute("ATTACH DATABASE ':memory:' AS public")
         raw_db.execute('CREATE TABLE "public"."customers" (id INTEGER PRIMARY KEY, email TEXT)')
-        raw_db.execute('CREATE TABLE "public"."orders" (id INTEGER PRIMARY KEY, customer_id INTEGER)')
+        raw_db.execute('CREATE TABLE "public"."orders" (id INTEGER PRIMARY KEY, customer_id INTEGER, amount NUMERIC)')
         raw_db.executemany(
             'INSERT INTO "public"."customers" VALUES (?, ?)',
             [(i, f"gauss{i}@example.test") for i in range(1, 41)],
         )
         raw_db.executemany(
-            'INSERT INTO "public"."orders" VALUES (?, ?)',
-            [(i, (i % 30) + 1) for i in range(1, 41)],
+            'INSERT INTO "public"."orders" VALUES (?, ?, ?)',
+            [(i, (i % 30) + 1, f"{i}.50") for i in range(1, 41)],
         )
         raw_db.commit()
         self.addCleanup(raw_db.close)
@@ -319,7 +330,11 @@ class ProfilingTests(unittest.TestCase):
             },
             "orders": {
                 "schema": "public", "table": "orders",
-                "columns": [{"name": "id", "type": "integer"}, {"name": "customer_id", "type": "integer"}],
+                "columns": [
+                    {"name": "id", "type": "integer"},
+                    {"name": "customer_id", "type": "integer"},
+                    {"name": "amount", "type": "numeric"},
+                ],
                 "primaryKey": ["id"], "indexes": [],
             },
         }
@@ -336,12 +351,30 @@ class ProfilingTests(unittest.TestCase):
                     if sql.lstrip().upper().startswith("SET "):
                         statement.column_names = []
                         return ("SET", None)
+                    # py_opengauss infers the bind type from the column. A
+                    # Decimal sent to an INTEGER predicate fails on the client.
+                    if 'FROM "public"."customers"' in sql and " IN (" in sql and any(
+                        not isinstance(param, int) or isinstance(param, bool) for param in params
+                    ):
+                        raise RuntimeError(
+                            "ParameterError: could not pack parameter $1::INTEGER for transfer\n"
+                            "CODE: --PIO\nLOCATION: CLIENT\nDETAIL: Decimal('1.50')\n"
+                            "CONNECTOR: [IP4] pq://gaussdb:***@127.0.0.1:15432/postgres?[connect_timeout]=10"
+                        )
                     translated = sql
                     for index in range(len(params), 0, -1):
                         translated = translated.replace(f"${index}", "?")
                     cursor = raw_db.execute(translated, params)
                     statement.column_names = [column[0] for column in cursor.description or []]
-                    return cursor.fetchall()
+                    rows = cursor.fetchall()
+                    if "amount" in statement.column_names:
+                        amount = statement.column_names.index("amount")
+                        rows = [
+                            tuple(Decimal(str(value)) if index == amount and value is not None else value
+                                  for index, value in enumerate(row))
+                            for row in rows
+                        ]
+                    return rows
 
                 statement.column_names = []
                 return statement
@@ -379,25 +412,40 @@ class ProfilingTests(unittest.TestCase):
         with mock.patch.object(engines, "list_tables", side_effect=list_tables), \
                 mock.patch.object(engines, "describe_table", side_effect=describe_table):
             shallow = profiling.profile_relations(
-                gauss, connection, tables=["customers", "orders"], limit=1, persist=False,
+                gauss, connection, tables=["customers", "orders"], limit=5, persist=False,
             )
-            candidate = shallow["candidates"][0]
+            candidate = next(
+                item for item in shallow["candidates"] if item["from"]["column"] == "customer_id"
+            )
             self.assertEqual(candidate["from"], {"schema": "public", "table": "orders", "column": "customer_id"})
             self.assertEqual(candidate["to"], {"schema": "public", "table": "customers", "column": "id"})
             self.assertEqual(candidate["grade"], "B")
             self.assertEqual(candidate["profile"]["sampling"]["observedRows"], 40)
             self.assertEqual(candidate["profile"]["observed"]["matchedDistinct"], 30)
             self.assertEqual(candidate["profile"]["observed"]["unmatchedDistinct"], 0)
+            # Strict identity does not equate Decimal with int. Do not ask
+            # GaussDB to bind a type it cannot compare; the distinct values are
+            # still recorded as probed and unmatched.
+            numeric = next(
+                item for item in shallow["candidates"] if item["from"]["column"] == "amount"
+            )
+            self.assertEqual(numeric["grade"], "D")
+            self.assertEqual(numeric["profile"]["coverage"]["reason"], "sample_only")
+            self.assertEqual(numeric["profile"]["observed"]["matchedDistinct"], 0)
+            self.assertEqual(numeric["profile"]["observed"]["unmatchedDistinct"], 40)
             self.assertTrue(any("SELECT" in sql and 'FROM "public"."orders"' in sql for sql in raw.prepared))
             self.assertTrue(any("$1" in sql and 'FROM "public"."customers"' in sql for sql in raw.prepared))
             self.assertFalse(any("typeof(" in sql.lower() for sql in raw.prepared))
-            plan = shallow["needsConfirm"][0]
+            plan = next(
+                item for item in shallow["needsConfirm"] if item["pair"]["from"]["column"] == "customer_id"
+            )
             full = profiling.profile_relations(gauss, connection, confirm=[plan["probeId"]], persist=False)
 
         self.assertEqual(full["depth"], "full")
-        self.assertEqual(full["candidates"][0]["grade"], "A")
-        self.assertEqual(full["candidates"][0]["profile"]["observed"]["orphanRows"], 0)
-        self.assertTrue(full["candidates"][0]["profile"]["coverage"]["complete"])
+        confirmed = next(item for item in full["candidates"] if item["from"]["column"] == "customer_id")
+        self.assertEqual(confirmed["grade"], "A")
+        self.assertEqual(confirmed["profile"]["observed"]["orphanRows"], 0)
+        self.assertTrue(confirmed["profile"]["coverage"]["complete"])
         self.assertTrue(any("NOT EXISTS" in sql and "COUNT(*)" in sql for sql in raw.prepared))
         self.assertFalse(any("typeof(" in sql.lower() for sql in raw.prepared))
         self.assertIn("ROLLBACK", raw.direct)
