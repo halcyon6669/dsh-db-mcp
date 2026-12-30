@@ -608,12 +608,19 @@ def _scope_tables(profile: dict, connection, schema: str | None, tables: list[st
         if str(item.get("type") or "").upper() in ("TABLE", "BASE TABLE")
     }
     if tables is None:
+        owners = sorted({
+            str(name) for name in listing.get("schemas") or [] if str(name)
+        })
+        if schema is None and len(owners) > 1:
+            raise engines.DbError(
+                "needs_schema",
+                "profile_relations works within one schema",
+                "pass schema to choose one",
+                schemas=owners,
+            )
         if listing.get("truncated"):
             raise store.StoreError("user_error", "the schema has more tables than the profiling limit", "pass tables=[...] to choose a bounded scope")
         names = list(listed)
-        owners = {str(item.get("schema") or "") for item in listing.get("tables") or []}
-        if len(owners) > 1:
-            raise store.StoreError("user_error", "profile_relations works within one schema", "pass schema to choose one")
     else:
         names = []
         for raw in tables:

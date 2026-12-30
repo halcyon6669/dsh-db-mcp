@@ -53,6 +53,11 @@ report of each version in more detail.
   edges without walking them.
 
 ### Fixed
+- **Profiling asks for a schema before suggesting explicit tables.** When an
+  unpinned source spans schemas and its table listing is truncated,
+  `profile_relations` now returns `needs_schema` with every schema from the
+  complete catalog listing. Choosing one profiles that schema; a truncated
+  single-schema listing keeps the `tables=[...]` hint.
 - **GaussDB profiling reports type misses as evidence.** Values whose strict type
   family cannot occur in the parent key are recorded as unmatched probes instead
   of being bound to a predicate the driver rejects. Driver errors are classified

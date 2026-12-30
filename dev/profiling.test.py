@@ -469,6 +469,142 @@ class ProfilingTests(unittest.TestCase):
         self.assertEqual(pair.child.schema, "sales")
         self.assertEqual(pair.child.endpoint_dict(), {"schema": "sales", "table": "orders", "column": "customer_id"})
 
+    def test_profile_relations_asks_schema_before_table_limit_then_profiles_that_schema(self):
+        """A truncated listing must still name every schema before asking tables.
+
+        `list_tables.schemas` is built from the complete catalogue; `tables` is
+        cut at the listing limit. Reading owners from the cut list loses a schema
+        that lies past the limit and turns the schema question into the wrong
+        "pass tables=[...]" hint. Once a schema is chosen the listing is scoped
+        to that schema and ordinary profiling proceeds.
+        """
+        raw_db = sqlite3.connect(":memory:")
+        raw_db.execute("ATTACH DATABASE ':memory:' AS sales")
+        raw_db.execute('CREATE TABLE "sales"."customers" (id INTEGER PRIMARY KEY, email TEXT)')
+        raw_db.execute('CREATE TABLE "sales"."orders" (id INTEGER PRIMARY KEY, customer_id INTEGER)')
+        raw_db.executemany(
+            'INSERT INTO "sales"."customers" VALUES (?, ?)',
+            [(i, f"sales{i}@example.test") for i in range(1, 41)],
+        )
+        raw_db.executemany(
+            'INSERT INTO "sales"."orders" VALUES (?, ?)',
+            [(i, (i % 30) + 1) for i in range(1, 41)],
+        )
+        raw_db.commit()
+        self.addCleanup(raw_db.close)
+
+        class _FakeGaussRaw:
+            def __init__(self):
+                self.prepared = []
+
+            def prepare(self, sql):
+                self.prepared.append(sql)
+
+                def statement(*params):
+                    if sql.lstrip().upper().startswith("SET "):
+                        statement.column_names = []
+                        return ("SET", None)
+                    translated = sql
+                    for index in range(len(params), 0, -1):
+                        translated = translated.replace(f"${index}", "?")
+                    cursor = raw_db.execute(translated, params)
+                    statement.column_names = [column[0] for column in cursor.description or []]
+                    return cursor.fetchall()
+
+                statement.column_names = []
+                return statement
+
+            def execute(self, sql):
+                pass
+
+            def close(self):
+                pass
+
+        metadata = {
+            "customers": {
+                "schema": "sales", "table": "customers",
+                "columns": [{"name": "id", "type": "integer"}, {"name": "email", "type": "text"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+            "orders": {
+                "schema": "sales", "table": "orders",
+                "columns": [{"name": "id", "type": "integer"}, {"name": "customer_id", "type": "integer"}],
+                "primaryKey": ["id"], "indexes": [],
+            },
+        }
+        gauss = {
+            "id": "gauss-profile-schema", "name": "Gauss schema demo", "kind": "gauss",
+            "config": {"host": "127.0.0.1", "port": 15432, "database": "demo"},
+            "readOnly": True,
+        }
+        connection = engines._GaussConnection(_FakeGaussRaw())
+        listing_schemas = []
+        described_schemas = []
+
+        def list_tables(_profile, _connection, schema, limit=500):
+            listing_schemas.append(schema)
+            if schema is None:
+                return {
+                    "tables": [{"name": "archived_orders", "schema": "archive", "type": "TABLE"}],
+                    "schemas": ["archive", "sales"], "truncated": True, "total": 501,
+                }
+            self.assertEqual(schema, "sales")
+            return {
+                "tables": [
+                    {"name": info["table"], "schema": info["schema"], "type": "TABLE"}
+                    for info in metadata.values()
+                ],
+                "schemas": ["sales"], "truncated": False, "total": len(metadata),
+            }
+
+        def describe_table(_profile, _connection, table, schema, **_kwargs):
+            described_schemas.append(schema)
+            info = metadata[table]
+            return {
+                "schema": schema or info["schema"], "table": table, "columns": info["columns"],
+                "primaryKey": info["primaryKey"], "indexes": info["indexes"], "rowEstimate": 40,
+            }
+
+        with mock.patch.object(engines, "list_tables", side_effect=list_tables), \
+                mock.patch.object(engines, "describe_table", side_effect=describe_table):
+            with self.assertRaises(engines.DbError) as caught:
+                profiling.profile_relations(gauss, connection, limit=5, persist=False)
+            error = caught.exception
+            self.assertEqual(error.code, "needs_schema")
+            self.assertEqual(error.schemas, ["archive", "sales"])
+            self.assertNotIn("tables=", error.hint or "")
+            self.assertEqual(described_schemas, [])
+
+            shallow = profiling.profile_relations(
+                gauss, connection, schema="sales", limit=5, persist=False,
+            )
+
+        self.assertEqual(listing_schemas, [None, "sales"])
+        self.assertTrue(described_schemas)
+        self.assertEqual(set(described_schemas), {"sales"})
+        candidate = next(
+            item for item in shallow["candidates"] if item["from"]["column"] == "customer_id"
+        )
+        self.assertEqual(candidate["from"], {"schema": "sales", "table": "orders", "column": "customer_id"})
+        self.assertEqual(candidate["to"], {"schema": "sales", "table": "customers", "column": "id"})
+        self.assertEqual(candidate["grade"], "B")
+        self.assertEqual(candidate["profile"]["observed"]["matchedDistinct"], 30)
+
+    def test_single_schema_table_limit_keeps_the_tables_hint(self):
+        profiler = profiling._Profiler({"kind": "gauss"}, self.connection, {"budgetMs": 1000})
+        listing = {
+            "tables": [{"name": "t0", "schema": "archive", "type": "TABLE"}],
+            "schemas": ["archive"], "truncated": True, "total": 501,
+        }
+        with mock.patch.object(engines, "list_tables", return_value=listing), \
+                mock.patch.object(engines, "set_statement_timeout", return_value=None):
+            with self.assertRaises(store.StoreError) as caught:
+                profiling._scope_tables({"kind": "gauss"}, self.connection, None, None, profiler)
+        error = caught.exception
+        self.assertEqual(error.code, "user_error")
+        self.assertEqual(error.message, "the schema has more tables than the profiling limit")
+        self.assertEqual(error.hint, "pass tables=[...] to choose a bounded scope")
+
 
 if __name__ == "__main__":
     unittest.main()

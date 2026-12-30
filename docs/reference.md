@@ -1025,6 +1025,11 @@ options are `datasource`, `schema`, `tables`, `limit`, and `confirm`. A first
 call runs only the shallow sample. Passing `confirm: ["probe_<opaque id>"]`
 runs only the named full probes from a previous result's `needsConfirm`; it does
 not accept `runId`, a column pair, or arbitrary SQL.
+When no schema is named, a source whose complete schema list spans more than one
+schema returns `needs_schema` with every schema in `schemas`, even if the table
+listing was truncated. Choosing a schema narrows the listing and applies the
+profiling limit within it. A truncated listing with only one schema keeps the
+`tables=[...]` hint instead, because there is no other schema to select.
 
 Grades describe coverage, not trust: **A** is a complete anti-join over the child
 column with zero orphan rows; **B** is an untruncated shallow sample of at least
