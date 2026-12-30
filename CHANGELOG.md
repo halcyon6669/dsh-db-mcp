@@ -53,6 +53,10 @@ report of each version in more detail.
   edges without walking them.
 
 ### Fixed
+- **Dependency setup no longer demands an unavailable SQLGlot release.** Removed
+  the duplicate `sqlglot>=29,<30` requirement from `server/requirements.txt`;
+  the single remaining `sqlglot>=25,<30` range also resolves on package indexes
+  whose newest release is 27.29.0.
 - **Profiling asks for a schema before suggesting explicit tables.** When an
   unpinned source spans schemas and its table listing is truncated,
   `profile_relations` now returns `needs_schema` with every schema from the
