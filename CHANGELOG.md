@@ -26,7 +26,7 @@ report of each version in more detail.
   `connection.connectTimeoutMs` (default 10000 ms, range 1000–120000) and
   `connection.connectCooldownMs` (default 15000 ms, range 0–300000) live in
   `settings.json` and are described to every layer by
-  `server/connection-limits.json`; the Tools tab's *Results and limits* card
+  `server/connection-limits.json`; the Tools tab's *Settings* card
   edits them. `GET /tools` reports `connection` and `connectionRules`, and the
   Host and Python server apply the same connect timeout and retry interval to
   every tool call. Values left in the retired `catalog` section are still read
