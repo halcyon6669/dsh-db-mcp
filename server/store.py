@@ -198,7 +198,7 @@ def catalog_limits() -> dict:
 
 
 def _source_key(profile: dict) -> str:
-    """The file stem a datasource's graph, scenes and catalog share."""
+    """The file stem a datasource's graph and catalog share."""
     return str(profile.get("id") or "default")
 
 

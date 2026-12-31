@@ -1,9 +1,9 @@
-"""Share a relation graph and its scenes as a bundle.
+"""Share a relation graph as a bundle.
 
 A bundle is a file somebody chose to hand to somebody else. It is *not* a
-database backup: it carries the joins we believe exist and the scenes we read
-through, but no connection details, no credentials and no local trust. Trust is
-earned in the reader's own graph, one confirmation at a time.
+database backup: it carries the joins we believe exist, but no connection
+details, no credentials and no local trust. Trust is earned in the reader's own
+graph, one confirmation at a time.
 
 Two rules shape this module:
 
@@ -12,9 +12,8 @@ Two rules shape this module:
   only ``apply_import`` writes — atomically, so a failure leaves both files as
   they were.
 * Nothing in a bundle is trusted as identity. A join's id is recomputed from
-  its endpoints with the local ``relations.edge_id``; a scene's id is always
-  regenerated. The whole-bundle fingerprint is only a hint that the two sides
-  are looking at the same set of tables.
+  its endpoints with the local ``relations.edge_id``. The whole-bundle
+  fingerprint is only a hint that the two sides are looking at the same joins.
 * Trust is never inherited. A bundle carries endpoints, conditions, notes and
   the sender's evidence, never approvals, verification results or runtime
   measurements. Every arriving join starts as a ``candidate``; only this
@@ -32,7 +31,6 @@ from pathlib import Path
 
 import engines
 import relations
-import scenes
 import store
 
 SCHEMA_VERSION = 1
@@ -40,17 +38,8 @@ KIND = "db-mcp-bundle"
 
 # Bounds are constants so there is one number to test and one to change.
 MAX_EDGES = relations.EDGE_LIMIT          # 500 joins is already a big graph
-MAX_SCENES = scenes.SCENE_LIMIT           # 50 scenes per datasource
 MAX_STRING = 2000                         # a note, condition or name
 MAX_PACKAGE_BYTES = 5 * 1024 * 1024       # five megabytes of text is plenty
-
-# Only these scene fields travel. Anything else in a bundle is future data (or
-# somebody's private note) and is dropped rather than persisted.
-SCENE_FIELDS = {
-    "id", "name", "tables", "note", "stages", "aliases", "inputAlias",
-    "weakMatch", "createdAt", "updatedAt", "statusColumn", "displayColumns",
-    "amountColumn", "timeColumn",
-}
 
 
 def _now() -> str:
@@ -94,23 +83,17 @@ def _wire_edge(edge: dict) -> dict:
     }
 
 
-def _wire_scene(scene: dict) -> dict:
-    return {key: copy.deepcopy(value) for key, value in scene.items() if key in SCENE_FIELDS}
+def export_bundle(relations_doc: dict | None, datasource: str | None = None) -> dict:
+    """Build a portable bundle from the on-disk graph document.
 
-
-def export_bundle(relations_doc: dict | None, scenes_doc: dict | None, datasource: str | None = None) -> dict:
-    """Build a portable bundle from the two on-disk documents.
-
-    Pure: neither document is changed. A missing document exports as empty.
+    Pure: the document is not changed. A missing document exports as empty.
     """
     edges = [_wire_edge(edge) for edge in (relations_doc or {}).get("edges", []) if isinstance(edge, dict)]
-    items = [_wire_scene(scene) for scene in (scenes_doc or {}).get("scenes", []) if isinstance(scene, dict)]
     return {
         "schemaVersion": SCHEMA_VERSION,
         "kind": KIND,
         "datasource": datasource or (relations_doc or {}).get("datasource"),
         "edges": edges,
-        "scenes": items,
         "fingerprint": bundle_fingerprint(edges),
     }
 
@@ -137,17 +120,16 @@ def import_bundle(
     profile: dict,
     payload: dict,
     relations_doc: dict | None = None,
-    scenes_doc: dict | None = None,
     expected_revision: str | None = None,
 ) -> dict:
     """Calculate an import without writing anything.
 
-    ``relations_doc``/``scenes_doc`` let a caller preview against documents it
-    already holds (for instance a previous preview). When they are omitted the
-    current files are read, but never changed. No connection is opened and no
-    data is queried. Shared edges always arrive as candidates: sender status,
-    approvals, verification and measurements are ignored. The returned documents
-    are what ``apply_import`` will write.
+    ``relations_doc`` lets a caller preview against a document it already holds
+    (for instance a previous preview). When it is omitted the current file is
+    read, but never changed. No connection is opened and no data is queried.
+    Shared edges always arrive as candidates: sender status, approvals,
+    verification and measurements are ignored. The returned document is what
+    ``apply_import`` will write.
     """
     if not isinstance(payload, dict):
         raise store.StoreError("user_error", "a bundle must be an object", "export one from the sharing page and paste it as-is")
@@ -168,24 +150,19 @@ def import_bundle(
             f"keep it under {MAX_PACKAGE_BYTES} bytes",
         )
     raw_edges = payload.get("edges")
-    raw_scenes = payload.get("scenes")
-    if not isinstance(raw_edges, list) or not isinstance(raw_scenes, list):
-        raise store.StoreError("user_error", "a bundle needs edges and scenes arrays", "export one from the sharing page")
+    if not isinstance(raw_edges, list):
+        raise store.StoreError("user_error", "a bundle needs an edges array", "export one from the sharing page")
     if len(raw_edges) > MAX_EDGES:
         raise store.StoreError("user_error", f"the bundle has more than {MAX_EDGES} edges", "split it into smaller bundles")
-    if len(raw_scenes) > MAX_SCENES:
-        raise store.StoreError("user_error", f"the bundle has more than {MAX_SCENES} scenes", "split it into smaller bundles")
     _check_strings(payload)
 
     current_rel = copy.deepcopy(relations_doc) if relations_doc is not None else copy.deepcopy(relations.load(profile))
-    current_scn = copy.deepcopy(scenes_doc) if scenes_doc is not None else copy.deepcopy(scenes.load(profile))
     current_rel["schemaVersion"] = relations.SCHEMA_VERSION
-    current_scn["schemaVersion"] = scenes.SCHEMA_VERSION
 
     # A revision is a fingerprint of what the preview actually looked at. If the
     # caller re-imports with a stale one, it must recompute against the latest
     # files instead of committing a plan made over documents that changed.
-    revision = _revision(current_rel, current_scn)
+    revision = _revision(current_rel)
     stale_preview = bool(expected_revision) and str(expected_revision) != revision
 
     import_id = "i_" + uuid.uuid4().hex[:10]
@@ -243,53 +220,6 @@ def import_bundle(
             continue
         skipped += 1
 
-    stale: list[str] = []
-    # A scene carries its name, and a datasource allows one scene per name:
-    # `scenes.find` resolves a name to the first match, so a second "order to
-    # cash" is a copy nobody edits while a trace reads it. Appending a fresh id
-    # for every arrival did exactly that — importing the same file three times
-    # left three scenes with one name. An arrival whose name the graph already
-    # holds is therefore skipped, the same way an edge whose join is already
-    # there is skipped: the local copy wins and the plan says so. Overwriting
-    # instead would make "Undo this import" delete a scene that predates it.
-    by_scene_name = {scenes._fold(item.get("name")): item for item in current_scn.get("scenes", []) if isinstance(item, dict)}
-    scene_conflicts: list[dict] = []
-    scenes_added = 0
-    for wire in raw_scenes:
-        if not isinstance(wire, dict):
-            unknown.append("a scene was not an object")
-            continue
-        scene = _wire_scene(wire)
-        held = by_scene_name.get(scenes._fold(scene.get("name")))
-        if held is not None:
-            scene_conflicts.append({"name": scene.get("name"), "id": held.get("id")})
-            skipped += 1
-            continue
-        scene["id"] = scenes._new_id()
-        scene["importId"] = import_id
-        scene["createdAt"] = scene.get("createdAt") or _now()
-        scene["updatedAt"] = _now()
-        members = {scenes._fold(table) for table in (scene.get("tables") or []) if isinstance(table, str)}
-        for key, columns in (scene.get("aliases") or {}).items():
-            if not isinstance(columns, list):
-                continue
-            for item in columns:
-                if not isinstance(item, dict):
-                    continue
-                if scenes._fold(item.get("table")) not in members:
-                    stale.append(f"key {key}: {item.get('table')}.{item.get('column')}")
-        for match in scene.get("weakMatch") or []:
-            if not isinstance(match, dict):
-                continue
-            target = str(match.get("toColumn") or "")
-            table = target.split(".", 1)[0]
-            if scenes._fold(table) not in members:
-                stale.append(f"weak {match.get('fromStage')}: {target}")
-        current_scn.setdefault("scenes", []).append(scene)
-        # Two scenes of one name inside a single bundle collide the same way.
-        by_scene_name[scenes._fold(scene.get("name"))] = scene
-        scenes_added += 1
-
     fingerprint = bundle_fingerprint(raw_edges)
     return {
         "imported": imported,
@@ -297,40 +227,23 @@ def import_bundle(
         "skipped": skipped,
         "conflicts": conflicts,
         "unknown": unknown,
-        "stale": stale,
-        # How many scenes this preview would add. The panel used to read a
-        # top-level `scenes` array that the plan never carried, so it always
-        # reported zero; the count belongs in the plan beside `imported`. It
-        # counts what import would *write*, so a package re-imported into the
-        # same graph says "0 scenes" instead of promising copies it skips.
-        "scenes": scenes_added,
-        # Names this bundle asks for that the graph already holds. The panel says
-        # so rather than silently dropping them, the same way it lists edges whose
-        # condition disagrees.
-        "sceneConflicts": scene_conflicts,
         "revision": revision,
         "stalePreview": stale_preview,
         "fingerprint": fingerprint,
         "fingerprintMatches": str(payload.get("fingerprint") or "") == fingerprint,
         "importId": import_id,
         "relationsDoc": current_rel,
-        "scenesDoc": current_scn,
     }
 
 
-def _revision(relations_doc: dict, scenes_doc: dict) -> str:
-    """Fingerprint the two documents a preview was calculated against."""
+def _revision(relations_doc: dict) -> str:
+    """Fingerprint the document a preview was calculated against."""
     payload = json.dumps(
         {
             "edges": [
                     [edge.get("id"), edge.get("status"), edge.get("condition"), edge.get("importId"), edge.get("updatedAt")]
                 for edge in (relations_doc or {}).get("edges", [])
                 if isinstance(edge, dict)
-            ],
-            "scenes": [
-                [scene.get("id"), scene.get("name"), scene.get("tables"), scene.get("importId")]
-                for scene in (scenes_doc or {}).get("scenes", [])
-                if isinstance(scene, dict)
             ],
         },
         ensure_ascii=False,
@@ -395,14 +308,13 @@ def _write_document(path, document: dict) -> None:
 
 
 def apply_import(profile: dict, result: dict) -> dict:
-    """Commit a calculated import atomically across both files.
+    """Commit a calculated import atomically.
 
-    Both temporary files are prepared before either target is replaced, and the
-    original bytes are kept in memory. If the second replace fails, the first
-    file is restored, so a half-written share never leaves one file new and the
-    other old.
+    The temporary file is prepared before the target is replaced, and the
+    original bytes are kept in memory. If the replace fails, the file is
+    restored, so a half-written share never leaves a truncated document.
     """
-    if not isinstance(result, dict) or "relationsDoc" not in result or "scenesDoc" not in result:
+    if not isinstance(result, dict) or "relationsDoc" not in result:
         raise store.StoreError("user_error", "there is no calculated import to apply", "preview a bundle first")
     lock = acquire_lock(profile)
     if lock is None:
@@ -423,50 +335,44 @@ def _apply_import_locked(profile: dict, result: dict) -> dict:
     Two locks are in play and they were not the same lock, which is how a whole
     bundle used to swallow a single proposal: `relations.propose` takes
     `store.document_lock(graph)` and does load → edit → save, while this function
-    took only `*.bundle.lock` and then replaced both files with documents computed
+    took only `*.bundle.lock` and then replaced the file with a document computed
     from an earlier read. A proposal that landed in between was simply gone — 60
     out of 60 rounds reproduced it.
 
-    So this holds both document locks across the check and the replace. Ordering
-    is fixed (graph before scenes) and no mutator ever takes two, so there is no
-    cycle. With the locks held, a concurrent propose either finishes first (its
-    edge is in the documents we are about to publish, so the revision no longer
-    matches and the import is refused) or waits and lands on top of ours.
+    So this holds the graph document lock across the check and the replace. With
+    the lock held, a concurrent propose either finishes first (its edge is in
+    the document we are about to publish, so the revision no longer matches and
+    the import is refused) or waits and lands on top of ours.
     """
     rpath = relations.path_of(profile)
-    spath = scenes.path_of(profile)
-    with store.document_lock(rpath), store.document_lock(spath):
+    with store.document_lock(rpath):
         # The plan was computed from a snapshot. If a proposal, a confirmation or
-        # a scene save landed between that read and now, publishing the plan's
-        # documents would erase it. Refusing is the honest answer: the caller
+        # a confirmation landed between that read and now, publishing the plan's
+        # document would erase it. Refusing is the honest answer: the caller
         # previews again and sees the join it was about to drop.
         claimed = result.get("revision")
         if claimed:
-            current = _revision(relations.load(profile), scenes.load(profile))
+            current = _revision(relations.load(profile))
             if str(claimed) != current:
                 raise store.StoreError(
                     "stale_preview",
                     "the graph changed since the preview",
                     "look at the new preview and confirm it again",
                 )
-        return _publish_documents(rpath, spath, result)
+        return _publish_documents(rpath, result)
 
 
-def _publish_documents(rpath: Path, spath: Path, result: dict) -> dict:
-    """Write both documents and swap them in, with both document locks held."""
+def _publish_documents(rpath: Path, result: dict) -> dict:
+    """Write the document and swap it in, with the document lock held."""
     originals = {}
-    for path in (rpath, spath):
-        try:
-            originals[path] = path.read_bytes()
-        except FileNotFoundError:
-            originals[path] = None
+    try:
+        originals[rpath] = rpath.read_bytes()
+    except FileNotFoundError:
+        originals[rpath] = None
     rtmp = rpath.with_name(rpath.name + ".bundle.tmp")
-    stmp = spath.with_name(spath.name + ".bundle.tmp")
     _write_document(rtmp, result["relationsDoc"])
-    _write_document(stmp, result["scenesDoc"])
     try:
         os.replace(rtmp, rpath)
-        os.replace(stmp, spath)
     except Exception:
         for path, raw in originals.items():
             try:
@@ -476,20 +382,15 @@ def _publish_documents(rpath: Path, spath: Path, result: dict) -> dict:
                     path.write_bytes(raw)
             except OSError:
                 pass
-        for temporary in (rtmp, stmp):
-            try:
-                temporary.unlink(missing_ok=True)
-            except OSError:
-                pass
+        try:
+            rtmp.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise
     return {
         "ok": True,
         "importId": result.get("importId"),
         "imported": result.get("imported", 0),
-        # How many scenes THIS import wrote, not how many the file now holds.
-        # Reporting the total made a re-import of a known bundle say "1 scene"
-        # while nothing was added, which reads like the skip did not happen.
-        "scenes": result.get("scenes", 0),
     }
 
 
@@ -502,32 +403,25 @@ def undo_import(profile: dict, import_id: str) -> dict:
     if not import_id:
         raise store.StoreError("user_error", "there is no import to undo", "choose an import from the sharing page")
     rdoc = copy.deepcopy(relations.load(profile))
-    sdoc = copy.deepcopy(scenes.load(profile))
     # The same snapshot fingerprint `import_bundle` reports: `apply_import` replays
-    # it under both document locks and refuses if anything landed in between, so an
+    # it under the document lock and refuses if anything landed in between, so an
     # undo cannot silently drop a join proposed while the panel was asking.
-    revision = _revision(rdoc, sdoc)
+    revision = _revision(rdoc)
     edges_before = list(rdoc.get("edges", []))
-    scenes_before = list(sdoc.get("scenes", []))
     rdoc["edges"] = [edge for edge in edges_before if edge.get("importId") != import_id]
-    sdoc["scenes"] = [scene for scene in scenes_before if scene.get("importId") != import_id]
     removed_edges = len(edges_before) - len(rdoc["edges"])
-    removed_scenes = len(scenes_before) - len(sdoc["scenes"])
-    if removed_edges == 0 and removed_scenes == 0:
+    if removed_edges == 0:
         raise store.StoreError(
             "user_error",
-            f"no join or scene in this graph came from import {import_id}",
+            f"no join in this graph came from import {import_id}",
             "preview and import a bundle first, then undo that import",
         )
     return {
         "relationsDoc": rdoc,
-        "scenesDoc": sdoc,
         "importId": import_id,
         "revision": revision,
         "removedEdges": removed_edges,
-        "removedScenes": removed_scenes,
         # Kept for readers that describe the resulting documents; the counts
         # above are the ones that mean "what this undo took away".
         "edgesAfter": len(rdoc.get("edges", [])),
-        "scenesAfter": len(sdoc.get("scenes", [])),
     }

@@ -88,14 +88,13 @@ class BundleCli(unittest.TestCase):
         result = _invoke({"op": "export", "datasource": "trace-demo"}, self.dir)
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(result["bundle"]["edges"], [])
-        self.assertEqual(result["bundle"]["scenes"], [])
 
     def test_preview_is_read_only_and_reports_imports(self):
         edge = {
             "from": {"table": "t_order", "column": "id"},
             "to": {"table": "t_line", "column": "order_id"},
         }
-        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge], "scenes": []}
+        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge]}
         result = _invoke({"op": "preview", "datasource": "trace-demo", "payload": bundle}, self.dir)
         self.assertTrue(result.get("ok"), result)
         self.assertEqual(result["plan"]["imported"], 1)
@@ -122,7 +121,7 @@ class BundleCli(unittest.TestCase):
             "verification": {"valid": True},
             "stats": {"confirmCount": 99},
         }
-        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge], "scenes": []}
+        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [edge]}
         result = _invoke({"op": "preview", "datasource": "trace-demo", "payload": bundle}, self.dir)
         self.assertTrue(result.get("ok"), result)
         plan = result["plan"]
@@ -141,7 +140,7 @@ class BundleCli(unittest.TestCase):
         self.assertEqual(imported["stats"]["confirmCount"], 0)
 
     def test_a_stale_revision_is_reported(self):
-        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [], "scenes": []}
+        bundle = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": []}
         first = _invoke({"op": "preview", "datasource": "trace-demo", "payload": bundle}, self.dir)
         revision = first["plan"]["revision"]
         stale = _invoke(
@@ -196,7 +195,6 @@ class RefreshCatalogCli(unittest.TestCase):
                 "to": {"table": "t_order", "column": "id"},
                 "status": "trusted",
             }],
-            "scenes": [],
         }
 
     def test_refresh_reads_the_tables_the_bundle_names_and_stamps_them(self):

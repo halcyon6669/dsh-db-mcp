@@ -109,7 +109,7 @@ def payload(tables: int) -> dict:
                 "status": "confirmed",
             }
         )
-    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": edges, "scenes": []}
+    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": edges}
 
 
 def run_once(kind: str, tables: int, budget_ms: int) -> dict:

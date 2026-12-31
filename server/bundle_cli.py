@@ -13,7 +13,7 @@ traceback, because the Host parses the last stdout line. Operations:
   (metadata only; reads the tables the bundle mentions, never table data)
 * ``export``   -> ``{"bundle": ...}``
 * ``preview``  -> ``{"plan": ...}`` (pure; no disk write, no connection)
-* ``import``   -> ``{"applied": ...}`` (atomically writes both documents)
+* ``import``   -> ``{"applied": ...}`` (atomically writes the graph document)
 * ``undo``     -> ``{"applied": ...}`` (removes one importId)
 """
 
@@ -27,15 +27,14 @@ import time
 import bundle
 import engines
 import relations
-import scenes
 import store
 
 
 def _wanted_tables(payload: dict) -> list:
     """The tables a bundle actually mentions, most trustworthy first.
 
-    Edge endpoints come before scene members. Old bundles may carry a sender
-    status hint; it affects read order only and is never copied into local trust.
+    Old bundles may carry a sender status hint; it affects read order only and
+    is never copied into local trust.
 
     Reading "the first 500 tables" answered a question nobody asked and left the
     rest of a real schema silently unknown; this reads what is needed and nothing
@@ -64,15 +63,8 @@ def _wanted_tables(payload: dict) -> list:
                 if isinstance(point, dict):
                     add(point.get("table"))
 
-    # Confirmed/trusted endpoints first, then scene members, then pending edges:
-    # a scene is someone's deliberate table list, a pending edge is a guess.
+    # Confirmed/trusted endpoints first, then pending edges, which are a guess.
     add_edges(True)
-    scenes = payload.get("scenes") if isinstance(payload, dict) else None
-    for scene in scenes if isinstance(scenes, list) else []:
-        if not isinstance(scene, dict):
-            continue
-        for name in scene.get("tables") or []:
-            add(name)
     add_edges(False)
     return order
 
@@ -419,7 +411,6 @@ def run(command: dict) -> dict:
                 # the current graph so the refresh still reads what the graph uses.
                 payload = bundle.export_bundle(
                     relations.load(profile),
-                    scenes.load(profile),
                     datasource=profile.get("id"),
                 )
             schema = command.get("schema")
@@ -443,7 +434,6 @@ def run(command: dict) -> dict:
             "ok": True,
             "bundle": bundle.export_bundle(
                 relations.load(profile),
-                scenes.load(profile),
                 datasource=profile.get("id"),
             ),
         }
@@ -462,7 +452,6 @@ def run(command: dict) -> dict:
         # The documents are large and private; the panel only needs the counts
         # and the conflicts to ask for a decision.
         plan.pop("relationsDoc", None)
-        plan.pop("scenesDoc", None)
         return {"ok": True, "plan": plan}
 
     if op == "import":
@@ -493,7 +482,6 @@ def run(command: dict) -> dict:
             "ok": True,
             "applied": applied,
             "removedEdges": plan.get("removedEdges", 0),
-            "removedScenes": plan.get("removedScenes", 0),
         }
 
     return _fail("user_error", f"unknown op {op!r}", "refresh_catalog, export, preview, import or undo")

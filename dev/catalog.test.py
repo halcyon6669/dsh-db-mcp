@@ -2,7 +2,7 @@
 
 A refresh used to describe "the first 500 tables" — a number that says nothing
 about what the caller cares about, and that quietly hides the rest. It now reads
-exactly the tables the bundle mentions (edge endpoints and scene members), tries
+exactly the tables the bundle mentions (its edge endpoints), tries
 the case variants a real engine may insist on, and reports three separate
 outcomes instead of one:
 
@@ -59,7 +59,6 @@ def _load(name: str):
 store = _load("store")
 engines = _load("engines")
 relations = _load("relations")
-scenes = _load("scenes")
 bundle_cli = _load("bundle_cli")
 
 
@@ -146,10 +145,10 @@ def _bundle(*pairs: tuple[str, str]) -> dict:
                 "status": "pending",
             }
         )
-    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": edges, "scenes": []}
+    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": edges}
 
 
-def _status_bundle(*edges: tuple[str, str, str, str, str], scenes: list | None = None) -> dict:
+def _status_bundle(*edges: tuple[str, str, str, str, str]) -> dict:
     """A bundle whose edges carry a status: ``(from_table, from_col, to_table, to_col, status)``."""
     items = []
     for frm_table, frm_column, to_table, to_column, status in edges:
@@ -160,7 +159,7 @@ def _status_bundle(*edges: tuple[str, str, str, str, str], scenes: list | None =
                 "status": status,
             }
         )
-    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": items, "scenes": list(scenes or [])}
+    return {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": items}
 
 
 class RefreshScope(unittest.TestCase):
@@ -199,12 +198,6 @@ class RefreshScope(unittest.TestCase):
         self.assertNotIn("t_unrelated", self.engine.asked)
         self.assertEqual(sorted(result["checked"]), ["t_line", "t_order"])
         self.assertNotIn("t_unrelated", (store.load_catalog(self.profile) or {}).get("tables", {}))
-
-    def test_a_scene_endpoint_is_read_even_when_no_edge_names_it(self):
-        payload = _bundle(("t_order", "id"), ("t_line", "order_id"))
-        payload["scenes"] = [{"name": "订单到收款", "tables": ["t_payment"]}]
-        result = bundle_cli.refresh(self.profile, payload=payload)
-        self.assertIn("t_payment", result["checked"])
 
     def test_a_table_that_does_not_exist_under_any_case_is_missing(self):
         result = bundle_cli.refresh(self.profile, payload=_bundle(("t_ghost", "id"), ("t_order", "id")))
@@ -289,8 +282,8 @@ class RefreshOrder(unittest.TestCase):
 
     A bundle lists edges in the order the sender's file happened to hold them, and
     a pending edge is the one whose tables are least likely to be in the cache. So
-    the read order is by weight: endpoints of a confirmed/trusted edge, then scene
-    members, then endpoints of a pending edge.
+    the read order is by weight: endpoints of a confirmed/trusted edge, then
+    endpoints of a pending edge.
     """
 
     def setUp(self):
@@ -301,7 +294,6 @@ class RefreshOrder(unittest.TestCase):
         self.engine = FakeEngine(
             {
                 "t_confirmed": {"id": "integer"},
-                "t_scene": {"id": "integer"},
                 "t_pending": {"id": "integer"},
                 "t_trusted": {"id": "integer"},
             }
@@ -322,10 +314,8 @@ class RefreshOrder(unittest.TestCase):
         # last, so a reader that just follows the JSON order fails this test.
         return _status_bundle(
             ("t_pending", "id", "t_pending", "id", "pending"),
-            ("t_scene", "id", "t_scene", "id", "pending"),
             ("t_confirmed", "id", "t_confirmed", "id", "confirmed"),
             ("t_trusted", "id", "t_trusted", "id", "trusted"),
-            scenes=[{"name": "订单到收款", "tables": ["t_scene"]}],
         )
 
     def test_a_trusted_endpoint_is_read_before_a_pending_one(self):
@@ -333,12 +323,6 @@ class RefreshOrder(unittest.TestCase):
         asked = [name.casefold() for name in self.engine.asked]
         self.assertLess(asked.index("t_confirmed"), asked.index("t_pending"))
         self.assertLess(asked.index("t_trusted"), asked.index("t_pending"))
-
-    def test_a_scene_member_sits_between_a_confirmation_and_a_pending_edge(self):
-        bundle_cli.refresh(self.profile, payload=self._payload())
-        asked = [name.casefold() for name in self.engine.asked]
-        self.assertLess(asked.index("t_confirmed"), asked.index("t_scene"))
-        self.assertLess(asked.index("t_scene"), asked.index("t_pending"))
 
     def test_each_table_is_asked_for_once_however_many_edges_named_it(self):
         payload = _status_bundle(
@@ -356,14 +340,12 @@ class RefreshOrder(unittest.TestCase):
         ticks = iter([0, 1, 1, 10_000, 10_000, 10_000, 10_000])
         payload = _status_bundle(
             ("t_pending", "id", "t_pending", "id", "pending"),
-            ("t_scene", "id", "t_scene", "id", "pending"),
             ("t_confirmed", "id", "t_confirmed", "id", "confirmed"),
             ("t_trusted", "id", "t_trusted", "id", "trusted"),
-            scenes=[{"name": "订单到收款", "tables": ["t_scene"]}],
         )
         result = bundle_cli.refresh(self.profile, payload=payload, timeout_ms=5_000, clock=lambda: next(ticks))
         self.assertEqual(result["checked"], ["t_confirmed", "t_trusted"], result)
-        self.assertEqual(sorted(name.casefold() for name in result["notChecked"]), ["t_pending", "t_scene"])
+        self.assertEqual(sorted(name.casefold() for name in result["notChecked"]), ["t_pending"])
 
 
 class RefreshLimits(unittest.TestCase):
@@ -518,7 +500,7 @@ class RefreshTiming(unittest.TestCase):
         self.assertEqual(result["timing"]["max"], 42, "4 + 5 + 42 for the three that answered")
 
     def test_a_run_with_nothing_to_read_reports_zeroes_rather_than_raising(self):
-        result = bundle_cli.refresh(self.profile, payload={"schemaVersion": 1, "edges": [], "scenes": []})
+        result = bundle_cli.refresh(self.profile, payload={"schemaVersion": 1, "edges": []})
         self.assertEqual(result["timing"], {"count": 0, "p50": 0, "p95": 0, "max": 0, "mean": 0})
 
 

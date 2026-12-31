@@ -17,7 +17,7 @@ default: `bundle_cli.refresh`'s `timeout_ms` and the engine statement timeout
 are changed by a person, from data like this, not by a script.
 
 The refresh is the real `bundle_cli.refresh`, driven through a bundle payload
-whose scene names every table — that is exactly how the panel fills the cache.
+whose edges name every table — that is exactly how the panel fills the cache.
 Only `engines.describe_table` is wrapped, to time each table on its own.
 """
 
@@ -193,7 +193,15 @@ def main() -> int:
             timings.append((str(table), (time.perf_counter() - started) * 1000.0, outcome))
 
     engines.describe_table = timed
-    payload = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": [], "scenes": [{"name": "smoke", "tables": created}]}
+    edges = [
+        {
+            "from": {"table": created[index], "column": "id"},
+            "to": {"table": created[(index + 1) % len(created)], "column": "id"},
+            "status": "confirmed",
+        }
+        for index in range(len(created))
+    ]
+    payload = {"schemaVersion": 1, "kind": "db-mcp-bundle", "edges": edges}
     started = time.perf_counter()
     try:
         result = bundle_cli.refresh(profile, payload=payload, schema=args.schema,

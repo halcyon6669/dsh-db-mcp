@@ -27,15 +27,11 @@ import engines
 import mining
 import profiling
 import relations
-import scenes
 import tracing
 import writes
 import store
 
 DEFAULT_MAX_ROWS = int(os.environ.get("DB_MCP_MAX_ROWS") or 200)
-# A business-key preview only needs to prove "this value reaches this column";
-# a handful of rows is enough, and it keeps the bounded query cheap.
-PREVIEW_LIMIT = 10
 HARD_MAX_ROWS = int(os.environ.get("DB_MCP_MAX_ROWS_HARD") or 2000)
 # A table listing is a menu, not a result set: `list_tables` answers with names
 # and types, so the same row cap that bounds a query is far too small for a
@@ -1194,7 +1190,6 @@ def trace_by_key(
     max_rows_per_table: int = 20,
     direction: str = "both",
     confirm_slow: Optional[list[str]] = None,
-    scene: Optional[str] = None,
 ) -> dict:
     """Follow one value across the joins the relation graph trusts.
 
@@ -1230,11 +1225,6 @@ def trace_by_key(
     checkbox per target; an agent should ask in conversation and pass only the ids
     the user agreed to.
 
-    `scene` names a table set saved with `save_scene`. The walk then only reads
-    tables inside it; a join that would leave the scene is listed under `outside`
-    with the table it would have reached, so the boundary is visible instead of
-    looking like a broken chain.
-
     Every step reports the table, the bound condition, the SQL that ran, how many
     rows came back, how long it took and a few sample cells; `status: "empty"` is a
     chain that broke there. `nodes` is the same walk as a tree (each node carries
@@ -1267,257 +1257,9 @@ def trace_by_key(
                 max_rows_per_table=max_rows_per_table,
                 direction=direction,
                 confirm_slow=allowed or False,
-                scene=scene,
             )
         finally:
             close()
-        return {"ok": True, "datasource": _source(profile), **result}
-    except Exception as error:  # noqa: BLE001
-        return _error(error)
-
-
-@mcp.tool()
-@_audited
-def list_scenes(datasource: Optional[str] = None) -> dict:
-    """List the table sets saved for one data source.
-
-    A scene is a name over a list of tables — "order to cash", the ten tables a
-    question actually spans. It narrows a trace to that slice without touching the
-    relation graph: edges belong to the graph, a scene only chooses which of them
-    to walk. Deleting a scene therefore never loses a join.
-
-    Each scene also carries two derived fields, so a scene can be understood
-    before anything is queried:
-
-    * `edges` — the joins among its members whose status is `approved` or
-      `declared`, i.e. exactly the ones a trace may follow. Each entry is
-      `{id, from: {table, column}, to: {table, column}, status}`. A join with only
-      one end inside the scene is not included.
-    * `isolated` — the member tables that no such join reaches. These are the
-      tables a walk would read and then stop at, so they are the ones worth
-      connecting next.
-
-    Both are read from the relation graph on every call and never stored with the
-    scene; deleting a scene still leaves every edge in place.
-    """
-    try:
-        profile, _secrets = store.resolve(datasource)
-        result = scenes.list_scenes(profile)
-        return {"ok": True, "datasource": _source(profile), **result}
-    except Exception as error:  # noqa: BLE001
-        return _error(error)
-
-
-@mcp.tool()
-@_audited
-def save_scene(
-    name: str,
-    tables: list[str],
-    datasource: Optional[str] = None,
-    note: Optional[str] = None,
-    scene_id: Optional[str] = None,
-    stages: Optional[list[dict]] = None,
-    aliases: Optional[dict] = None,
-    input_alias: Optional[str] = None,
-    weak_match: Optional[list[dict]] = None,
-) -> dict:
-    """Create or update a named table set.
-
-    Pass `scene_id` to rename or re-scope an existing scene; without it a scene of
-    the same name is updated, and a new one is created when the name is free.
-    `tables` may be bare names or `schema.table`; duplicates differing only in case
-    collapse. It stores no joins — only which tables a trace should stay inside.
-
-    `stages` optionally declares the reading order: `[{name, table, locate,
-    displayColumns, statusColumn, statusLabels, amountColumn, timeColumn}]`. Omit
-    it to leave the existing stages alone; pass `[]` to clear them.
-
-    `aliases` maps a business-key name to the columns carrying it, for example
-    `{"流水号": [{"table": "t_order", "column": "order_no"}]}`; `input_alias`
-    names the key the panel input supplies, which a `locate: "alias"` stage is
-    filled from; `weak_match` declares loose column pairs
-    `[{fromStage, fromColumn, toColumn, op}]` that are read but never walk.
-    Structural checks only — whether a column exists or its type fits is a live
-    question, answered by `preview_aliases`.
-    """
-    try:
-        profile, _secrets = store.resolve(datasource)
-        result = scenes.save_scene(
-            profile, name, tables, note=note, scene_id=scene_id, stages=stages,
-            aliases=aliases, input_alias=input_alias, weak_match=weak_match,
-        )
-        return {"ok": True, "datasource": _source(profile), **result}
-    except Exception as error:  # noqa: BLE001
-        return _error(error)
-
-
-@mcp.tool()
-@_audited
-def preview_aliases(
-    scene_id: Optional[str] = None,
-    value: str = "",
-    datasource: Optional[str] = None,
-    limit: int = 10,
-    aliases: Optional[dict] = None,
-    tables: Optional[list] = None,
-) -> dict:
-    """Trial-run business-key aliases against a value, saved or still a draft.
-
-    Pass `aliases` and `tables` to preview what is on screen before it is saved
-    (an explicitly empty aliases object still means "the draft"); leave them out
-    and `scene_id` reads the saved scene. The two-positional-argument call,
-    `preview_aliases(scene_id, value)`, keeps working as before. Only the live
-    catalogue is consulted: columns outside those `tables` are never queried, and
-    nothing here writes a scene file.
-
-    For every alias column this reports the live type, a bounded hit count for
-    `value`, a few sample values and a warning when the column is missing or its
-    type disagrees with its siblings. `zeroHits` marks a column that was queried
-    and matched nothing — separate from `warning` so the panel can still offer
-    an acknowledgement when several warnings apply. Type compatibility is a
-    warning here only — `save_scene` still accepts any structurally valid alias.
-    Sample values and hit counts stay in this return value and are never written
-    to the audit log. The catalog is read live once per call; nothing is cached.
-    """
-    try:
-        capped = max(1, min(int(limit), PREVIEW_LIMIT))
-        profile, (connection, close) = _open(datasource)
-        try:
-            draft = aliases is not None or tables is not None
-            if draft:
-                # A draft is validated with the same structural rules as saving,
-                # but never stored. An empty aliases object is a valid draft.
-                if (aliases is not None) and (tables is None):
-                    # The columns are only queryable if we know which tables are
-                    # on screen; without them `_table_list(None)` would answer
-                    # "tables must be a list", which reads as if the caller had
-                    # sent a broken list rather than forgotten the whole argument.
-                    raise store.StoreError(
-                        "user_error",
-                        "a draft with aliases also needs tables",
-                        "pass tables as the list of tables on screen, for example [\"t_order\"]",
-                    )
-                chosen_aliases = scenes._alias_map(aliases)
-                known = scenes._table_list(tables)
-            else:
-                chosen = scenes.resolve(profile, scene_id)
-                if chosen is None:
-                    return _error(store.StoreError("user_error", f"no scene {scene_id!r}", "save one first"))
-                chosen_aliases = scenes._alias_map(chosen.get("aliases"))
-                known = scenes._table_list(chosen.get("tables"))
-            allowed = set()
-            for table in known:
-                try:
-                    info = engines.describe_table(profile, connection, table, None, ask=False)
-                except engines.DbError:
-                    continue
-                for column in info.get("columns") or []:
-                    allowed.add((scenes._fold(info.get("table")), scenes._fold(column.get("name"))))
-            members = [scenes._table_key(table) for table in known]
-            result = []
-            for name, columns in chosen_aliases.items():
-                families = []
-                for item in columns:
-                    table = item.get("table")
-                    column = item.get("column")
-                    declared = str(item.get("schema") or "").strip() or None
-                    entry = {
-                        "alias": name,
-                        "table": table,
-                        "column": column,
-                        "type": None,
-                        "hits": 0,
-                        "samples": [],
-                        "ms": 0,
-                        "warning": None,
-                        "zeroHits": False,
-                    }
-                    if declared:
-                        entry["schema"] = declared
-                    if not scenes._in_members(table, declared, members):
-                        entry["warning"] = "stale — table left the scene"
-                        result.append(entry)
-                        continue
-                    try:
-                        # A preview annotates every declared column; an ambiguous
-                        # table must read the same way it always did rather than
-                        # turning the whole preview into one question. When the
-                        # alias names a schema, that copy is the one described —
-                        # the two copies of a name can differ in columns.
-                        info = engines.describe_table(profile, connection, table, declared, ask=False)
-                    except engines.DbError as error:
-                        entry["warning"] = f"stale — {error}"
-                        result.append(entry)
-                        continue
-                    # `describe_table` resolves the schema the catalogue actually
-                    # answered from, which is the only spelling the panel can use
-                    # to tell `sales.customer` from `archive.customer`.
-                    resolved = str(info.get("schema") or "").strip() or None
-                    if resolved:
-                        entry["schema"] = resolved
-                    field = next(
-                        (c for c in info.get("columns") or [] if scenes._fold(c.get("name")) == scenes._fold(column)),
-                        None,
-                    )
-                    if field is None:
-                        entry["warning"] = "stale — column is gone from the catalog"
-                        result.append(entry)
-                        continue
-                    entry["type"] = field.get("type")
-                    family = engines.column_family(field.get("type"))
-                    families.append(family)
-                    started = time.perf_counter()
-                    # Two cheap questions: does the typed value reach this column
-                    # (a bounded equality count), and what does the column hold
-                    # (a bounded sample, no DISTINCT and no COUNT(*)). A value the
-                    # column's family cannot represent is reported, not thrown.
-                    bound = engines.bind_value(value, family)
-                    try:
-                        if bound is None:
-                            entry["warning"] = (
-                                f"value {value!r} is not a {family} value; this column was not queried"
-                            )
-                        else:
-                            hits = engines.count_matching(
-                                profile, connection, table, column, bound, allowed,
-                                limit=capped, schema=resolved,
-                            )
-                            entry["hits"] = int(hits.get("hits") or 0)
-                            entry["truncated"] = bool(hits.get("truncated"))
-                            # The column really was queried: a zero here is a
-                            # finding, independent of any warning attached later.
-                            entry["zeroHits"] = entry["hits"] == 0
-                            sample = engines.sample_values(
-                                profile, connection, table, column, allowed,
-                                limit=capped, schema=resolved,
-                            )
-                            entry["samples"] = sample.get("values") or []
-                    except engines.DbError as error:
-                        entry["warning"] = f"query failed: {error}"
-                    entry["ms"] = int((time.perf_counter() - started) * 1000)
-                    result.append(entry)
-                distinct = {f for f in families if f != "any"}
-                if len(distinct) > 1:
-                    for entry in result:
-                        if entry["alias"] == name and entry["warning"] is None:
-                            entry["warning"] = "type families disagree across this alias"
-                for entry in result:
-                    if entry["alias"] == name and entry["warning"] is None and entry["zeroHits"]:
-                        entry["warning"] = "0 hits for this value — confirm before saving"
-            return {"ok": True, "datasource": _source(profile), "value": value, "keys": result}
-        finally:
-            close()
-    except Exception as error:  # noqa: BLE001
-        return _error(error)
-
-
-@mcp.tool()
-@_audited
-def delete_scene(scene_id: str, datasource: Optional[str] = None) -> dict:
-    """Delete one saved table set. The edges it referenced stay in the graph."""
-    try:
-        profile, _secrets = store.resolve(datasource)
-        result = scenes.delete_scene(profile, scene_id)
         return {"ok": True, "datasource": _source(profile), **result}
     except Exception as error:  # noqa: BLE001
         return _error(error)
