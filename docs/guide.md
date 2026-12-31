@@ -107,7 +107,7 @@ and version pills. Below the masthead, nine tabs:
 | Import from DBeaver | scan, tick, import |
 | Connect | the HTTP endpoint and the outside agents it can be written into |
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
-| Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Settings card (row defaults, long-text setting, statement time limit, audit retention, and the connection limits: **Connect timeout** and **Retry interval**, which apply to every tool) |
+| Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Parameter settings card (row defaults, long-text setting, statement time limit, audit retention, and the connection limits: **Connect timeout** and **Retry interval**, which apply to every tool) |
 | Audit log | the whole tool-call log, converted to your time zone: a **search box** matching any text a call left behind (tool, caller, source, table, statement, error — case-insensitive, and `%` / `_` are literal), outcome (all / failed / ok) and client filters that apply to the whole file rather than the page on screen, a failed row drawn in red, a call slower than 500 ms flagged and one over a second flagged harder, **Previous** / **Next** arrows and a numbered strip — first and last page always shown, one page either side of the current one, `…` jumping five — plus a rows-per-page selector (12 / 25 / 50 / 100) and a go-to-page box, over a line that reads "matching N of M calls · page X of Y", and a note when the log has rotated or cannot be read |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
 | Share | move the data-source list to another machine — hosts, ports, database names, read-only flags and the passwords saved on this machine; the file carries those passwords in the clear |
@@ -115,7 +115,7 @@ and version pills. Below the masthead, nine tabs:
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
 the masthead and tabs stay put, and every earlier step is still a tab away.
 
-The two connection limits in the Settings card are saved under
+The two connection limits in the Parameter settings card are saved under
 `connection` in `settings.json`: **Connect timeout** defaults to 10000 ms
 (1000–120000) and **Retry interval** to 15000 ms (0–300000). A source that just
 timed out or failed answers immediately for the retry interval, so one that
