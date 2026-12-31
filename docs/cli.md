@@ -439,7 +439,7 @@ The same install and the same commands work on all three. What differs:
 
 Deliberately left to the panel `ui` opens: everything about data sources — adding,
 importing, testing, editing, deleting, and every permission change — plus the relation
-graph and scenes, the trace tools, the per-conversation limit (which keys off a DSH
+graph, the trace tools, the per-conversation limit (which keys off a DSH
 conversation id, so it means nothing outside DSH), the tool switches (they trim what
 the DSH agent sees), and the HTTP endpoint — neither the CLI nor the standalone page
 opens a listening port other than the page's own, and that one only on loopback.

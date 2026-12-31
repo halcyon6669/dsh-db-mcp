@@ -48,7 +48,7 @@ writable switch (`DDL` appears once writes are on), the target, the banner the l
 probe came back with, and the **identifier every tool call needs**, one click to copy. A
 failed probe stays inline with its full error and a copy button. The tab strip above runs
 from **New source** and **Import from DBeaver** through runtime diagnostics, tools and
-the audit log to the relation graph, scenes, trace, SQL and share. The card at the
+the audit log to the relation graph, trace, SQL and share. The card at the
 bottom says which sessions are limited to which sources. (The panel follows the UI
 language; this capture is the Chinese one.)
 
@@ -167,10 +167,6 @@ for real before you commit the source.
 | `mcp__db__mine_relations` | mine joins out of the statements already in the audit log |
 | `mcp__db__profile_relations` | rank column pairs and sample/bounded-check values for join evidence; full probes require an explicit `probeId` confirmation and never change trust |
 | `mcp__db__trace_by_key` | find where a value lives and which approved or declared joins carry it across tables |
-| `mcp__db__list_scenes` | the scenes of a source: named sets of tables a trace may stay inside |
-| `mcp__db__save_scene` | create or update a scene |
-| `mcp__db__delete_scene` | remove a scene — the relation graph keeps every edge |
-| `mcp__db__preview_aliases` | trial-run a scene's business keys against the live catalog before saving |
 | `mcp__db__feedback_relation` | report a failed join: withdraw trust, mark it stale or reject it |
 | `mcp__db__set_relation_condition` | attach the extra predicate a join needs to be true |
 | `mcp__db__delete_edge` | remove one edge from the graph for good |
@@ -243,15 +239,13 @@ them away again. Each lane is
 laid out by where its parents sat in the lane to the left, so no two joins cross. A
 table the walk already read is not drawn again — its rows came from upstream, and a
 second box would only repeat them. A value that lives in several places offers those
-places as starting chips. A **scene** narrows a walk to a named set of tables: joins
-leading out of the set are not followed, the tables they would reach are listed
-outside it, and one button folds a table into the scene and re-runs. A join whose
+places as starting chips. A join whose
 target column has no index and whose table looks large is not run: that step comes
 back asking whether to scan the whole table, and every refused step is listed together
 with a checkbox each, so one answer covers them all — the smallest table is ticked for
 you, and only what you tick is run (`confirm_slow` names those joins). A scan that
 hits the statement timeout comes back marked unfinished instead of empty. The Trace
-and Scenes pages accept no SQL of their own; their statements come from the graph and
+page accepts no SQL of its own; its statements come from the graph and
 are bound server-side. The **SQL** tab is the one place a statement is yours — see
 [the reference's multi-source section](docs/reference.md#multi-source-runs) for what
 that call does with it.
@@ -277,21 +271,6 @@ under `.dsh/skills` or `.agents/skills` outranks it, so an edited copy is the on
 wins. On a host without a skill registry (the standalone `dsh-db-mcp ui`, a bare MCP
 client) the provider is simply not registered and everything else still works. See
 [the reference](docs/reference.md#the-bundled-skill) for the provider contract.
-
-## Trace by value, and scenes
-
-The **Trace** tab starts from one value and walks approved and declared joins; the **Scenes** tab
-holds named sets of tables that narrow that walk to one business process. See the
-[guide's Scenes section](docs/guide.md#scenes) for the panel workflow, and the
-[reference's `trace_by_key` contract](docs/reference.md#how-tracebykey-walks) and
-[Scenes section](docs/reference.md#scenes) for the tool fields and routes.
-
-A scene can also say what its tables are called in the business — a business key such
-as `流水号` stored as `order_no` in one table and `order_id` in another — and match
-loosely where no join exists (the same day, within N minutes). A stage located by a
-key is reached without any join; a weak match is shown as a hint and never walked.
-**Try it** in the scene editor runs the keys against the live catalog first, so a key
-that finds nothing is visible before the scene is saved.
 
 ## Safety
 
@@ -320,8 +299,8 @@ that finds nothing is visible before the scene is saved.
   the exception to "the panel builds the statements for you": you paste one statement,
   tick the sources it may run on, and the single route behind the page hands it to
   `execute_sql_many` — the tool the agent uses, with the same switches, row caps and
-  audit. Nothing here is a second, looser SQL path. The Trace and Scenes pages still
-  run no SQL of their own: their statements are built from the graph and bound
+  audit. Nothing here is a second, looser SQL path. The Trace page still
+  runs no SQL of its own: its statements are built from the graph and bound
   server-side. The structure browser only forwards `list_tables` and `describe_table`.
 
 ## Documentation
@@ -329,7 +308,7 @@ that finds nothing is visible before the scene is saved.
 | Document | Contents |
 | -------- | -------- |
 | [CHANGELOG.md](CHANGELOG.md) | Every release and what it changed — one dated section per version, plus what is on `main` but not yet published |
-| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, the structure browser, the twelve tabs, sharing a graph and the data-source list |
+| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, the structure browser, the eleven tabs, sharing a graph and the data-source list |
 | [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client, and what an exported list carries |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
 | [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line — `setup`, `ui`, `mcp`, `client-config` — and the page `ui` opens, which is where sources are managed |

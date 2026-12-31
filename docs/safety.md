@@ -195,7 +195,7 @@ page cannot make that call by accident; what it does not buy is proof that a per
 looked. On a single source there is no box at all, because the source's own switches are
 the whole decision.
 
-None of this reaches the other pages. **Trace**, **Scenes** and **Relations** still build
+None of this reaches the other pages. **Trace** and **Relations** still build
 their statements server-side from the graph, and the structure browser still forwards
 only `list_tables` and `describe_table` — nothing there became a free-text box.
 

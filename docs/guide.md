@@ -110,10 +110,9 @@ and version pills. Below the masthead, twelve tabs:
 | Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit), and a Catalog and connection limits card (one-table and whole-run refresh budgets, the connection deadline and the retry pause — the last two apply to every tool) |
 | Audit log | the whole tool-call log, converted to your time zone: a **search box** matching any text a call left behind (tool, caller, source, table, statement, error — case-insensitive, and `%` / `_` are literal), outcome (all / failed / ok) and client filters that apply to the whole file rather than the page on screen, a failed row drawn in red, a call slower than 500 ms flagged and one over a second flagged harder, **Previous** / **Next** arrows and a numbered strip — first and last page always shown, one page either side of the current one, `…` jumping five — plus a rows-per-page selector (12 / 25 / 50 / 100) and a go-to-page box, over a line that reads "matching N of M calls · page X of Y", and a note when the log has rotated or cannot be read |
 | Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, verify, approve, reject or revoke trust |
-| Scenes | named sets of tables, so one trace stays inside the tables you care about: members, the joins among them, and the members nothing reaches |
 | Trace | follow one business key along approved and declared joins, step by step, and approve a whole-table scan before it runs |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
-| Share | move a graph — the joins and its scenes — or the data-source list itself to another machine; the graph file carries no passwords, the data-source file carries the saved ones in the clear |
+| Share | move a graph — the joins of one data source — or the data-source list itself to another machine; the graph file carries no passwords, the data-source file carries the saved ones in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
 the masthead and tabs stay put, and every earlier step is still a tab away.
@@ -564,6 +563,16 @@ never confirm an edge. The verification and approval records remain visible
 separately, so a later reviewer can tell what the server checked from what a
 person decided.
 
+A join that would read a whole table is not run on its own: the step stops and lists
+itself under **steps that need your say-so**, with the table and column, the catalog's
+row estimate and why it was refused. Every refused step lands in that one list with a
+checkbox, so five expensive hops need one answer rather than five separate runs. Only
+the smallest table is ticked for you; tick the others you are willing to pay for and
+press the button, and only those scans run — the rest still stop. The `⋯` menu keeps a
+per-step button for the same thing. An approved scan still obeys the statement timeout
+and the row cap; if it times out, the step is marked unfinished instead of being shown
+as no rows.
+
 ## Looking for joins in the data
 
 When a schema declares no foreign keys and the logs have no useful joins yet,
@@ -596,14 +605,14 @@ show that an already trusted join is wrong.
 
 ## Sharing a graph
 
-The **Share** page moves a whole graph — the joins and all the scenes of one data
-source — to another machine as a single JSON file. It carries no passwords,
+The **Share** page moves a whole graph — the joins of one data source — to another
+machine as a single JSON file. It carries no passwords,
 connection details or result rows, so it is safe to paste into a ticket. The
 second card on the same page moves the data-source list instead, and that file is
 a different thing: see [Sharing data sources](#sharing-data-sources).
 
 - **Export a bundle** downloads that JSON. The count line tells you how many
-  joins and scenes went in.
+  joins went in.
 - To import, press **Choose a file…** and pick the bundle someone sent. Then press
   **Preview changes** first. Nothing is written at this step. The preview shows the
   bundle fingerprint (a short hash of its endpoints, so you can tell whether it
@@ -611,7 +620,7 @@ a different thing: see [Sharing data sources](#sharing-data-sources).
   one, and endpoints that are not in your local cache. Conflicts are reported and
   never overwritten; unknown endpoints are a hint to check, not proof that a table
   is gone.
-- **Trust is not imported.** A bundle carries joins and scenes, not approvals,
+- **Trust is not imported.** A bundle carries joins, not approvals,
   verification results, observations or measurements. Every join that is actually
   added arrives as a **candidate** with source `imported`. The receiver must run
   **Check join** against its own live catalog and a local person must **Approve**
@@ -640,10 +649,9 @@ a different thing: see [Sharing data sources](#sharing-data-sources).
 - **Import for real** applies the previewed plan atomically under a lock: it
   re-reads the current graph first, so a change between preview and import is
   detected and you are asked to preview again. Every join imported this way gets
-  source `imported` and status `candidate`. Scene ids are regenerated, so an import cannot overwrite one
-  of your scenes by id.
+  source `imported` and status `candidate`.
 - If the bundle was not what you wanted, **Undo this import** removes exactly the
-  joins and scenes that import added and leaves everything else alone.
+  joins that import added and leaves everything else alone.
 
 ## Sharing data sources
 
@@ -685,103 +693,3 @@ file copies the settings to another machine.
   imported source connects without typing it. A password this machine already
   holds is kept unless the endpoint moved — the old one belonged to the old
   endpoint — and only the sources still without one are listed for you to fill in.
-
-## Scenes
-
-A scene is a name for a set of tables — "order to cash" — so a walk can be scoped to
-the tables you mean without narrowing the relation graph itself. **Scenes** in the tab
-bar opens the list for the selected source: name and table count on the left, the
-scene on the right. The list scrolls on its own, so a hundred scenes do not stretch
-the page.
-
-The right-hand pane edits the set:
-
-- **Name and note** are edited in place and written when you press **Save**. A scene
-  is not saved until then, so a rename can be abandoned.
-- **Members** are added from the source's own catalogue with a search box, and each
-  one can be removed. A scene needs at least one table.
-- **Joins between members** are listed as `a.col → b.col` with their status; pressing
-  one opens the Relations page on that edge. Only `approved` and `declared` joins with
-  both ends inside the scene are listed — a join that leaves the scene says nothing
-  about how its members relate.
-- **Members with no approved join** get their own group, each with **Add a connection**
-  that opens the Relations form with that table filled in. The group disappears when
-  every member is connected. The group also tells the two cases apart: a table with no
-  approved join at all, and one whose joins all lead *out* of the scene — the latter
-  offers **Add {table} to the scene**, which writes the membership list only, never an
-  edge. Opening **Add a connection** also offers up to five target columns from other
-  members, matched by name and a compatible type from the catalogue and labelled
-  `table.column` with the reason "same column name"; choosing one fills the relation
-  form, where saving creates a *candidate* edge that still needs verification and approval. Where no column matches, the plain
-  form is still one click away. The join is written to the relation graph, never to the
-  scene: deleting a scene deletes the name and the table list and leaves every edge
-  where it was — the confirmation says so before it happens.
-- **Stages** are edited under the members: one row per stage with its name, its member
-  table, its locate kind and up to four display columns. A business key and a weak link
-  both name a stage, so this is where those pickers get their choices — without a stage
-  there is nothing for a weak link to start from. Removing a stage also removes the weak
-  links that named it, so no row is left pointing at a stage that no longer exists. The
-  host accepts at most 50 stages, four display columns each.
-
-The same set is what `trace_by_key` accepts as `scene`; a walk then stays inside those
-tables and reports every table it could not enter under `outside`. An agent can read a
-scene before it queries: `list_scenes` returns each scene's `edges`, `isolated` and
-`costly` members, so the shape of the set is visible without guessing — `costly` names
-the joins in the scene that would read a whole table, read off the facts already on
-disk, so opening a scene costs nothing.
-
-A scene can also describe **stages** — the order a person follows the business in,
-such as order → lines → payment → shipment. Save `stages` through `save_scene`, each
-with a name, a member table, a locate kind (`edge` / `alias` / `weak`), up to four
-display columns, an optional status column with a value→word `statusLabels` map, and
-optional amount and time columns. On the Trace tab the **scene dropdown is the only
-scope control**: pick *Whole graph* for a free walk over every table, or pick a scene
-to walk only within its tables. The reading follows the scope — select a scene that
-declares stages and a walk is read as one row per stage in that order: the row shows
-the hit count and the stage's own status, amount and time; a stage the walk never
-reached is a grey *not found* placeholder, so the broken link is visible; SQL, bound
-values, timing and the edge stay folded in the row's `⋯` menu. Feedback buttons appear
-  only where a decision is needed — an unapproved join, an unusually wide fanout or a step
-  with no rows; clean approved steps just read. Only a scene with stages gets a small
-**By stage / As graph** switch, for reading the same walk as the usual left-to-right
-graph; a scene without stages, and the whole graph, have only the graph reading, so
-there is no switch there.
-
-A join that would read a whole table is not run on its own: the step stops and lists
-itself under **steps that need your say-so**, with the table and column, the catalog's
-row estimate and why it was refused. Every refused step lands in that one list with a
-checkbox, so five expensive hops need one answer rather than five separate runs. Only
-the smallest table is ticked for you; tick the others you are willing to pay for and
-press the button, and only those scans run — the rest still stop. The `⋯` menu keeps a
-per-step button for the same thing. An approved scan still obeys the statement timeout
-and the row cap; if it times out, the step is marked unfinished instead of being shown
-as no rows. On the Scenes page, a scene whose joins include such a table says so up
-front (**joins here that would read a whole table: N**) — read off the join facts, so
-looking at a scene never queries anything.
-
-### Business keys and weak links
-
-Not every business term is a column name, and not every link is a join. The editor
-has two blocks for that.
-
-**Business keys** name a term once and say which column carries it in each member
-table — `流水号` may be `order_no` here and `order_id` there. Add a key, pick a column
-per table (leave a table empty when it does not carry the key), and mark one key as
-the **input** key: that is where the value you type into the Trace tab goes. A stage
-whose locate kind is `alias` is then reached through that key, with no join at all —
-which is how a table gets read when the graph has no edge to it yet.
-
-**Try it** runs the keys against the live catalogue with a value you supply, before
-the scene is saved — including keys you have only typed into the draft. Each key shows
-its column, type, hit count, a few real values and how long it took; a key that finds
-nothing is highlighted (even when it also has a type warning), and Save asks you to
-tick a box before storing it. A value a column cannot hold (a word into a numeric key)
-is reported rather than guessed at, and a column that has since left the catalogue is
-marked stale.
-
-**Weak links** describe a match that is worth showing but not worth walking: same
-day, or within N minutes, between a column on one stage and a column on another
-table. A weak row appears under the stage rows in a dashed style with the rule it
-matched on, and is never counted as a step, never seeds the walk and never writes an
-edge. It exists so the reader sees the plausible link and can make the join real on
-the Relations page if it is one.

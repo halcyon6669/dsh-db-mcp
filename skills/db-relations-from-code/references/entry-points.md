@@ -71,13 +71,12 @@ Attach/clear an extra predicate applied by the walker. Changing the condition on
 
 Permanently removes an edge. Intended for typos, not disagreements: use `feedback_relation(verdict="irrelevant")` or human reject for a meaningful wrong claim so it is remembered. Rediscovery can re-import a catalog FK.
 
-## `trace_by_key(value, datasource=None, entry_table=None, entry_column=None, max_depth=3, max_rows_per_table=20, direction="both", confirm_slow=None, scene=None)`
+## `trace_by_key(value, datasource=None, entry_table=None, entry_column=None, max_depth=3, max_rows_per_table=20, direction="both", confirm_slow=None)`
 
 Walks `approved` and `declared` edges only. `direction="down"` goes from parent to referencing children; `"up"` goes from child to parent. Candidate/verified edges are hints, not walked. The in-process tracer records its own observations (hit, empty, invalid, error, timeout, bounded fanout/timing/row counts); positive traces never grant structural or human trust.
 
 - `entry_table` can be schema-qualified; duplicate bare names return `schema_ambiguous` with choices.
 - `confirm_slow` contains edge ids the user explicitly agreed may perform a potentially expensive scan. Do not set it on your own.
-- `scene` restricts the walk to a saved table set; joins leaving it appear under `outside`.
 - `max_depth` is clamped to 6; `max_rows_per_table` to 200.
 
 ## Cost and observation trust

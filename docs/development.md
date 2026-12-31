@@ -20,13 +20,12 @@ client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
 ui/                 the standalone page: server.mjs, shell.html/js/css, assets/ (React copies)
 locale/{en,zh}.json package metadata (title/description) shown by the plugin card
-server/main.py      FastMCP server: twenty-one tools
+server/main.py      FastMCP server: nineteen tools
 server/engines.py   per-engine connect / introspect / query / DDL
 server/store.py     reads the registry written by the Host
 server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
 server/relations.py the relation graph: edges, discovery, proposals, conditions
 server/review_cli.py the human approval / withdrawal command line
-server/scenes.py    saved table sets, stages, aliases and the alias preview
 server/tracing.py   the trace walker over approved and declared edges
 server/mining.py    joins mined out of the audit log
 server/audit.py     reads and appends logs/audit.jsonl
@@ -175,8 +174,8 @@ of that suite therefore take the `else` branch: no `sqlite` source means no
 is never reached. The counted skip is the SQLite one (`11 passed, 0 failed, 1 skipped`).
 
 What those eleven checks do cover is the half that needs no server: the stdio handshake, the
-published tool list and names, `trace_by_key`'s routing to scenes, the argument shape of every
-relations/scenes/trace routes, the bundle routes' wiring and preview-before-import rule,
+published tool list and names, the argument shape of every relations/trace route, the bundle
+routes' wiring and preview-before-import rule,
 and `list_datasources` on an empty registry. That is a real regression net for the protocol
 and the tool surface — it is not a test of any query.
 
@@ -344,7 +343,7 @@ A timeout also opens a **retry pause** for that source (`connectCooldownMs`, 15 
 default, 0 disables it). Inside the window the next attempts return the same failure
 immediately — `… · N 秒后可重试` — without starting a thread or touching a driver, and
 the window lapses on its own; a successful connect clears it. This is what keeps the
-panel's retry button, a scene walk over several tables, and a burst of tool calls from
+panel's retry button, a trace walk over several tables, and a burst of tool calls from
 each waiting out the full deadline for an answer the previous attempt already got.
 
 The pause gates **automatic** attempts only, so the panel's Test button has to say what
@@ -523,7 +522,7 @@ server.**
 What that leaves covered, and it is not nothing:
 
 - the protocol and the tool surface — the stdio handshake, the published tool list and names,
-  the argument shape of every relations / scenes / trace route, the bundle routes and
+  the argument shape of every relations / trace route, the bundle routes and
   their preview-before-import rule, and `list_datasources` on an empty registry;
 - packaging — `npm pack`, install the tarball globally, run the command it installed, uninstall
   it and check nothing survived;

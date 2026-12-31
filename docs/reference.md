@@ -30,7 +30,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
 | `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409`. Saving under an id that already exists **and** pointing it somewhere else is refused with `409 would_overwrite` unless the body carries `overwrite: true`; a rename, a new password or a flipped flag keeps the target and needs no flag. A source is complete once its structured fields say where to connect, so the panel's paste box is never a second required field |
-| `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `scenes/`, `catalog/`); the response lists what it removed under `forgotten` |
+| `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `catalog/`); the response lists what it removed under `forgotten` |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
 | `POST /datasources/reorder` | rewrite the row order given `ids`; sources it does not name keep their place at the end. An id no source carries is refused with `400 unknown datasources: …` rather than silently skipped |
@@ -49,15 +49,11 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it, an empty `edge_id` is `400`) |
 | `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`; `edge_id` is required) |
 | `POST /relations/mine` | mine joins out of the audit log (`{ datasource?, schema?, limit? }`) |
-| `GET /scenes?datasource=…` | the scenes of one datasource: `{ scenes, total }`; each scene also carries `edges` and `isolated` (see `list_scenes` above). `datasource` is required, like `GET /relations` |
-| `POST /scenes/save` | create or update a scene (`{ name, tables, datasource?, note?, scene_id? }`) |
-| `POST /scenes/delete` | remove one scene (`{ scene_id, datasource? }`) — the edges stay; `scene_id` is required (`400` when empty) |
-| `POST /scenes/preview-aliases` | trial-run business-key aliases against a live value before they are saved (`{ scene_id?, value, datasource?, aliases?, tables?, limit? }`); sending `aliases` or `tables` previews a draft instead of the saved scene, and an explicitly empty `aliases` object still means "the draft". Reads the catalogue only — no scene file is written and nothing is logged |
-| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, scenes, datasource }` with its fingerprint. Edges carry endpoints, condition, note, places and evidence, never approvals, verification results, runtime measurements or passwords. It is a graph bundle, not a datasource backup |
+| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, datasource }` with its fingerprint. Edges carry endpoints, condition, note, places and evidence, never approvals, verification results, runtime measurements or passwords. It is a graph bundle, not a datasource backup |
 | `POST /bundle/preview` · `POST /bundle/import` | read a graph bundle against one datasource (`{ datasource?, payload, expectedRevision? }`); preview counts what would arrive and writes nothing, import applies it and refuses a bundle that changed since the preview. Every arriving edge is a local `candidate`; sender status and measurements are never inherited |
-| `POST /bundle/undo` | remove exactly the joins and scenes one import added (`{ datasource?, importId }`) and leave everything else alone |
+| `POST /bundle/undo` | remove exactly the joins one import added (`{ datasource?, importId }`) and leave everything else alone |
 | `POST /bundle/refresh-catalog` | re-read the directory for one datasource (`{ datasource?, schema?, timeoutMs? }`): metadata only, never row data |
-| `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, scene?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `scene` narrows it to that scene's tables and reports the rest under `outside`; `confirm_slow` allows a step that would scan a whole table |
+| `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `confirm_slow` allows a step that would scan a whole table |
 | `GET /sql/catalog?datasources=a,b` | the table names the SQL page's completion draws from, taken out of the directory already on disk for those sources (`{ ok, sources }`): a source with nothing cached comes back as `missing` rather than as a list of zero tables, and one with more tables than the cap reports `truncated`. It reads `<dir>/catalog/<id>.json` and `<id>__<schema>.json` only — no connection is opened, so nothing is asked of a database while a reader types. An empty or over-16 `datasources` is `400` |
 | `POST /sql` | run one written statement on the ticked sources (`{ sql, datasources?, group?, max_rows?, full_text?, merge?, order_by?, confirm_no_transaction? }`) — the route behind the SQL tab, and the only one the panel posts user-written SQL to; it forwards those eight keys and nothing else to `execute_sql_many`, whose answer is returned unwrapped; an empty `sql` is `400 sql is required` |
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
@@ -80,7 +76,6 @@ for a client gets `404`.
 | `POST /reveal` | `which` (`docs` or `runtime`) | |
 | `POST /clients/configure` | `client` | plus `transport`, `dryRun` |
 | `POST /relations/feedback` · `/relations/condition` · `/relations/delete` | `edge_id` | |
-| `POST /scenes/save` · `/scenes/delete` · `/scenes/preview-aliases` | `scene_id` | `save` also accepts `name` alone and updates the scene with that name |
 | `POST /bundle/preview` · `/bundle/import` · `/bundle/undo` · `/bundle/refresh-catalog` | `datasource` (+ `importId` for `undo`) | |
 | `POST /mcp/call` | `tool` | plus `arguments` |
 | `POST /trace` | `value` | the connection comes from `datasource`, and an entry point from `entry_table` + `entry_column` |
@@ -91,7 +86,7 @@ Two names break the pattern on purpose or by accident, and both are worth knowin
 a row id of ours.
 
 The reads are consistent: wherever a datasource is needed it is the query parameter
-`?datasource=` — `GET /schema`, `GET /relations`, `GET /scenes`, `GET /bundle/export`
+`?datasource=` — `GET /schema`, `GET /relations`, `GET /bundle/export`
 — and a missing one is `400`, never a guess at the default source.
 
 ### Standalone mode (`dsh-db-mcp ui`)
@@ -117,7 +112,7 @@ purpose:
   `GET /health` reports `standalone: true` so one build of the page can draw both.
 
 Everything else — sources, groups, the importer, the schema, the audit, the relation
-graph, scenes, the trace — is the same code answering the same shapes.
+graph, the trace — is the same code answering the same shapes.
 
 ### The MCP HTTP endpoint
 
@@ -182,7 +177,7 @@ source `ops` holds the real `ledger`, `shipment` and `tracking_event` tables. A 
 that cannot count falls back to bare names. A source whose login sees a single schema
 still answers itself, and `list_tables` still lists every schema it can read. Internal
 steps that cannot ask a person — the trace walk's entry candidates, the catalog lookups
-behind `column_cost` and `propose_relation`, the bundle refresh, and `preview_aliases` —
+behind `column_cost` and `propose_relation` and the bundle refresh —
 keep the old fallback to the configured schema or `public`, so an ambiguous name costs
 one step of a walk a warning instead of failing the whole call.
 
@@ -266,11 +261,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `too_many`, `missing`, `irrelevant` or `withdrawn`; feedback can withdraw trust or mark an edge stale/rejected, never grant trust. `ok` is refused; see below |
 | `set_relation_condition` | `edge_id`, `condition?`, `datasource?` | `{ edge, changed }` — an empty `condition` clears it |
 | `delete_edge` | `edge_id`, `datasource?` | `{ deleted, counts }` |
-| `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `scene?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, scene, entry, summary, nodes, steps, stages, outside, pending, warnings, stoppedAt, confirmTargets }` — walks only `approved` and `declared` edges; `pending` (kept for compatibility) lists unapproved `candidate`/`verified` edges touching tables the walk read as hints for review; `scene` narrows the walk to that scene's tables and reports the rest under `outside`; `nodes` is the same walk as a parent/child tree; `stages` is the scene's business-order reading (null for a free walk); `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
-| `list_scenes` | `datasource?` | `{ scenes: [{ id, name, tables, tableCount, note, createdAt, updatedAt, edges, isolated, costly, stages, aliases, inputAlias, weakMatch }], total }` — a scene is a named set of tables, nothing more; `edges` are the approved/declared joins between its members (`{ id, from: { table, column }, to: { table, column }, status }`, read from the relation graph, never stored) and `isolated` lists the members no such join reaches; `costly` names the joins here that would read a whole table (`{ edge, table, column, rowEstimate, reason }`), read off the edge facts so listing a scene runs no statement; `stages` is its business-order reading, `aliases` its declared business keys, `inputAlias` the key the typed value goes into, and `weakMatch` its loose links (an alias column or a weak match whose table or stage has left the scene carries `stale: true`) |
-| `save_scene` | `name`, `tables`, `datasource?`, `note?`, `scene_id?`, `stages?`, `aliases?`, `input_alias?`, `weak_match?` | `{ scene, created }` — updates the scene with that `scene_id`, else the one with that name, else creates one; `stages` optionally declares the business reading order, `aliases` the business keys, `input_alias` the key the value is typed into, `weak_match` the loose links (each omit to keep, `[]`/empty to clear); structural checks only — a live compatibility question is `preview_aliases`; a scene holds no joins, so deleting one never loses an edge |
-| `delete_scene` | `scene_id`, `datasource?` | `{ deleted }` — removes the table set only; the relation graph keeps every edge |
-| `preview_aliases` | `scene_id`, `value`, `datasource?`, `limit=10` | `{ value, keys: [{ alias, table, column, type, hits, samples, ms, truncated, warning }] }` — trial-runs a saved scene's business keys against the live catalog without saving anything; `hits` is a bounded equality count for `value`, `samples` a few real column values, and `warning` covers a stale column, disagreeing type families, a value the column cannot hold and 0 hits; samples and hit counts never reach the audit log. A draft preview passes `aliases` and `tables` together — aliases without `tables` is refused, because the columns cannot be checked without knowing which tables are on screen |
+| `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, entry, summary, nodes, steps, pending, warnings, stoppedAt, confirmTargets }` — walks only `approved` and `declared` edges; `pending` (kept for compatibility) lists unapproved `candidate`/`verified` edges touching tables the walk read as hints for review; `nodes` is the same walk as a parent/child tree; `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
 | `sample_rows` | `table`, `datasource?`, `limit=20`, `schema?` | `{ columns, rows, rowCount, truncated }`; `limit` defaults to the panel's `limits.sampleRows` |
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
 | `execute_sql_many` | `sql`, `datasources?`, `group?`, `max_rows?`, `full_text?`, `merge?`, `order_by?`, `confirm_no_transaction?` | `{ ok, sql, sources: [{ datasource: { id, name, kind, readOnly, target }, ok, columns, rows, rowCount, truncated, elapsedMs, affectedRows? } \| { datasource, ok: false, error: { code, message, hint? } }], failed, changed, partial, merged, mergeSkipped, elapsedMs }` — one statement on each named source, in parallel; every source answers for itself and one failure does not fail the call; `merged` is `{ columns, rows, rowSources, rowCount, stackedTotal, truncated, partial, order }` or `null`; see below |
@@ -279,8 +270,8 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
-`session_scope` is not an MCP tool: the Host registers it next to the twenty-one bridged
-ones, so the model sees twenty-two tools and a conversation can narrow itself. While a
+`session_scope` is not an MCP tool: the Host registers it next to the seventeen bridged
+ones, so the model sees eighteen tools and a conversation can narrow itself. While a
 limit is saved for the calling conversation, `list_datasources` only returns the allowed
 rows, a call that names another source fails with `user_error`, and a call that omits
 `datasource` either picks the single allowed row or asks for one. `test_connection`
@@ -759,19 +750,6 @@ connect". It starts at one column, then follows graph edges one hop at a time:
   exists only for the panel's own route. An approved scan still obeys the statement
   timeout and the row cap, and a step that times out is marked `timedOut` with a note
   rather than quietly reported as empty.
-   Business-key and weak-match lookups join this gate. Their `edge` id is a **query
-   id** — `alias:<sha1(table,column)[:12]>` or
-   `weak:<sha1(fromTable,fromColumn,toTable,toColumn,op,minutes)[:12]>` over
-   case-folded names — not a relation edge. Identical queries share an id and appear
-   once in `confirmTargets`. These ids must **never** be passed to
-   `feedback_relation`, which only accepts real relation edge ids. Each column is
-   judged on its own cost: a partly blocked alias stage keeps the rows already found
-   and reads `pendingConfirm: true` (never `0` rows, `missed` or `incomplete`), and
-   only queries that would actually run (a bound value exists and source values are
-   present) ask for approval. `summary.needsConfirm` counts refused walk steps plus
-   pending alias/weak stage rows, so a scene with no walk steps still reports the
-   block. The no-entry early return carries the same approval list and returns its
-   own `confirmTargets`.
 - **Every step is timed.** Each step reports `ms`, and a finished trace writes the
   durations of the steps it actually ran onto their edges, where `lastMs` / `avgMs`
   keep the last `cost.timingWindow` (five by default).
@@ -789,121 +767,6 @@ connect". It starts at one column, then follows graph edges one hop at a time:
   from its own table is still a genuine continuation — a self-referencing key
   (`manager_id -> employee.id`) reads new rows on every hop — so that one is walked;
   a table that comes back after a detour through other tables is not.
-- **A scene narrows what may be read.** Passing `scene` restricts the walk to the
-  tables that scene names. A join leading out of the set is not followed: the table is
-  recorded under `outside` with the join and the reason, and `summary.outside` counts
-  it. A scene holds table names only — never joins — so saving or deleting one cannot
-  change the relation graph.
-
-### Scenes
-
-A scene is a named set of tables for one datasource, stored beside the relation graph
-in `<runtime>/scenes/<source>.json`. It exists so a walk can be scoped to "order to
-cash" without narrowing the graph itself. `list_scenes`, `save_scene` and
-`delete_scene` manage them; `save_scene` updates by `scene_id` first, then by name
-(case-insensitively), and creates only when neither matches. Duplicate tables collapse,
-and the limits are 50 scenes per datasource and 500 tables per scene.
-
-A scene holds a membership list and nothing else — no edges, ever. The edges its
-members share are read out of the relation graph on every `list_scenes` call and
-returned as `edges` (only `approved` or `declared` joins whose *both* ends are in the
-scene, each `{ id, from: { table, column }, to: { table, column }, status }`), with
-`isolated` naming the members no such join reaches. Both fields are derived, so they
-are never written to the scene file, and removing a scene leaves every edge in the
-graph untouched. That is why the panel's scene page sends "add a join" to the
-Relations page instead of offering a second place to type one.
-
-A scene may also declare `stages`: an ordered reading of the walk in business
-terms. `save_scene(..., stages=[...])` takes up to 50 entries of
-`{ name, table, locate, displayColumns, statusColumn, statusLabels, amountColumn,
-timeColumn }`; `name` and `table` are required, `locate` is `edge` / `alias` /
-`weak`, at most four `displayColumns` are kept, `statusLabels` maps a raw value to
-the word a reader sees, and every stage table must be a scene member. Passing
-`stages=None` leaves them alone and `stages=[]` clears them; `list_scenes` returns
-them under each scene's `stages`.
-
-#### Business keys and weak links
-
-A stage whose business term is not a column name can be located two other ways.
-`locate: "alias"` means the stage is reached through a declared business key, and
-`locate: "weak"` means through a loose match that is reported but never walked.
-
-`save_scene(..., aliases={...})` declares the keys: a name mapped to the columns
-that carry it, `{"流水号": [{"table": "t_order", "column": "order_no"}]}`. A key may
-name several tables — that is the point, since the same business number is stored
-under different column names in different tables. Up to 20 keys and 50 columns **in
-total** across all keys; every named column must be a scene member. `input_alias` names the one key the
-typed value is typed into, and it is required whenever any stage locates by alias
-(`save_scene` refuses the save with `user_error` instead of guessing). Omitting
-`input_alias` leaves an existing one alone; sending it empty (`""`) clears it, which
-is how the panel drops the input key when that key is deleted.
-
-At trace time the typed value is bound to each target column by its *family*
-(`char` / `number` / `date`, from `engines.column_family` on the live type) rather
-than by its exact type, so a key stored as `VARCHAR` in one table and `NUMBER` in
-another still compares. A value a column's family cannot hold is skipped with an
-`alias_bind_failed` warning — a bad key must not fail the walk. Each alias lookup
-is a bounded, bound-parameter query under the statement timeout; a timeout makes the
-stage `incomplete` (with an `alias_timeout` warning) rather than zero rows.
-
-`save_scene(..., weak_match=[...])` declares the loose matches:
-`{ fromStage, fromColumn, toColumn, op }` with `op` one of `eq`, `same_day`,
-`within_minutes` (a positive minute count, default 60), up to 20 entries. `toColumn`
-is written `table.column`. A weak match binds at most `IN_VALUE_CAP` (50) source
-values into the destination query: `eq` becomes an `IN (…)` list, `same_day` a bound
-half-open day range and `within_minutes` a bound timestamp range — conditions on the
-bare target column, with no function wrapped around it so an index can still serve
-the query. The statement is row-capped and timed out like any other lookup; when the
-source holds more than the cap the row says `inTruncated: true` and shows the cap.
-Weak rows appear under `stages.weak` and *never* as a walk step: they do not seed
-the BFS, do not enter `summary.tablesHit` or `summary.steps`, and are never written
-into the relation graph. Each carries `matchRule` — the text a reader sees, such as
-`Order.created_at → t_ship.created_at + same day`.
-
-`preview_aliases(value, scene_id?, aliases?, tables?)` trial-runs business keys
-against the live catalog before saving. Pass a **saved** scene's `scene_id`, or send
-the unsaved draft's `aliases` and `tables` directly (an empty alias object still
-counts as a draft) — the panel previews what it is about to save, not what was saved
-last time. Draft aliases are validated with the same rules as `save_scene`, and the
-live catalog is always the whitelist, so a preview never writes a scene and a scene
-file can never reach SQL. It returns one row per alias column — `{ alias, table, column, type, hits, samples, ms,
-truncated, warning, zeroHits }` — where `hits` is a bounded, bound-parameter equality
-count for `value` and `samples` a few real values of the column (no `DISTINCT`; the
-driver's own limit keeps it bounded, so an unindexed key is not a whole-table scan).
-`zeroHits` is an independent flag for "this column was queried and matched nothing",
-set even when a type-family warning is also present, so the panel's acknowledgement
-checkbox cannot be hidden by a warning. Warnings cover a column that has left the
-catalog (`stale`), a family that disagrees with its siblings, and a value the column's
-family cannot hold. None of these blocks the save; the panel simply asks for an
-explicit acknowledgement when a previewed key found nothing. Samples and hit counts
-stay in the tool's return value and are never written to the audit log.
-
-A table reachable both by a confirmed edge and by a declared alias is read once: the
-declared locate wins, and the walk's own step for that table is not printed a second
-time in `stages.rows`.
-
-When a scene has stages, `trace_by_key` returns a `stages` view beside `steps`:
-`{ mode: "scene", scene, rows, other, weak }`. `rows` has one entry per declared
-stage in business order — `{ stage, table, locate, found, missed, parent, step,
-status, statusValue, amount, time, display, detail, feedback }`. A stage the walk
-did not reach is a grey placeholder (`missed: true`, `found: 0`, `step: null`) so
-the broken link is visible; an alias or weak stage adds `matchRule`, and a timeout
-adds `incomplete: true` (`missed` stays false, because a timeout is not the same as
-"no row"). A stage whose lookup was refused for cost reads `pendingConfirm: true`:
-it keeps the rows already found, and is never shown as `0` rows, `missed` or
-`incomplete`. `summary.needsConfirm` counts those pending rows too, so a scene with
-no walk steps still surfaces the block in the panel's approval bar. Stage amounts,
-times and status come from the **full** result row, not the capped sample (a value
-past the sixth column is still read), while the sample shown to the reader stays small;
-the whole row never reaches the panel. A hit carries its sample values through
-`display`, `status`, `amount` and `time`, and keeps the SQL, binds, timing and edge in
-`detail` for the panel to unfold. Tables outside the declared stages are listed under
-`other` instead of being dropped. A free walk, or a scene with no stages, has no `stages` field. On the panel's
-Trace tab the scene dropdown is the single scope control: *Whole graph* is a free walk,
-a scene narrows the walk to its tables. A scene that declares stages is read as stages
-by default, with a small **By stage / As graph** switch for the same walk; the whole
-graph and scenes without stages have only the graph reading. The panel never shows an
-internal verdict token where a person expects a word.
 
 ### How an edge earns trust
 
@@ -1103,19 +966,17 @@ page in the panel where the statement is yours is the **SQL** tab;
   withdraws trust; it cannot confirm an edge. Unapproved `candidate` / `verified`
   edges touching the walk are listed separately as hints, with a pointer back to
   the Relations review page.
-- **Share** exports the relation graph and every scene of one data source into a
-  single JSON bundle, and imports a bundle from another machine. A bundle carries
-  no passwords, connection details, result rows, approvals, verification results
-  or measurements — only the joins (endpoints, condition, note, `file:line`
-  places and sender evidence) and the scenes (tables, stages, business keys, weak
-  links). Import is two-step: **Preview changes** computes the
-  plan without writing anything and shows the whole-bundle fingerprint, any joins
-  whose condition conflicts with the local one, and keys that point at tables the
-  catalogue no longer has; only **Import for real** writes, and it does so
-  atomically across both files. Every imported edge arrives as `candidate` with
-  `source: "imported"` and its own `importId`; the receiving server must verify it
-  and a local human must approve it. **Undo this import** removes exactly the
-  edges and scenes that import added.
+- **Share** exports the relation graph of one data source into a single JSON bundle,
+  and imports a bundle from another machine. A bundle carries no passwords,
+  connection details, result rows, approvals, verification results or measurements
+  — only the joins (endpoints, condition, note, `file:line` places and sender
+  evidence). Import is two-step: **Preview changes** computes the plan without
+  writing anything and shows the whole-bundle fingerprint, any joins whose
+  condition conflicts with the local one, and tables the catalogue no longer has;
+  only **Import for real** writes, and it does so atomically. Every imported edge
+  arrives as `candidate` with `source: "imported"` and its own `importId`; the
+  receiving server must verify it and a local human must approve it.
+  **Undo this import** removes exactly the edges that import added.
 
 ### Sharing a graph between machines
 
@@ -1127,7 +988,7 @@ Host calls a thin stdin/stdout Python CLI (`server/bundle_cli.py`) that reuses t
 same pure functions in `server/bundle.py`, so the agent's tool catalog stays at
 its current size. All of the bundle logic lives in `server/bundle.py`:
 
-- `export_bundle(relations, scenes, datasource)` is pure: it copies only the
+- `export_bundle(relations, datasource)` is pure: it copies only the
   allow-listed join identity and description fields plus sender `evidence` and
   `places`, and adds a whole-bundle fingerprint — the SHA-1, first 12 hex
   characters, of every `table.column` endpoint sorted and case-folded. That
@@ -1136,25 +997,13 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   and measurements never leave the exporting machine.
 - `import_bundle(...)` is also pure and returns the *plan* — `imported`,
   `updated`, `skipped`, `conflicts`, `unknown`, stale keys,
-  `sceneConflicts`, `scenes` (how many scenes it would actually **write**), the
-  fingerprint and whether it matches
-  the local graph — plus the two documents
+  fingerprint and whether it matches the local graph — plus the document
   it *would* write. It ignores any per-edge fingerprint in the file and recomputes
   each edge id from the normalized endpoints, reusing the local `edge_id` rule, so
-  a forged id cannot smuggle an edge in. Imported scenes get a fresh id. Strings,
-  edge counts, scene counts and package bytes are bounded by constants; an
+  a forged id cannot smuggle an edge in. Strings,
+  edge counts and package bytes are bounded by constants; an
   unknown `schemaVersion` is rejected and unknown fields are dropped rather
   than stored.
-
-  **A scene name is an identity, so a name that is already taken is skipped.**
-  `scenes.find` resolves a name to the first match, so a second scene of one name
-  is a copy nobody edits while the trace page reads it. An arriving scene whose
-  name the graph already holds is therefore left alone — listed in
-  `sceneConflicts`, and `scenes` counts only what the import writes, so
-  re-importing the same file reports zero scenes rather than promising copies it
-  dropped. The same rule collapses two scenes of one name *inside* one package.
-  Skipping rather than overwriting is what keeps the undo honest: an overwrite
-  would make **Undo this import** delete a scene that predates the import.
 
   **Trust is never inherited.** An imported join always arrives as a
   `candidate` with `source: "imported"` and a fresh `importId`; the sender's
@@ -1167,7 +1016,7 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   `trace_by_key` can follow it.
 
   **An import is not a catalog refresh and cannot make an edge stale.** Bundle
-  preview and import read only the local relation graph and scenes; they do not
+  preview and import read only the local relation graph; they do not
   open a database connection or query cached table metadata. Tables absent from
   the local cache are reported under `unknown` as a review hint, not deleted or
   marked `stale` automatically. Separately, the Share page's refresh button reads
@@ -1179,7 +1028,7 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   read, and by the Share page's **Refresh directory** button, which is the one
   action that opens a connection — and even that reads table/column metadata
   only, never row data. A refresh reads exactly the tables the pasted bundle
-  mentions (every edge endpoint plus every scene member), trying the case
+  mentions (every edge endpoint), trying the case
   variants an engine may insist on (Oracle upper case, GaussDB lower case), with
   no table ceiling; it reports `checked`, `missing` and `notChecked` separately,
   where `notChecked` means timed out, past the run's deadline, or otherwise
@@ -1249,15 +1098,15 @@ its current size. All of the bundle logic lives in `server/bundle.py`:
   older than five minutes. Both signals are needed: without the first, an attempt that
   outlived an MCP restart would never clear itself and the page would warn forever;
   without the second, a pid the system has since reused would keep a dead entry alive.
-- `apply_import(...)` takes the import lock, re-reads the current documents, and
-  writes both through a temp file plus an atomic replace; every temp and final
+- `apply_import(...)` takes the import lock, re-reads the current document, and
+  writes it through a temp file plus an atomic replace; every temp and final
   file is created with mode `0600` (on POSIX). If the second write fails, the
-  first file is restored, so a failed import leaves both originals untouched and
+  first file is restored, so a failed import leaves the original untouched and
   no temp files behind. `undo_import(...)` filters by `importId`, removing only
-  that import's edges and scenes, and reports how many it actually removed
-  (`removedEdges`, `removedScenes`). An `importId` that matches nothing is
+  that import's edges, and reports how many it actually removed
+  (`removedEdges`). An `importId` that matches nothing is
   refused rather than answered with a success — an undo of an undo, or of an id
-  typed from memory, would otherwise rewrite both documents and report that
+  typed from memory, would otherwise rewrite the document and report that
   everything went back. A preview carries a `revision`; if the graph
   changes between preview and import, the import detects the stale revision,
   refuses to write, and asks the reader to preview again.
