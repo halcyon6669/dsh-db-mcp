@@ -11,33 +11,24 @@ src/host.js         Host half: registry, DBeaver import, probes, settings, audit
 src/mcp.js          minimal MCP client over stdio (newline-delimited JSON-RPC)
 src/secretbox.js    AES-256-GCM envelopes for secrets.json, plus the secret.key file
 src/tools.js        spawns the Python server, publishes its tools on the host tools service
-src/skill.js        the skill provider: reads skills/ and registers it on the host skills service
 src/cli.js          the standalone-page command line (dsh-db-mcp ui)
 bin/dsh-db-mcp.js   the npm bin shim that hands over to src/cli.js
-skills/             the bundled db-relations-from-code skill: SKILL.md plus references/
 client.js           browser half, generated from client.parts/ — do not edit directly
 client.parts/       source of client.js: header, DICT, CSS, then the components
 dev/build-client.mjs concatenates the parts back into client.js (and checks freshness)
 ui/                 the standalone page: server.mjs, shell.html/js/css, assets/ (React copies)
 locale/{en,zh}.json package metadata (title/description) shown by the plugin card
-server/main.py      FastMCP server: nineteen tools
+server/main.py      FastMCP server: nine tools
 server/engines.py   per-engine connect / introspect / query / DDL
-server/store.py     reads the registry written by the Host
+server/store.py     reads the registry written by the Host and the shared connection limits
 server/aggregate.py the multi-source fan-out behind execute_sql_many: resolve, gate, merge
-server/relations.py the relation graph: edges, discovery, proposals, conditions
-server/review_cli.py the human approval / withdrawal command line
-server/tracing.py   the trace walker over approved and declared edges
-server/mining.py    joins mined out of the audit log
 server/audit.py     reads and appends logs/audit.jsonl
-server/bundle.py    the shareable relation-graph bundle: export, preview, import
-server/bundle_cli.py the bundle command line behind the bin shim
 server/writes.py    write guard: refuses DDL unless the source's allowDdl switch is on
 server/secretbox.py opens the envelopes written by src/secretbox.js
-server/catalog-limits.json default timeouts for the catalog listing
-samples/            the gauss-sample SQL used by the docs and the manual test
+server/connection-limits.json default and bounds for the connect timeout and cooldown
+samples/            the gauss-sample SQL used by the docs
 cordis.patch.yml    one Loader row with id "db-mcp"
 dev/                test suites and the version bump script
-dev/fixtures/       small JSON payloads a browser pass renders (checked, so it can be repeated)
 docs/               this documentation
 asset/              screenshots and diagram exports used by the READMEs
 ```
@@ -46,10 +37,7 @@ The package ships `index.js`, `src/*.js`, `bin/*.js`, `client.js`, `ui/*.mjs`, `
 `ui/*.html`, `ui/*.css`, `ui/assets/*`, `locale/*.json`, `icon.svg`,
 `icon.png` (the same artwork as a raster copy; the svg stays the manifest icon),
 `cordis.patch.yml`, `server/*.py`, `server/*.json`, `server/requirements.txt`,
-`docs/*.md`, both READMEs and the license. It also ships `skills/`: the skill body is a
-file the installed package reads at run time, so it has to be in the tarball rather than
-only in this checkout. `skills/*/evals/` stays out — those fixtures drive this
-repository's own scoring runs, not the shipped skill.
+`docs/*.md`, both READMEs and the license.
 
 `client.parts/`, `dev/` and `samples/` stay out of the tarball: the browser
 loads the generated `client.js` alone (DSH cannot resolve sibling relative requires),
@@ -123,8 +111,7 @@ npm run test:setup-stream # `setup` streams pip's output while it runs, and stop
 npm run test:manual-probe # only the panel's own press skips the retry window
 npm run test:ui-server # the standalone page: token, Host, Origin, one port, one instance
 npm run test:cli      # the dsh-db-mcp command line, offline
-npm run test:manual   # the two offline probes' --self-check verdict rules
-npm run test:skill    # the bundled skill: frontmatter, provider contract, host registration
+npm run test:shortcut # the desktop entry setup leaves behind, offline
 npm run test:docs     # fenced blocks, table widths and relative links in the docs
 npm run test:changelog # the changelog's structure and its per-version sections
 ```
@@ -139,7 +126,6 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/infra.test.mjs` | the test infrastructure itself: a `--dir=` run of `selftest.mjs` writes to that path rather than to a folder named after the flag, the shared limit file is the one both readers use, every file in a shipped directory is matched by `files` (so a new `server/*.json` cannot be left out of the tarball), and the port list in `dev/port.mjs` is re-measured against the running Node in both directions |
 | `dev/port.test.mjs` | `dev/port.mjs`: the retry in `listenForFetch` drops a refused port and asks again, running out of rounds rejects instead of hanging or leaving a listener behind, the seventeen refused ports inside the Windows dynamic range are on the list while the numbers Node accepts are not, and a port this OS cannot bind is still listed when Node refuses it |
 | `dev/shims.test.mjs` | mounts `index.js`, checks both routes, `/reload`, tool publication, and that `package.json` has no BOM |
-| `dev/skill.test.mjs` | the bundled `db-relations-from-code` skill: the frontmatter parser (flat keys, a folded value joined back together, CRLF, an unclosed block, a file with none), that the shipped `SKILL.md` parses into a name and a description the registry will accept, and the provider contract — one candidate, rank 600 so a local copy wins, `provider` equal to the registered name, `path` and `resourceBase` both pointing at the shipped directory so `references/entry-points.md` resolves, `get()` returning the body with the frontmatter stripped. A broken file (no description, an empty body, an invalid name) yields nothing rather than throwing, because a throw in `list()` would fail the whole skill catalog. It also mounts `index.js` twice: on a host with a `skills` service it registers a provider that serves the shipped skill while the panel routes still register, and on a host without one the panel still mounts and the skill request simply goes unanswered |
 | `dev/parse.test.mjs` | the connection-string parser (DSN, JDBC, TNS, SID, paths) |
 | `dev/render.test.mjs` | components rendered with a stub React: tab bar, form fields, list, bulk bar, breadcrumbs |
 | `dev/tool-groups.test.mjs` | every published tool lands in exactly one `TOOL_GROUPS` entry: the leftover bucket is empty for the real catalog, a tool added to the server but not to the groups is caught instead of silently disappearing from the tools card, a group counts only the tools that are on, and a group whose members are all unpublished is dropped |
@@ -147,7 +133,7 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/schema-listing.test.mjs` | the structure reply carries every schema of the catalogue, not just the ones whose tables survived the 500-table cut — a pure function on the Host side, so no database is needed |
 | `dev/scope.test.mjs` | a conversation pinned to a subset of sources: the Host refuses an out-of-scope identifier before the call leaves, including a shard named by the multi-source fan-out, and the wording is the one the single-`datasource` path has always produced |
 | `dev/p5.test.mjs` | settings, audit rotation, Python environment discovery |
-| `dev/mcp.test.mjs` | real stdio handshake, every published tool, read-only refusal, login failures |
+| `dev/mcp.test.mjs` | real stdio handshake, the nine published tools and the fact that the removed relation/trace tools are absent, the datasource bundle routes' wiring, read-only refusal, login failures |
 | `dev/audit-entries.test.mjs` | the audit contract per entry point: an outside stdio child and the HTTP-style child both write their own line, and DSH's own stdio child (started without `DB_MCP_AUDIT`) writes none, so a call can never be logged twice |
 | `dev/password-target.test.mjs` | a stored password belongs to one connection: a save that changes engine, host, port, database or user deletes the envelope from `secrets.json` and reports `cleared`/`moved`/`needsPassword`, a password sent with that save is the one stored, and the probe is handed the typed password rather than the stored one. It asserts both halves — the file on disk and the password that reaches a recording `remote` — because a fix that only stopped writing the envelope would still send it on the next test |
 | `dev/target-change-permissions.test.mjs` | write access belongs to one connection the way the password does: pointing a writable source at another host, database or account drops `readOnly: false` and `allowDdl: true` instead of carrying them to a target nobody has looked at. Every case saves through `POST /datasources/save` in both modes (the DSH panel and the standalone page), because that route is what the panel, the page and the CLI all use |
@@ -155,7 +141,6 @@ npm run test:changelog # the changelog's structure and its per-version sections
 | `dev/ui-server.test.mjs` | the standalone page in `ui/server.mjs`, run as a real process and over real HTTP: it refuses to start without an explicit runtime directory (no silent fallback to the one you actually use), a request without a session token is refused including `GET`, a ticket is good once, a wrong `Host` is refused outright while a missing `Origin` is refused for writes, the DSH-only routes answer `404 dsh_only`, only one port is listening, a second `ui` on the same directory is refused while a dead process's record is not, and the page's two `/mcp/call`s leave exactly two audit lines |
 | `dev/cli.test.mjs` | the `dsh-db-mcp` command line with no DSH and no network: argument parsing, `client-config --print` and the launcher it writes, TOML and JSON merging into a fake home, and `mcp` failing loudly with an empty stdout when the venv is missing. It also asserts the *shape* of what is left: every retired command (`add`, `list`, `edit`, `remove`, `import`, `test`, `allow-write`, `read-only`, `allow-ddl`, `audit`) exits 2 as `unknown command: <word>` followed by the help text, and an old whole line (`add --kind postgres …`, `list --json`, `audit --limit 5`) is answered about the command rather than about a flag inside it, an unknown flag is refused without echoing its value, a flag belonging to another command names its owner, and a surplus positional word is refused before the runtime is opened. The launcher cases **run** the generated script against stand-in Node installations (`node.exe` copied into a directory, so `process.execPath` points somewhere of the test's choosing) covering all three install modes, two directories of the same major version, a custom `npm_config_prefix`, a stale pointer, a missing tree, an override that points nowhere and an `npx` path — and one case puts the real `src/cli.js` behind the handoff, because a launcher that resolves the right directory and then reaches a program which does nothing is a failure no path assertion catches |
 | `dev/shortcut.test.mjs` | the desktop entry `setup` leaves behind, without needing a desktop: `shortcutPlan` on Windows, macOS and Linux (where the file goes, what the macOS script and the Linux `.desktop` entry contain, how paths are quoted for each shell, the `.lnk` target/arguments/working directory/icon/description, an unsupported platform), and `createDesktopShortcut` — PowerShell is driven through a stand-in for every failure it can report and through the real one on Windows, where the `.lnk` is written with a runtime directory containing spaces and Chinese characters and read back field by field through `IShellLinkW`, the Unicode shell interface (`WScript.Shell` would mangle that directory into question marks on a code page that is not Chinese); macOS and Linux are written to a temporary directory with the permissions asserted. It also proves the desktop lookup: the Windows path asks PowerShell, macOS uses `~/Desktop` only when it exists, Linux asks `xdg-user-dir` then `XDG_DESKTOP_DIR` and never accepts the home directory itself as a desktop |
-| `dev/manual.test.mjs` | the two offline probes' verdict rules: `catalog-smoke.py --self-check` over its four recorded summaries (nothing read, fewer than asked, one table failed, all read) and `catalog-blackhole.py --self-check` over its three (raised, returned without timing out, reached the deadline). Exit code and case count are both asserted, so a rule that stops covering a case fails here. No database, no socket, no driver import |
 | `dev/docs.check.mjs` | balanced code fences, table column counts, relative links and headings in every Markdown file |
 | `dev/runtimedir.test.py` | the guard in `dev/runtimedir.py`: which runtime directories a suite will accept, that the plugin's own `~/.dsh/db-mcp` is refused with exit code 2 **before** any test runs, and that every other `dev/*.test.py` calls the guard at import time — a suite added without it fails here |
 | `dev/changelog.mjs` | the changelog's structure: one dated section per released version, newest first, each with a link target |
@@ -171,18 +156,17 @@ cells the registry `mcp.test.mjs` reads is empty. Both `if` blocks around the da
 of that suite therefore take the `else` branch: no `sqlite` source means no
 `list_tables`/`describe_table`/`sample_rows`/`execute_sql`/read-only refusal, and no
 `oracle` source means the Oracle login check — the deliberately wrong password included —
-is never reached. The counted skip is the SQLite one (`11 passed, 0 failed, 1 skipped`).
+is never reached. The counted skip is the SQLite one.
 
-What those eleven checks do cover is the half that needs no server: the stdio handshake, the
-published tool list and names, the argument shape of every relations/trace route, the bundle
-routes' wiring and preview-before-import rule,
-and `list_datasources` on an empty registry. That is a real regression net for the protocol
-and the tool surface — it is not a test of any query.
+What those checks do cover is the half that needs no server: the stdio handshake, the
+published tool list and names (nine tools, with the removed relation and trace tools absent),
+the datasource bundle routes' wiring, and `list_datasources` on an empty registry. That is a
+real regression net for the protocol and the tool surface — it is not a test of any query.
 
 The query path is covered without a container elsewhere: `selftest.mjs` writes its own SQLite
 file plus a DBeaver home and drives the routes that reach Python; the Python suites drive
 `engines.py` through stub DB-API connections, and the ones that need real data build their own
-SQLite file (`trace.test.py`, `bundle_cli.test.py`, `catalog.test.py`). The three
+SQLite file (for example `aggregate.test.py`). The three
 POSIX-permission tests skip on the two Windows cells for the same reason — `os.chmod(0o600)`
 is not meaningful there — and run on the four POSIX cells.
 
@@ -211,7 +195,7 @@ was created beside the checkout) — that is the path-handling half.
 ### A runtime directory the suites refuse
 
 Each suite makes its own temporary runtime directory, but a few things read the ambient
-`DB_MCP_RUNTIME` — `bundle_cli.test.py` looks for the virtual environment under it. So
+`DB_MCP_RUNTIME` — `dev/mcp.test.mjs` starts the real server against the directory it names. So
 `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test` used to run the whole Python half against the
 registry the panel actually uses. It did once, which is why `dev/runtimedir.py` exists:
 
@@ -225,63 +209,7 @@ Every `dev/*.test.py` calls `runtimedir.require_test_runtime(__file__)` at impor
 `dev/runtimedir.test.py` fails when a new suite forgets it. Leaving the variable unset is
 still the normal way to run them: each suite then writes into its own temporary directory.
 
-### A manual smoke run for the catalog refresh
-
-`dev/manual/catalog-smoke.py` is not part of `npm test` — it needs a database with
-hundreds of tables. It drives the real `bundle_cli.refresh` against a Docker engine,
-creates (or discovers, with `--no-create`) 520 tables, and prints total time, the
-per-table p50 / p95 / max and how many tables timed out. Use it before touching a
-timeout default:
-
-```
-python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres \
-    --password testpass --database dbmcp_test --tables 520
-```
-
-It suggests a per-table timeout and a total budget in its output, and deliberately
-changes nothing: the numbers are an argument for a default, not the default itself.
-
-**Its exit code is part of the answer.** A run that read fewer tables than `--tables`
-asked for is not evidence about cost, so the script prints `SMOKE FAILED:` with the
-reason on stderr and exits 1 rather than 0 — `checked 0` (nothing read at all), a
-`checked` count below `--tables` (the catalog is smaller than the ask; it names the
-number to pass instead), or any failed table. `--self-check` exercises that rule over
-four recorded summaries with no database at all, and `dev/manual.test.mjs` runs it on
-every push — the exit-code rule is part of what CI covers, not just what a release check
-covers.
-
 ### Probes that need no working database
-
-`dev/manual/catalog-blackhole.py` starts a TCP server that accepts a connection and
-never answers, points `bundle_cli.refresh` at it, and reports whether the call came
-back within the budget. It runs the refresh in a child process on purpose: when the
-connection hangs, the parent has to be able to kill it and still say so, which a
-single process cannot do for itself. It prints `FAIL — the call never came back` when
-the budget was not honoured, and `SKIPPED` for SQLite, which opens a file rather than
-a socket. **Before the connect-timeout and watchdog fix, `FAIL` is the expected result
-for the socket engines** — the probe exists to make the defect reproducible, and it
-turns green (`PASS — returned inside the allowance, every table not checked`) once the
-budget is enforced at the driver and process level. Each edge names two endpoints, so a
-five-edge bundle asks about ten tables.
-
-Only that one verdict is a pass, and only when all of it holds: no `error`, `timedOut`
-true, `notChecked` equal to the table count, nothing checked, and the answer inside the
-allowance — otherwise the exit code is 1. A call that raised, or that returned without
-ever reaching its deadline, prints `UNEXPECTED` and says why: those answers came back
-before the budget could be tested, so counting them as green was a lie in the one
-direction that matters. `--self-check` runs the three verdicts over recorded answers,
-no sockets involved, and `dev/manual.test.mjs` runs it on every push.
-
-```
-python dev/manual/catalog-blackhole.py --kind postgres   --budget-ms 3000
-python dev/manual/catalog-blackhole.py --kind gauss      --budget-ms 3000
-python dev/manual/catalog-blackhole.py --kind mysql      --budget-ms 3000
-python dev/manual/catalog-blackhole.py --kind oracle     --budget-ms 3000
-```
-
-The child is allowed `budget + margin + 3 s` before the parent gives up: that 3 s is
-the same grace the host gives the CLI child after the watchdog deadline, so the probe
-cannot report a hang that the real caller never sees.
 
 `dev/manual/sqlite-interrupt.py` answers a narrower question: does a long statement
 stop at the limit, or only get noticed afterwards? It arms the progress handler the
@@ -309,9 +237,9 @@ python dev/manual/mysql-slow-select.py --limit-ms 100 --password testpass
 
 `dev/manual/connect-timeout.py` asks the narrower question underneath all of that:
 does a *bare* `engines.connect` come back, or does the driver's own default hold
-the call? It stands up the same kind of silent peer, calls `connect` directly (no
-refresh, no bundle), and runs each engine in a child process so "never returned" is
-a result rather than a hung terminal. `PASS` needs a failure inside
+the call? It stands up the same kind of silent peer, calls `connect` directly, and
+runs each engine in a child process so "never returned" is a result rather than a
+hung terminal. `PASS` needs a failure inside
 `timeout + 2000 ms` *and* the connect-timeout hint in the message.
 
 ```
@@ -343,8 +271,8 @@ A timeout also opens a **retry pause** for that source (`connectCooldownMs`, 15 
 default, 0 disables it). Inside the window the next attempts return the same failure
 immediately — `… · N 秒后可重试` — without starting a thread or touching a driver, and
 the window lapses on its own; a successful connect clears it. This is what keeps the
-panel's retry button, a trace walk over several tables, and a burst of tool calls from
-each waiting out the full deadline for an answer the previous attempt already got.
+panel's retry button and a burst of tool calls from each waiting out the full deadline
+for an answer the previous attempt already got.
 
 The pause gates **automatic** attempts only, so the panel's Test button has to say what
 it is: `test_connection` takes `manual`, `engines.probe(..., manual=True)` clears the
@@ -365,13 +293,13 @@ the property from the published schema so a model does not even see it).
 `dev/manual-probe.test.mjs` drives all four entry points against a real server and a
 socket that accepts and then says nothing, and is in `npm test` and in the CI job.
 
-The counts land in `connect-health.json` and show up on the diagnostics page. Two
-processes write that file — the MCP server and a `bundle_cli.py` child the host spawns
-— so every mutation takes a lock file next to it (`msvcrt.locking` on Windows,
-`fcntl.flock` elsewhere) and replaces the document atomically with a temp file plus
-`os.replace`, which means a reader sees the old document or the new one and never a
-half-written one. Each entry records the pid and start time of the process that made
-it. `store.connect_health()` and `store.connect_attempts_for()` drop an entry when
+The counts land in `connect-health.json` and show up in the runtime page's diagnostics
+card. The MCP server is the only writer, but every mutation still takes a lock file next
+to it (`msvcrt.locking` on Windows, `fcntl.flock` elsewhere) and replaces the document
+atomically with a temp file plus `os.replace`, which means a reader sees the old
+document or the new one and never a half-written one. Each entry records the pid and
+start time of the process that made it. `store.connect_health()` and
+`store.connect_attempts_for()` drop an entry when
 that pid is gone (a process killed mid-attempt can never clear its own entry, so
 without this a restart would leave a permanent warning on the page) or when it is
 older than `CONNECT_ENTRY_TTL` (5 minutes — the backstop for a pid the system has
@@ -395,36 +323,16 @@ truncate a 64-bit handle. `dev/store.test.py` covers both halves: fake kernel ob
 prove the branching, and three tests on `os.name == "nt"` drive the real WinDLL — a
 process we may not open (pid 4, access denied), a pid nobody has (87) and our own pid.
 
-All four are manual on purpose: they need a real engine or a deliberately broken peer,
+All three are manual on purpose: they need a real engine or a deliberately broken peer,
 and none belongs in a suite that has to stay green on a machine with no database.
 
-### The budget is two layers, not one
-
-A refresh is bounded twice. Every engine has its own native **driver timeout**: a
-connect deadline (whole seconds, from `catalog-limits.json`) so a socket that accepts
-but never answers cannot hang the call — enforced by `engines._with_connect_deadline`
-on a daemon thread, because three of the four drivers reset their own socket timeout
-during the startup read — and a per-call statement limit set to the
-smaller of the table limit and the budget left in the run. PostgreSQL and openGauss
-use `SET statement_timeout`, MySQL uses `SET SESSION max_execution_time` (a
-server-side, optimizer-aware limit — it will not interrupt every wall-clock-long
-statement), Oracle uses a client-side `call_timeout`, and SQLite arms a progress
-handler. A driver that refuses the setting, or a limit that only applies to part of
-a statement, does not break the promise: the **watchdog** runs the whole refresh on
-a daemon thread, and when the budget plus the margin elapses it returns the tables
-already read and marks every remaining one `notChecked` with reason `budget`. The
-host kills the CLI child at the same deadline so no orphan survives.
-
-That kill is also what makes the partial answer final. A Python thread cannot be
-killed, so an abandoned refresh would otherwise keep running and, when the driver
-finally answered, merge what it read into the cache — later than the answer that
-said those tables were not checked. The child exiting removes that possibility; it
-is the reason the refresh runs in a child process rather than inside the MCP server.
-
-The driver layer stops work early; the watchdog is the hard wall-clock guarantee.
-A refused or ineffective driver limit can make a run slower, never unbounded.
-`connect-timeout.py` exercises the connect deadline, `catalog-blackhole.py` the whole
-refresh through a real socket, and the child-process deadline the layer above it.
+`dev/manual/probe-statement-timeout.py` is the fourth manual probe. Unlike those three
+it needs a live server: it reads one registered source's profile from the installed
+runtime (or the one `DB_MCP_RUNTIME` names, and `PROBE_DATASOURCE` when the default does
+not fit), then connects with a throwaway runtime directory whose `settings.json` varies
+`statementTimeoutMs` — the default, 600000, the same with a UTF-8 BOM, and 0. Its
+`session says:` line shows the session value tracking the setting. The default source
+name it looks for is `trace-demo`; pass another with `PROBE_DATASOURCE`.
 
 `p5.test.mjs` starts the real HTTP endpoint and therefore starts a real
 `python main.py --http` child. It asks the OS for a free port instead of taking the
@@ -443,10 +351,10 @@ the packed tarball globally, starts the command it installed, and uninstalls it 
 
 Which suites get their own step is not cosmetic: each `run:` costs a shell start and a
 copy of the whole log, so a file is named once. `test:ci` is the portable set, and it
-includes the command line, `selftest`, the password-target, target-change-permissions,
+includes the command line, `shortcut`, `selftest`, the password-target, target-change-permissions,
 `setup-stream`, manual-probe and standalone-page (`ui-server`) suites, the render,
-tool-groups, schema-listing and scope checks, the two manual probes' `--self-check`
-verdicts, the docs check and the changelog check, so those have no step of their own.
+tool-groups, schema-listing and scope checks, the docs check and the changelog check, so
+those have no step of their own.
 Anything that starts a Python child (`engines`, `mcp`, `audit-entries`) keeps one, because
 a failure there is best read on its own.
 
@@ -522,22 +430,20 @@ server.**
 What that leaves covered, and it is not nothing:
 
 - the protocol and the tool surface — the stdio handshake, the published tool list and names,
-  the argument shape of every relations / trace route, the bundle routes and
-  their preview-before-import rule, and `list_datasources` on an empty registry;
+  the datasource bundle routes' wiring, the assertion that no relation/trace or bundle MCP
+  tool is published, and `list_datasources` on an empty registry;
 - packaging — `npm pack`, install the tarball globally, run the command it installed, uninstall
   it and check nothing survived;
 - the command line and the per-platform differences it owns — `.venv/Scripts/python.exe`
   against `.venv/bin/python`, the executable bit, what `npm root -g` answers, how a `.cmd`
   shim is spawned;
 - the Python suites, but against **stub DB-API connections** and SQLite files the suites build
-  themselves (`trace.test.py`, `bundle_cli.test.py`, `catalog.test.py`), not a server.
+  themselves (for example `aggregate.test.py`), not a server.
 
 What it therefore does **not** prove, and what a release should not be signed off on without:
 
 - that the four dialects still accept the SQL the plugin generates (PostgreSQL, GaussDB, MySQL,
   Oracle) — no cell has a server to send it to;
-- that a real catalog refresh honours its budget and its per-table limit — the refresh only ever
-  runs against stubs, where there is no latency to spend a budget on;
 - that a connect attempt gives up on time against a peer that accepts and then says nothing —
   that failure needs a deliberately mute socket, which CI does not build;
 - that the query half of `mcp.test.mjs` works: with an empty runtime it finds no `sqlite`
@@ -545,9 +451,9 @@ What it therefore does **not** prove, and what a release should not be signed of
   nothing listens on the port.
 
 Two of those gaps are cheap to see locally, in a second, without a server: registering a
-throwaway SQLite source for `mcp.test.mjs` turns `11 passed, 1 skipped` into
-`22 passed, 0 failed` (measured: 1.36 s either way, so the source costs nothing), and
-`DB_MCP_TEST_STRICT=1` is what makes a missing interpreter a failure rather than a skip.
+throwaway SQLite source for `mcp.test.mjs` turns its skip into the full SQLite half of the
+suite, and `DB_MCP_TEST_STRICT=1` is what makes a missing interpreter a failure rather than
+a skip.
 
 ### Before a release, by hand
 
@@ -556,43 +462,11 @@ Each one is listed with the command that runs it and the line that says it passe
 
 | What it settles | Command | Passing output |
 | --- | --- | --- |
-| The query half of the MCP server | register a throwaway SQLite source, then `node dev/mcp.test.mjs` | `22 passed, 0 failed` (not `11 passed … 1 skipped`) |
-| Real refresh cost on a real engine | `python dev/manual/catalog-smoke.py --kind postgres --port 15433 --user postgres --password testpass --database dbmcp_test --tables 60` | `checked 60`, `failed 0`, a `per-table timeout ≈ N ms` suggestion with a non-zero p95, and exit 0 |
-| The budget when the engine never answers | `python dev/manual/catalog-blackhole.py --kind postgres --budget-ms 3000` (repeat for `gauss`, `mysql`, `oracle`) | `PASS — returned inside the allowance, every table not checked`, `all not checked True`, exit 0 |
+| The query half of the MCP server | register a throwaway SQLite source, then `node dev/mcp.test.mjs` | the SQLite checks pass and the skip for a missing source is gone |
+| The statement-limit setting reaches the engine | `python dev/manual/probe-statement-timeout.py` (with `PROBE_DATASOURCE` naming a live source when the default `trace-demo` is not it) | each case's `session says:` line tracks `settings.json` (600000, 600000 with a BOM, 0), then `Done.` |
 | The connect deadline itself | `python dev/manual/connect-timeout.py --all --timeout-ms 2000` | one `PASS — gave up in N ms with the connect-timeout hint` per socket engine |
 | A real statement limit on MySQL | `python dev/manual/mysql-slow-select.py --limit-ms 100 --password testpass` | the scan stopped near 100 ms with error 3024; at `--limit-ms 500` the same scan completes in ~344 ms |
 | The statement limit on SQLite | `DB_MCP_STATEMENT_TIMEOUT_MS=500 python dev/manual/sqlite-interrupt.py` | `INTERRUPTED` |
-
-Two notes on reading those results.
-
-`catalog-smoke.py` exits non-zero when a run is not evidence: `checked 0`, a `checked` count
-that differs from `--tables`, or any failed table. The reasons go to stderr under
-`SMOKE FAILED:`, and a run where every failure was a `TypeError` also says so, because that
-one means the probe's own wrapper no longer matches `engines.describe_table`. That is not
-hypothetical: the wrapper kept the signature from before the per-call limit existed
-(`def timed(profile_arg, connection, table, schema=None)`), `refresh` calls
-`describe_table(..., timeout_ms=call_timeout)`, and every table raised
-`TypeError: timed() got an unexpected keyword argument 'timeout_ms'`. `refresh` counts a
-`TypeError` as a failed statement, so the run reported `checked 0`, `not checked 520` and
-empty percentiles — and exited 0, so a log line looked like a pass. Measured against the
-local PostgreSQL container, 60 tables: `checked 0` before, `checked 60` after
-(`total time 485 ms`, `p95 10.85 ms`, suggestions `per-table ≈ 1000 ms` / `budget ≈ 5000 ms`).
-`--self-check` runs the exit-code rule over four recorded summaries without touching a
-database; `dev/manual.test.mjs` runs it as part of `test:ci`, so the rule is checked on
-every push rather than only on a release run.
-
-`catalog-blackhole.py` gives a pass only to the run that proves the budget: `timedOut` true,
-`notChecked` equal to the table count, nothing read, no `error`, and an answer inside the
-allowance. Anything else is non-zero. A returned `error` — and a return without a timeout —
-print `UNEXPECTED` rather than `PASS`, because the call came back before the deadline and so
-says nothing about it. Before that rule, the `error` case was reported as
-`PASS (it returned) — but by failing to connect`, which made a probe pointed at a closed port
-(or at a wrong password) look green. Measured on this machine: a closed port
-(127.0.0.1:15999, budget 3000 ms) still comes back through the deadline path as
-`timedOut: true, checked 0, notChecked 10` after 8012 ms, so that path is hard to reach —
-`--kind bogus` reaches the second one and prints `UNEXPECTED` with exit 1. `--self-check`
-runs the three verdicts over recorded answers and is part of `test:ci` through
-`dev/manual.test.mjs`.
 
 ## Releasing
 

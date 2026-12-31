@@ -20,9 +20,9 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `GET /http/status` | streamable-HTTP endpoint state: running, host, port, `url` (`http://host:port/dsh-db-mcp`), `sseUrl`, stderr tail |
 | `POST /http/start` · `POST /http/stop` | start (optional `{ port }`) or stop the HTTP endpoint |
 | `GET /clients` | the endpoint URL plus every supported outside client: config file, detected, configured, and the configured `transport` (`stdio` or `http`). `configured` means the entry points at *this* runtime — an entry that exists but names another directory comes back `configured: false, elsewhere: true` |
-| `GET /tools` | every tool the Python server offers, with its `enabled` state and row-limit metadata, plus the current `limits`, `textPolicy` and `cost` thresholds, so the panel can switch them |
+| `GET /tools` | every tool the Python server offers, with its `enabled` state and row-limit metadata, plus the current `limits`, `textPolicy`, `connection` limits and `connectionRules` (`[{ key, min, max, fallback }]`), so the panel can switch them |
 | `POST /clients/configure` | write this server into one client's config (`{ client, transport? }`); `transport` is `stdio` (command/args/env, no endpoint needed) or `http` (shared endpoint, must be running). Omitting it keeps the old per-client default; writing one form replaces the other. `dryRun: true` returns the entry and writes nothing — not the client file, not the launcher, not `secret.key`, not the runtime directory. VS Code is written to the Copilot harness file (`$COPILOT_HOME/mcp-config.json`) with the portable entry shape (`type`, `tools`) |
-| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the `cost` thresholds (`{ cost?: { slowMs?, timingWindow?, bigTableRows? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone |
+| `GET /settings` · `POST /settings` | global write switch, audit switch, row limits, the long-text setting and the connection limits (`{ connection?: { connectTimeoutMs?, connectCooldownMs? } }`; a partial patch keeps the rest). A value the field cannot hold — a switch that is not `true`/`false`, a limit out of its range, a section that is not an object — is refused with `400 bad_setting` instead of being coerced or clamped; the unknown field names are listed in `error` and the stored value is left alone. The two connection limits are the exception: a value that is not a whole number inside its bounds falls back to that key's default, and the refusal names the field |
 | `GET /scopes` · `POST /scopes` | per-conversation data-source limits (`{ session, datasources }`; an empty list lifts the limit). `GET` returns `{ sessions, archived }`, each row `{ session, ids, updatedAt, title }` — `title` is the conversation's folded title when the host can read it, else `null`; `archived` holds the limits parked by archiving |
 | `POST /scopes/delete` · `POST /scopes/clear` | drop one conversation's limit (`{ session }`) or every limit at once; both return what they removed. Deleting also drops the parked copy, so unarchiving cannot resurrect it |
 | `GET /audit?limit=N&offset=M&query=Q&outcome=ok\|failed&client=C` | one page of the tool-call audit log, newest first: `limit` (default 20, max 200), `offset` (lines to skip from the newest end of the matching set), `query` (case-insensitive substring over `tool`, `client`, `datasource`, `table`, `sql`, `error`, `code` and every `sources[]` entry — `%`, `_` and quotes are literal, and a blank query filters nothing), `outcome` (`ok` / `failed`; anything else means all), and `client` (exact recorded name). Answers `entries`, `total` (every parsable line, filters ignored), `matched` (lines passing every filter), `clients` (the sorted distinct callers among the lines matching `query` and `outcome`, at most 50 — the `client` filter is deliberately left out so the dropdown can still offer the other callers), `offset`, `limit`, `file` (the live path it read), `segments` (every file the answer actually read, oldest first: `{file, name, lines, bytes, mtime}`), `segmentsTruncated` (`true` when the 40-segment read cap cut the set short) and `rotated` (the name of the newest rotation, or `null` when nothing has rotated). Every retained segment is searched, oldest first, so `total`, `matched` and `query` cover the whole history rather than the live file alone |
@@ -30,7 +30,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /python/setup` | create the venv and install `server/requirements.txt` |
 | `POST /reveal` | open the plugin's own folder in the file manager (`{ which }` is `docs` or `runtime`); any other name is refused with `400`, so it cannot be pointed at an arbitrary path |
 | `POST /datasources/save` | create or update a source (`id` immutable); a second row for the same host + port + database + user is refused with `409`. Saving under an id that already exists **and** pointing it somewhere else is refused with `409 would_overwrite` unless the body carries `overwrite: true`; a rename, a new password or a flipped flag keeps the target and needs no flag. A source is complete once its structured fields say where to connect, so the panel's paste box is never a second required field |
-| `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`relations/`, `catalog/`); the response lists what it removed under `forgotten` |
+| `POST /datasources/delete` | remove a source, its stored secret, and the files kept under its id (`catalog/`); the response lists what it removed under `forgotten` |
 | `POST /datasources/test` | real login probe (accepts `id`, or an inline `kind` + `config` + `password`) |
 | `POST /datasources/bulk` | `action: test \| readOnly \| group \| delete` over `ids`; `readOnly: false` also takes `allowDdl` |
 | `POST /datasources/reorder` | rewrite the row order given `ids`; sources it does not name keep their place at the end. An id no source carries is refused with `400 unknown datasources: …` rather than silently skipped |
@@ -40,20 +40,6 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 | `POST /dbeaver/import` | copy selected DBeaver connections into the registry |
 | `POST /dbeaver/rename` | change one scanned DBeaver connection's display name (`{ file, id, name }`, 1–64 characters after trimming) by writing its `data-sources.json`; only files under the configured DBeaver roots are accepted. Keeps the connection's DBeaver key, target, folder, credentials and formatting; importing it afterwards derives the registry identifier from the new name |
 | `POST /mcp/start` · `POST /mcp/restart` | start or restart the Python MCP server |
-| `GET /relations?datasource=…[&status=…][&source=…]` | the relation graph of one datasource: every edge with its endpoints, source, status, condition, counters and history, plus `counts` over the whole graph (the filter never shrinks the counters). `datasource` is required: a call without one is `400`, the same as `GET /schema` |
-| `POST /relations/discover` | import the foreign keys the catalog declares (`{ datasource, schema? }`) |
-| `POST /relations/propose` | record a join the catalog does not declare (`{ from_table, from_column, to_table, to_column, datasource?, condition?, note?, from_schema?, to_schema? }`); it starts out `candidate` |
-| `POST /relations/verify` | ask the Python server to check one edge against the live catalog (`{ edge_id, datasource? }`) and store the `verification` result; the result only reflects column existence, type compatibility and target uniqueness, and does not approve the edge |
-| `POST /relations/feedback` | report that one edge failed during a walk (`{ edge_id, verdict, reason?, note?, datasource?, fanout?, ms? }`); `verdict` is `too_many`, `missing`, `irrelevant` or `withdrawn`. It can withdraw trust or record evidence, never grant trust (`ok` is refused). `edge_id` is required (`400` when empty) |
-| `POST /relations/approve` · `POST /relations/reject` · `POST /relations/revoke` | human review actions (`{ edge_id, note?, datasource? }`), run through `review_cli.py` with the host's reviewer identity. Approve requires a valid server verification (or a declared foreign key); revoke returns an approved edge to the review flow |
-| `POST /relations/condition` | attach or clear the extra predicate a join needs (`{ edge_id, condition, datasource? }`; an empty condition clears it, an empty `edge_id` is `400`) |
-| `POST /relations/delete` | remove one edge (`{ edge_id, datasource? }`; `edge_id` is required) |
-| `POST /relations/mine` | mine joins out of the audit log (`{ datasource?, schema?, limit? }`) |
-| `GET /bundle/export?datasource=…[&schema=…]` | the relation-graph bundle of one datasource: `{ relations, datasource }` with its fingerprint. Edges carry endpoints, condition, note, places and evidence, never approvals, verification results, runtime measurements or passwords. It is a graph bundle, not a datasource backup |
-| `POST /bundle/preview` · `POST /bundle/import` | read a graph bundle against one datasource (`{ datasource?, payload, expectedRevision? }`); preview counts what would arrive and writes nothing, import applies it and refuses a bundle that changed since the preview. Every arriving edge is a local `candidate`; sender status and measurements are never inherited |
-| `POST /bundle/undo` | remove exactly the joins one import added (`{ datasource?, importId }`) and leave everything else alone |
-| `POST /bundle/refresh-catalog` | re-read the directory for one datasource (`{ datasource?, schema?, timeoutMs? }`): metadata only, never row data |
-| `POST /trace` | follow one value across tables (`{ value, datasource?, entry_table?, entry_column?, max_depth?, max_rows_per_table?, direction?, confirm_slow? }`) — a read-only walk, never a SQL entry point; `confirm_slow` allows a step that would scan a whole table |
 | `GET /sql/catalog?datasources=a,b` | the table names the SQL page's completion draws from, taken out of the directory already on disk for those sources (`{ ok, sources }`): a source with nothing cached comes back as `missing` rather than as a list of zero tables, and one with more tables than the cap reports `truncated`. It reads `<dir>/catalog/<id>.json` and `<id>__<schema>.json` only — no connection is opened, so nothing is asked of a database while a reader types. An empty or over-16 `datasources` is `400` |
 | `POST /sql` | run one written statement on the ticked sources (`{ sql, datasources?, group?, max_rows?, full_text?, merge?, order_by?, confirm_no_transaction? }`) — the route behind the SQL tab, and the only one the panel posts user-written SQL to; it forwards those eight keys and nothing else to `execute_sql_many`, whose answer is returned unwrapped; an empty `sql` is `400 sql is required` |
 | `POST /mcp/call` | dev helper: call one MCP tool through the panel |
@@ -63,8 +49,7 @@ are `GET`; every mutation is `POST` (the same-origin check compares `Origin` wit
 
 Almost every route takes a body, and the key that says *which* row is acted on is
 not the same word everywhere. This table is the whole list; a caller that guesses
-`id` for a relation gets `400 edge_id is required`, and one that guesses `target`
-for a client gets `404`.
+`target` for a client gets `404`.
 
 | Route | Key that names the row | Also |
 | --- | --- | --- |
@@ -75,19 +60,16 @@ for a client gets `404`.
 | `POST /scopes` · `/scopes/delete` | `session` | |
 | `POST /reveal` | `which` (`docs` or `runtime`) | |
 | `POST /clients/configure` | `client` | plus `transport`, `dryRun` |
-| `POST /relations/feedback` · `/relations/condition` · `/relations/delete` | `edge_id` | |
-| `POST /bundle/preview` · `/bundle/import` · `/bundle/undo` · `/bundle/refresh-catalog` | `datasource` (+ `importId` for `undo`) | |
 | `POST /mcp/call` | `tool` | plus `arguments` |
-| `POST /trace` | `value` | the connection comes from `datasource`, and an entry point from `entry_table` + `entry_column` |
 
-Two names break the pattern on purpose or by accident, and both are worth knowing:
-`importId` is the only camel-case body key in the whole API, and the session key is
-`session` rather than `session_id` because a conversation id is the host's word, not
-a row id of ours.
+One name breaks the pattern on purpose: the session key is `session` rather than
+`session_id` because a conversation id is the host's word, not a row id of ours.
+The client and settings routes also use camel-case keys (`dryRun`, `takeOver`,
+`allowWrite`), matching the names the host stores.
 
 The reads are consistent: wherever a datasource is needed it is the query parameter
-`?datasource=` — `GET /schema`, `GET /relations`, `GET /bundle/export`
-— and a missing one is `400`, never a guess at the default source.
+`?datasource=` — `GET /schema` — and a missing one is `400`, never a guess at the
+default source.
 
 ### Standalone mode (`dsh-db-mcp ui`)
 
@@ -111,8 +93,8 @@ purpose:
   refuses `transport: "http"` with `400 dsh_only` and treats the transport as `stdio`.
   `GET /health` reports `standalone: true` so one build of the page can draw both.
 
-Everything else — sources, groups, the importer, the schema, the audit, the relation
-graph, the trace — is the same code answering the same shapes.
+Everything else — sources, groups, the importer, the schema, the audit, the SQL page,
+sharing the data-source list — is the same code answering the same shapes.
 
 ### The MCP HTTP endpoint
 
@@ -156,30 +138,22 @@ default source: with several, a call that names none is refused with
 ids, so the agent asks rather than guessing. An `isDefault` flag left in an older
 registry is ignored.
 
-`schema` works the same way one level down, and this was fixed later than
-`datasource`: a source can point at a whole server, where the same table name exists
-in two schemas (`archive.customer` beside `sales.customer`), while the relation graph
-stores a bare table name. The three tools that read one table — `describe_table`,
-`get_ddl`, `sample_rows` — and the schema-wide `discover_relations` resolve it in this
-order: a named `schema` wins, then the source's pinned schema, then the catalog when
-exactly one schema holds the name. More than one and the call is refused with
-`customer is in 2 schemas, and this call did not name one: archive (312 tables), sales
-(6 tables)` and a hint telling the agent to ask. `discover_relations` refuses with
-`this call did not name a schema, and 2 schemas hold tables: …`, because its statement
-reads one schema per round trip by construction; its answer now also carries the
-`schema` it read. Both refusals say how many tables each candidate holds, at the cost
-of one extra round trip, because a bare list of names is a poor question: on the sample
-openGauss source the seven candidates are `db4ai` (1), `dbe_perf` (177),
-`dbe_pldeveloper` (2), `gaussdb` (520), `ops` (3), `public` (5) and `sales` (6), and
-the caller's own work sits in the smallest of them. The count is a fact read off the
-catalog; the plugin does not label a schema as "the engine's own", because on that very
-source `ops` holds the real `ledger`, `shipment` and `tracking_event` tables. A catalog
-that cannot count falls back to bare names. A source whose login sees a single schema
-still answers itself, and `list_tables` still lists every schema it can read. Internal
-steps that cannot ask a person — the trace walk's entry candidates, the catalog lookups
-behind `column_cost` and `propose_relation` and the bundle refresh —
-keep the old fallback to the configured schema or `public`, so an ambiguous name costs
-one step of a walk a warning instead of failing the whole call.
+`schema` works the same way one level down: a source can point at a whole server, where
+the same table name exists in two schemas (`archive.customer` beside
+`sales.customer`). The three tools that read one table — `describe_table`, `get_ddl`,
+`sample_rows` — resolve it in this order: a named `schema` wins, then the source's
+pinned schema, then the catalog when exactly one schema holds the name. More than one
+and the call is refused with `customer is in 2 schemas, and this call did not name one:
+archive (312 tables), sales (6 tables)` and a hint telling the agent to ask. The
+refusal says how many tables each candidate holds, at the cost of one extra round trip,
+because a bare list of names is a poor question: on the sample openGauss source the
+seven candidates are `db4ai` (1), `dbe_perf` (177), `dbe_pldeveloper` (2), `gaussdb`
+(520), `ops` (3), `public` (5) and `sales` (6), and the caller's own work sits in the
+smallest of them. The count is a fact read off the catalog; the plugin does not label a
+schema as "the engine's own", because on that very source `ops` holds the real
+`ledger`, `shipment` and `tracking_event` tables. A catalog that cannot count falls
+back to bare names. A source whose login sees a single schema still answers itself,
+and `list_tables` still lists every schema it can read.
 
 Row limits come from the server: `DB_MCP_MAX_ROWS` (default 200) per call, capped at
 `DB_MCP_MAX_ROWS_HARD` (default 2000).
@@ -205,8 +179,7 @@ before you rely on the number:
 | SQLite | progress handler | the local VM loop |
 
 So on MySQL the limit is **not** a wall-clock guarantee: it is not a clock, and it
-does not cover waiting or non-`SELECT` statements. The refresh watchdog described
-in `docs/development.md` is the layer that bounds the whole run regardless.
+does not cover waiting or non-`SELECT` statements.
 
 openGauss deserves its own warning. `SHOW statement_timeout` answers the value that
 was pushed — the session really carries it — but on a 5.0.0 build measured while
@@ -223,6 +196,14 @@ connect runs on a thread the plugin stops waiting for. An attempt that outlives 
 wait is counted rather than forgotten: each one closes the connection if its driver
 eventually returns, and the counts appear on the diagnostics page as running /
 cumulative.
+
+Both limits are read from the `connection` section of `settings.json`. The defaults
+and bounds live in one place, `server/connection-limits.json`: `connectTimeoutMs`
+1000–120000 ms, `connectCooldownMs` 0–300000 ms. `GET /tools` reports them with the
+rules the panel edits them by, and `POST /settings { connection: { … } }` persists
+them. A value that is not a whole number inside its bounds falls back to the key's
+default, and a `settings.json` with no `connection` section still honours the older
+`catalog` section if one is left over. See [the files chapter](#files).
 
 The cap and the retry pause are both **per datasource**:
 
@@ -252,16 +233,7 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | ---- | ---------- | ------- |
 | `list_datasources` | — | `[{ id, name, kind, target, readOnly, group }]` — `group` is `""` for a source no group names |
 | `list_tables` | `datasource?`, `schema?`, `limit?` | `{ datasource, tables: [{ schema, name, type }], schemas: [string], truncated, total }` — every schema the account can read is listed, the engine's own (`pg_catalog`, `dbe_perf`, `mysql`, …) included, so narrow with `schema` when browsing; `limit` defaults to 500 (capped by `DB_MCP_MAX_TABLES`) |
-| `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` |
-| `list_edges` | `datasource?`, `status?`, `source?` | `{ edges: [{ id, from, to, source, status, condition, note, places, evidence, verification, approval, stats, cost, createdAt, updatedAt }], counts, total, truncated }` — `status` is one of `candidate`, `verified`, `approved`, `declared`, `stale`, `rejected` |
-| `propose_relation` | `from_table`, `from_column`, `to_table`, `to_column`, `datasource?`, `condition?`, `note?`, `from_schema?`, `to_schema?` | `{ edge, cost, created, reopened }` — the edge starts as `candidate`; `cost` reads the target column's index and the table's row estimate |
-| `discover_relations` | `datasource?`, `schema?` | `{ imported, updated, skipped, edges, counts, schema, total, truncated }` — imports the declared foreign keys into the graph; `schema` is the one it read, and a source that holds tables in several schemas is refused with the list rather than half-imported from `public` |
-| `mine_relations` | `datasource?`, `schema?`, `limit=20` | `{ mined, ambiguous, imported, updated, skipped, edges, counts }` — mines joins out of the audit log; see below |
-| `verify_relation` | `edge_id`, `datasource?` | `{ edge, verification, previousStatus }` — asks the server to read both tables and check column existence, comparable SQL types and single-column uniqueness of the target. A passing check can make a `candidate` `verified`; it never approves the edge |
-| `feedback_relation` | `edge_id`, `verdict`, `reason?`, `note?`, `datasource?` | `{ edge, cost, previousStatus, indexed, unique }` — `verdict` is `too_many`, `missing`, `irrelevant` or `withdrawn`; feedback can withdraw trust or mark an edge stale/rejected, never grant trust. `ok` is refused; see below |
-| `set_relation_condition` | `edge_id`, `condition?`, `datasource?` | `{ edge, changed }` — an empty `condition` clears it |
-| `delete_edge` | `edge_id`, `datasource?` | `{ deleted, counts }` |
-| `trace_by_key` | `value`, `datasource?`, `entry_table?`, `entry_column?`, `max_depth=3`, `max_rows_per_table=20`, `direction=both`, `confirm_slow?` | `{ value, direction, elapsedMs, entry, summary, nodes, steps, pending, warnings, stoppedAt, confirmTargets }` — walks only `approved` and `declared` edges; `pending` (kept for compatibility) lists unapproved `candidate`/`verified` edges touching tables the walk read as hints for review; `nodes` is the same walk as a parent/child tree; `confirm_slow` takes the **edge ids** whose full scan the caller has agreed to pay for, and `confirmTargets` lists every scan that was refused so one decision covers all of them; see below |
+| `describe_table` | `table`, `datasource?`, `schema?` | `{ columns: [{ name, type, nullable, default, primaryKey, comment? }], primaryKey, indexes, comment, rowEstimate }` — no foreign-key or relation facts |
 | `sample_rows` | `table`, `datasource?`, `limit=20`, `schema?` | `{ columns, rows, rowCount, truncated }`; `limit` defaults to the panel's `limits.sampleRows` |
 | `execute_sql` | `sql`, `datasource?`, `max_rows?`, `full_text?` | `{ columns, rows, rowCount, truncated, elapsedMs }`, or `{ affectedRows }` for a write |
 | `execute_sql_many` | `sql`, `datasources?`, `group?`, `max_rows?`, `full_text?`, `merge?`, `order_by?`, `confirm_no_transaction?` | `{ ok, sql, sources: [{ datasource: { id, name, kind, readOnly, target }, ok, columns, rows, rowCount, truncated, elapsedMs, affectedRows? } \| { datasource, ok: false, error: { code, message, hint? } }], failed, changed, partial, merged, mergeSkipped, elapsedMs }` — one statement on each named source, in parallel; every source answers for itself and one failure does not fail the call; `merged` is `{ columns, rows, rowSources, rowCount, stackedTotal, truncated, partial, order }` or `null`; see below |
@@ -270,8 +242,10 @@ memory before `max_rows` trims it; writes keep the ordinary cursor.
 | `test_connection` | `datasource?` or `kind`+`config`+`password?`, `read_only?`, `manual?` | `{ ok, latencyMs, message, detail: { stage, server, database, user, schema } }` |
 | `session_scope` | `datasources?`, `all?` | the limit saved for this conversation; `all: true` or an empty list lifts it |
 
-`session_scope` is not an MCP tool: the Host registers it next to the seventeen bridged
-ones, so the model sees eighteen tools and a conversation can narrow itself. While a
+`session_scope` is not an MCP tool: the Host registers it next to the nine bridged
+ones (`test_connection`, `list_datasources`, `list_tables`, `describe_table`, `get_ddl`,
+`sample_rows`, `execute_sql`, `execute_sql_many`, `explain_query`), so the model sees
+ten tools and a conversation can narrow itself. While a
 limit is saved for the calling conversation, `list_datasources` only returns the allowed
 rows, a call that names another source fails with `user_error`, and a call that omits
 `datasource` either picks the single allowed row or asks for one. `test_connection`
@@ -383,53 +357,6 @@ string the driver produced. A code the installed page has never heard of falls b
 `message` rather than showing the code, which is what keeps an old page working against
 a newer server.
 
-## The bundled skill
-
-The package ships one skill, `db-relations-from-code`, under `skills/`. It is the
-reading list for the case this plugin exists for: a datasource whose engine declares no
-foreign keys, so `discover_relations` imports nothing and `trace_by_key` has no edges to
-walk. The body explains how to find the joins in the application instead — MyBatis
-mappings, JPA entities, hand-written DAOs, a `WHERE a.x = b.y` in a query — how to prove
-each candidate against the data before proposing it, and how to drive
-`propose_relation`, `verify_relation` and the human review panel until a person
-approves the verified joins. `feedback_relation` only reports failures and can
-withdraw trust; it can never grant it.
-
-`src/skill.js` registers it as a skill provider on the host's `skills` service. Three
-properties of that registration are deliberate:
-
-- **One copy.** The body is the file in this package, read at invocation time, not a
-  second copy written into a skill root on install. A copy under `.dsh/skills` or
-  `.agents/skills` would take precedence (rank 100/500 against this provider's 600), so
-  two copies would mean an edit to the shipped file silently doing nothing.
-- **Registered on a nested fiber.** `skills` is not in this plugin's own `inject`, so a
-  host without a skill registry — the standalone `dsh-db-mcp ui`, a bare MCP client —
-  still gets the panel and the tools; the provider simply is not registered there.
-- **It fails quiet.** A missing or malformed `SKILL.md` makes `list()` return no
-  candidates instead of throwing, because a throw inside `list()` fails the whole skill
-  catalog, taking every other skill down with it.
-
-| Detail | Value |
-| ------ | ----- |
-| Provider name | `db-mcp` |
-| Skill name | `db-relations-from-code` |
-| Rank | 600 (a packaged provider; local roots win) |
-| Source | `bundled` |
-| Path | `skills/db-relations-from-code/SKILL.md` |
-| `resourceBase` | the same directory, so the body's `references/entry-points.md` resolves |
-| Invocation | model and user, both |
-
-The file keeps its YAML frontmatter — `name`, `description`, `compatibility` — so it is
-still a valid standalone skill for anyone who copies it into a skill root. The provider
-strips the frontmatter from the body it serves, because `name` and `description` already
-reach the model through the catalog. The flat `key: value` subset is parsed by hand; a
-wrapped value (continuation lines indented under its key) is joined back into one line,
-and a YAML parser is not a dependency this plugin takes on for one file.
-
-What does not refresh: a change to the *description* reaches the catalog at the next
-`skills/change` or restart. The body is re-read on every `get()`, so an edit to the
-instructions takes effect on the next invocation.
-
 ## Files
 
 All under `$DSH_HOME/db-mcp` (override with the `runtimeDir` option), mode `0600`,
@@ -515,10 +442,10 @@ actually taken away, so a caller can distinguish "nothing to withdraw" from
 "withdrawn". A brand-new source is not a move, and a rename or a password-only save
 is not one either.
 
-`settings.json` holds `{ "allowWrite": false, "auditLog": true, "auditRetentionSegments": 0, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "statementTimeoutMs": 30000, "cost": { … }, "updatedAt": "…" }`.
+`settings.json` holds `{ "allowWrite": false, "auditLog": true, "auditRetentionSegments": 0, "httpEnabled": true, "httpPort": 8765, "disabledTools": [], "textPolicy": "auto", "statementTimeoutMs": 30000, "connection": { "connectTimeoutMs": 10000, "connectCooldownMs": 15000 }, "updatedAt": "…" }`.
 Those are the fields this release writes, not the only ones the file may hold: saving one of
 them preserves any other key it finds — a knob a newer version added, or something typed in by
-hand — and the same is true inside `limits`, `cost` and `catalog`. A missing or corrupt file has
+hand — and the same is true inside `limits`, `connection` and `catalog`. A missing or corrupt file has
 nothing to preserve, so it is rewritten from these defaults. A file saved with a UTF-8
 byte-order mark — what PowerShell 5.1 and several editors write without asking — is read as
 its text, because a BOM that made every setting silently unreadable would be worse than none.
@@ -529,13 +456,19 @@ sample box controls samples and the query box controls queries. A value out of r
 The Host injects them into the agent's calls, and the Python server re-reads the same
 two numbers out of this file as its own default, so an outside client that names no limit gets
 the panel's number too.
-`cost` holds `{ "slowMs": 200, "timingWindow": 5, "bigTableRows": 1000000 }`:
-the three thresholds that decide what a traced step may cost. They are set on the relation
-graph page and read by the Python server on every decision, so a change applies to the next
-trace without a restart. Out-of-range values are refused by `POST /settings`; a file edited by
-hand is read back with the out-of-range entries replaced by these defaults, since there is no
-request to answer. Cost never decides whether a relation is correct; it only decides when a
-full-table step needs explicit confirmation. See [How an edge earns trust](#how-an-edge-earns-trust).
+`connection` holds `{ "connectTimeoutMs": 10000, "connectCooldownMs": 15000 }`: how long a
+driver waits for a server that accepts and never answers, and how long a failed source is
+left alone before it is tried again (`0` turns the pause off). The defaults and bounds live in
+one place, `server/connection-limits.json` — `connectTimeoutMs` 1000–120000 and
+`connectCooldownMs` 0–300000. `GET /tools` reports the current values as `connection` with
+the rules as `connectionRules` (`[{ key, min, max, fallback }]`), and
+`POST /settings { connection: { … } }` persists them; a partial patch keeps the other key.
+A value that is not a whole number inside its bounds falls back to that key's default, and
+the refusal names the field. A `settings.json` with no `connection` section still honours an
+older `catalog` section if one is left over. The panel edits the two numbers on the Tools
+page, in the *Context optimisation* card beside the row limits, the long-text setting, the
+statement deadline and the audit retention. See [the tools chapter](#tools) for what the two
+limits do.
 `textPolicy` is `auto` (default) or `full`: how a cell longer than 200 characters is
 rendered into the model context. `auto` keeps the first and last 50 characters around a
 `…(N chars)…` marker, `full` returns the value untouched, and blob cells are compressed to a
@@ -623,501 +556,62 @@ provenance for the person reading it.
 [cli.md](cli.md#where-the-launcher-looks)) and hands over to `src/cli.js mcp`. It can be
 regenerated at any time by running `client-config` again, and it holds no secret.
 
-`relations/<sourceId>.json` holds the relation graph of one datasource — the only
-place that answers "what joins what". An inline source gets `inline-<hash>.json`.
-The Python child owns these files; the panel never writes them, it asks a tool.
+### Health files
 
-**More than one Python child can hold that pen.** The Host runs one over stdio, every
-outside client that was configured for stdio spawns its own, and `--http` starts
-another if the panel turned the endpoint on — so the count follows how many clients
-are open, not a fixed two. Each of them may read, edit and rewrite the same document
-at any moment. Every mutation therefore takes `<file>.lock` beside it
-(`msvcrt.locking` on Windows, `fcntl.flock` elsewhere) around the same in-process
-thread lock, and publishes through a temp file plus `os.replace`; a reader sees the
-old document or the new one, never a half-written one, and two writers never lose
-each other's edge. A lock file that cannot be created degrades to unlocked rather
-than failing the call — the atomic replace still keeps a torn document off disk.
+A cache write that fails never fails the metadata read that triggered it, so the
+failure is recorded rather than swallowed: `catalog-health.json` in the
+runtime directory holds a cumulative failure count plus the time and a scrubbed
+reason of the latest one (connection strings and `password=` values are
+redacted, and the text is cut short). `health()` returns it as `catalog` and
+the Runtime diagnostics page shows it; a later successful write clears the
+latest failure but keeps the count.
 
-```json
-{
-  "schemaVersion": 1,
-  "datasource": "pg-demo",
-  "kind": "postgres",
-  "updatedAt": "…",
-  "edges": [
-    {
-      "id": "e_9c1f2a",
-      "from": { "table": "t_trans", "column": "order_id", "schema": "public" },
-      "to": { "table": "t_order", "column": "id", "schema": "public" },
-      "source": "audit_mined",
-      "status": "approved",
-      "condition": null,
-      "note": "orders are reached through order_id",
-      "places": ["src/OrderMapper.xml:42"],
-      "evidence": [{ "kind": "sql", "summary": "JOIN t_order ON …", "hash": "…" }],
-      "verification": {
-        "valid": true, "checkedAt": "…", "checkedBy": "server",
-        "fromType": "bigint", "toType": "bigint", "typeCompatible": true,
-        "targetUnique": true, "fromExists": true, "toExists": true, "reasons": []
-      },
-      "approval": { "approvedAt": "…", "approvedBy": "human", "note": null, "verifiedAt": "…" },
-      "stats": {
-        "hitCount": 8, "emptyCount": 0, "inconclusiveCount": 0, "rowsRead": 8,
-        "avgFanout": 1.0, "maxFanout": 1.0, "lastOutcome": "hit",
-        "indexed": true, "unique": true, "rowEstimate": 1200,
-        "timings": [12, 9, 14, 11, 10], "lastMs": 10, "avgMs": 11.2
-      },
-      "history": [{ "at": "…", "action": "created", "by": "agent", "note": null }],
-      "createdAt": "…",
-      "updatedAt": "…"
-    }
-  ]
-}
-```
+Scrubbing covers the shapes a driver actually quotes, not just URLs: an
+`user:password@` URL, `password=` / `token=` / `secret=` values, the Oracle
+descriptor form `(HOST=…)(PORT=…)(SERVICE_NAME=…)` and the `user=` / `dsn=`
+pairs, a bare `host:port[/service]`, and the same address written as an IPv4
+literal. A clock time such as `12:30` is deliberately left alone, so the message
+still reads like the error it came from.
 
-`from` is the side that holds the key (the child table), `to` is the side it points
-at. `source` is `fk` (imported from the catalog by `discover_relations`), `manual`
-(proposed by a person or a model), `inferred`, `audit_mined`, or `imported`.
-`status` is `candidate`, `verified`, `approved`, `declared`, `stale`, or
-`rejected`; only `approved` and `declared` are followed. `places` holds bounded
-`file:line` references, `evidence` bounded provenance (such as mined SQL
-fragments), `verification` the latest server structural check, and `approval`
-the explicit human sign-off. `condition` narrows a join the key alone does not
-express (`when status = 'POSTED'`). `history` keeps the last 50 actions. A missing
-file is an empty graph, not an error; a corrupt one is reported rather than reset,
-because resetting would throw away joins somebody approved by hand.
+This is best-effort, not a guarantee. It is a set of patterns matched against
+text nobody controls, so a driver that invents a new way to spell an address
+gets past it — and two shapes are knowingly not handled: an IP address with no
+port (`10.20.30.40` on its own) and a free-form host name with no port. Treat
+`catalog-health.json` as a file that may contain a host name, the same way the
+audit log is treated as sensitive.
 
-`stats` also carries what the edge costs, and every edge is returned with a `cost`
-object holding the same values: `indexed` (is the target column the leading column
-of an index or a single-column primary key — `null` when the catalog could not be
-read), `unique`, `rowEstimate` (the engine's own estimate: `pg_class.reltuples` for
-PostgreSQL and openGauss, `information_schema.TABLES.TABLE_ROWS` for MySQL,
-`ALL_TABLES.NUM_ROWS` for Oracle — never a `count(*)`), `timings` (the last
-`cost.timingWindow` measured step durations in milliseconds, five by default),
-`lastMs`, `avgMs`, and `needsConfirm`.
-`propose_relation` fills `indexed` / `rowEstimate` from the catalog; every trace
-records only its own server-observed durations, fanout and row counts. Those
-measurements never promote a relation's status.
+`connect-health.json` sits next to it and holds nothing but counters and the ids of
+attempts still running — how many connect attempts have been abandoned since the
+server started, and for each unfinished one its id, start time, deadline, the pid
+that recorded it and the datasource it was trying to reach. The datasource is an id
+from your own registry, not a host name, and there is no user and no password in
+the file, so unlike the catalog trail it is safe to show. `health()` returns it as
+`connects`, and the diagnostics page reads it as *Stalled connects*.
 
-### How `trace_by_key` walks
-
-`trace_by_key` answers "where does this value appear, and how do those rows
-connect". It starts at one column, then follows graph edges one hop at a time:
-
-- **Entry.** With `entry_table` + `entry_column` it uses exactly that column. With
-  only a value it probes candidates in order — columns the graph already points at,
-  then the primary key, then indexed columns whose name looks like a key — stopping
-  at the first column that holds the value. Probing is capped at 8 columns and 3
-  seconds, and `entry.candidates` reports what was tried.
-- **Direction.** `from` holds the key, `to` is the row it names. Leaving `from` goes
-  `up` to the referenced row; leaving `to` goes `down` to the rows that reference it.
-  `both` does each.
-- **Only approved or declared edges.** `candidate`, `verified`, `stale`, and
-  `rejected` edges are never walked. Unapproved `candidate` / `verified` edges
-  touching a table the walk read are listed under the compatibility key `pending`
-  as review hints, so a trace that stops early says why.
-- **The value never enters the SQL text.** Every statement binds it (`?` / `%s` /
-  `:1`), and `condition.binds` carries the real value; `sql` is safe to log.
-- **Bounded.** `max_depth` is clamped to 1–6, `max_rows_per_table` to 1–200, and a
-  step reads one row more than the cap to know it truncated. Revisiting the same
-  `(table, column, value)` stops the walk.
-- **Reported, not hidden.** A step with no rows is `status: "empty"` — the chain
-  breaks there. `warnings` carries `no_edges` (nothing to follow yet), `edges_pending`
-  (edges exist but all are still waiting for confirmation), `no_entry`,
-  `schema_ambiguous` (the entry table name lives in more than one schema and the
-  call named none, so nothing was probed — the message lists the candidates),
-  `probe_timeout`, `probe_failed`, `step_failed`, `depth_limit`, and `step_limit`;
-  `stoppedAt` names the table and reason for each dead end.
-- **The depth cap is one line, not one per table.** A graph with a cycle
-  (`order_item → sales_order → order_item`) puts every step at the cap, so a warning
-  per capped step would be five lines each naming a table already on screen. The cap
-  is reported once, and only for tables the walk never read: `max_depth 3 left 2
-  table(s) unread: category, stock_move; raise max_depth to read further`.
-- **A full scan asks first.** A join whose target column has no index and whose
-  table the catalog estimates at a million rows or more is not run: the step comes
-  back as `status: "needs_confirm"` with `sql` empty, `rows: 0`, and the cost it
-  would pay, and `summary.needsConfirm` counts them. An unknown row estimate or an
-  unknown index never blocks — a catalog that cannot be read must not freeze the
-  walk. An edge whose last few steps are *all* far over the slow threshold also asks,
-  whatever the catalog thinks of its size: five bad samples in a row say more about
-  the next walk than any estimate.
-- **One decision for every refused step.** `confirmTargets` lists each refused hop
-  with its `table`, `column`, `rowEstimate`, `edge` id and the reason it was refused,
-  so five expensive steps need one answer, not five separate runs. Pass the edge ids
-  you approve as `confirm_slow: ["e_1a2b", …]`; only those steps run, and the rest
-  still come back as `needs_confirm`. A boolean `true` is deliberately not honoured
-  by the agent tool — a blanket yes is how a whole table gets read by accident — it
-  exists only for the panel's own route. An approved scan still obeys the statement
-  timeout and the row cap, and a step that times out is marked `timedOut` with a note
-  rather than quietly reported as empty.
-- **Every step is timed.** Each step reports `ms`, and a finished trace writes the
-  durations of the steps it actually ran onto their edges, where `lastMs` / `avgMs`
-  keep the last `cost.timingWindow` (five by default).
-- **The walk is also a graph.** `nodes` holds the same steps linked by `parent`, with
-  `children` under each node, so a reader can see which join reached which table.
-  Each node carries what the panel needs to render it without re-reading `steps`:
-  `condition` (with the bound `binds`), `sql`, and `sample`. `steps` is still the flat
-  list and the only source of truth — the graph is a reading of it, and the panel's
-  graph is built from `steps`. Every node has exactly one parent, so the graph is a
-  tree and the panel can lay it out without crossing a line.
-- **A table is walked once.** When the walk would reach a table it already read, it
-  skips that candidate: the rows were fetched upstream, and a second node would only
-  repeat them. A table therefore appears at most once in `steps` and in `nodes`, and
-  there is no `repeated` flag or `summary.repeated` counter. A step reached straight
-  from its own table is still a genuine continuation — a self-referencing key
-  (`manager_id -> employee.id`) reads new rows on every hop — so that one is walked;
-  a table that comes back after a detour through other tables is not.
-
-### How an edge earns trust
-
-Correctness and runtime cost are separate. An edge moves through a small review
-state machine; latency, fanout and scan cost are measurements that gate expensive
-trace steps and never promote a relation.
-
-| Status | Meaning | Walked automatically |
-| ------ | ------- | -------------------- |
-| `candidate` | proposed, mined, or imported; not structurally checked | no |
-| `verified` | passed the server's structural check, waiting for a human decision | no |
-| `approved` | a human explicitly approved a verified join in the review panel | yes |
-| `declared` | the database catalog declares this foreign key | yes |
-| `stale` | verification was invalid or runtime feedback found a failure; approval cleared | no |
-| `rejected` | a human or `irrelevant` feedback blacklisted the join; approval cleared | no |
-
-`verify_relation` is the only path that writes structural verification. The Python
-server reads both endpoint tables from the live catalog and checks that both columns
-exist, that their SQL types are comparable, and that the target column is unique on
-its own (a single-column primary key or unique index; a composite key does not prove
-a one-row target). The result is stored as `verification`. A valid check promotes a
-`candidate`, `stale`, or `verified` edge to `verified`; it never approves the edge.
-An invalid check moves an active or verified edge to `stale` and clears any approval.
-
-`approve` requires a valid server verification and a `verified` status. It records
-`approval` and moves the edge to `approved`. Only the Host review CLI
-(`server/review_cli.py`) may approve, reject or revoke, with a human reviewer
-identity (`host`, `user`, or `human`); MCP callers cannot approve their own
-proposals. A `declared` foreign key is trusted from the catalog without this human
-step and is restored as `declared` when `discover_relations` finds it again.
-
-`feedback_relation` only withdraws trust or records a failed observation:
-
-| Verdict | `reason` | Status becomes | Effect |
-| ------- | -------- | -------------- | ------ |
-| `too_many` | `wrong_column` / `needs_condition` / `not_unique` | `stale` | stops being followed; approval cleared |
-| `missing` | — | `stale` | a row that should have been reached was not; approval cleared |
-| `irrelevant` | — | `rejected` | blacklisted; approval cleared |
-| `withdrawn` | — | `verified` if still structurally valid, else `candidate` | takes back a previous approval or verification |
-
-`ok` is refused as a feedback verdict: structural proof comes from
-`verify_relation`, and runtime observations are recorded by the Python tracer
-itself, never supplied by a caller. Runtime feedback does not erase the stored
-catalog verification.
-
-Trace observations are server-recorded. A `hit` proves rows were returned and
-increments observed hit, fanout and timing counters; an `empty` result is
-inconclusive (the value may simply not exist), as are timeouts. Neither promotes
-status or grants approval. A real schema failure reported by a trace makes a
-`verified`, `approved`, or `declared` edge `stale` and clears approval. The
-`slowMs`, `timingWindow`, and `bigTableRows` values under `settings.json` →
-`cost` decide when a step's cost needs explicit confirmation; they do not decide
-correctness. They are editable on the relation graph page and reread on every
-decision.
-
-`set_relation_condition` withdraws an approved edge back to `verified` when its
-verification is still valid, otherwise to `candidate`, clearing `approval`. A
-`stale` or `rejected` edge is never silently re-enabled by adding a filter.
-
-A condition that names a column the table does not have costs the narrowing, not
-the walk: that step is retried without the condition, reports the statement that
-actually ran (`condition.extra` is `null`), and adds a `condition_failed` warning.
-A condition is a guess about a schema; losing a whole trace to a typo in one would
-be worse than losing the filter.
-
-### Mining joins out of the audit log
-
-`discover_relations` can only import what the engine declares, and many schemas
-declare nothing. `mine_relations` reads the statements already in `logs/audit.jsonl`
-— every `execute_sql` and `explain_query` line keeps its `sql` — and parses them
-with SQLGlot instead of guessing with regular expressions. It turns positive,
-conjunctive column equalities from explicit `JOIN ... ON` clauses and legacy
-comma-separated `WHERE` joins into candidate pairs. `OR`, `NOT`, non-equality or
-expression predicates, and guessed joins inside derived tables are not treated as
-proof. No statement is run again and no row data is involved: the log is evidence
-that someone wrote a join, which is cheaper than asking and weaker than the catalog.
-
-The statement says the two columns are equal; it does not say which side is the
-parent. That comes from the catalog: the side whose column is a primary key or a
-single-column unique index is the parent (`to`), the other is the child (`from`).
-A column of a **composite** key does not count — in `ledger(account_no, seq)` the
-`account_no` repeats once per `seq`, so it cannot be the one side on its own.
-A pair where neither side looks unique, or where both do, is reported under
-`ambiguous` and **not** imported — the walker follows every approved or declared
-edge, so a wrong one is worse than a missing one. Call `propose_relation` for those:
-it records the direction you know. Self-join candidates are retained.
-
-Mined edges arrive as `candidate` with source `audit_mined` and bounded SQL
-provenance in `evidence` (and `places` when present). They must pass
-`verify_relation` and then be approved by a human before `trace_by_key` walks them.
-Mining never approves an edge or overrides a human rejection. A source is never
-weakened: `fk` beats `manual` beats `audit_mined` / `imported` beats `inferred`, so
-re-mining cannot relabel a declared key, and a hand proposal is not downgraded by a
-log line. Only statements attributed to this data source are read; lines with no
-datasource attribution are ignored rather than guessed into this graph.
-
-### Data profiles: evidence from values
-
-`profile_relations` looks for joins in SQLite, PostgreSQL and openGauss/GaussDB data without relying
-on declared keys or statement history. It ranks comparable scalar column pairs
-where the parent has a complete single-column primary or unique key, then samples
-at most `rowCap` non-null child values from the head of the column. The sample is
-checked against the parent with bound parameters and strict type comparison; no
-trimming, case folding, numeric coercion or fuzzy matching is performed. LOB,
-JSON, XML, binary, array and unknown types are skipped. It is read-only and never
-approves, verifies or reopens a rejected edge.
-
-On GaussDB, a child value whose strict type family cannot occur among the sampled
-parent keys is recorded as probed and unmatched without being sent to the driver.
-This keeps a legible type mismatch (for example `NUMERIC` values against an integer
-key) at grade D instead of turning it into a query error. Driver errors are
-classified from their message after scrubbing connection strings, so a DSN option
-such as `connect_timeout` is not mistaken for a database timeout.
-
-Optional `schema`, `tables` (up to 100 explicit tables; implicit scope is capped
-at 100 inspected tables and refuses a truncated schema listing), and `limit`
-narrow the run. `limit` may only lower the configured pair cap. Supported
-options are `datasource`, `schema`, `tables`, `limit`, and `confirm`. A first
-call runs only the shallow sample. Passing `confirm: ["probe_<opaque id>"]`
-runs only the named full probes from a previous result's `needsConfirm`; it does
-not accept `runId`, a column pair, or arbitrary SQL.
-When no schema is named, a source whose complete schema list spans more than one
-schema returns `needs_schema` with every schema in `schemas`, even if the table
-listing was truncated. Choosing a schema narrows the listing and applies the
-profiling limit within it. A truncated listing with only one schema keeps the
-`tables=[...]` hint instead, because there is no other schema to select.
-
-Grades describe coverage, not trust: **A** is a complete anti-join over the child
-column with zero orphan rows; **B** is an untruncated shallow sample of at least
-`minSample` distinct rows with no misses and no warning flags; **C** is too few
-rows, an empty sample or an inconclusive query (timeout, budget, permission or
-query error); **D** found at least one missing value or carries `commonDomain`
-or `directionAmbiguous`. `commonDomain` marks a low-distinctiveness sample;
-`directionAmbiguous` means the sampled parent values also occur in the child,
-so the parent/child direction is not established. Grade A–D never promotes an
-edge or grants approval.
-
-The stored profile contains the run id, policy (`strict-v1`), source catalog
-fingerprint, depth, grade, sampling counts, observed counts, coverage, reasons,
-flags, timings, query count and expiry. Raw sampled values, generated SQL and
-bind parameters remain in process memory and are not persisted. Evidence expires
-after `sampleTtlHours` for a shallow sample or `fullTtlDays` for a full check
-and is stored on local edges. A new edge gets source `profiled`; an existing
-edge keeps its source and trust status, including approval. A rejected edge
-stays rejected and is not offered a full check. Profiling writes nothing when
-the caller uses the read-only CLI or inspection mode with `persist=False`.
-
-A full check executes one server-built anti-join and can therefore scan the
-whole child column. Shallow profiling offers it only when the pair would
-otherwise be grade B or C, sampling was truncated or only a sample, no misses or
-flags were found, and at least `minSample` rows were observed. Each offer has an
-opaque one-use `probeId`, estimated parent rows, reason and TTL. Plans are bound
-to the data source and column pair, are held only in process memory (at most
-256; oldest entries are evicted), expire after `confirmTtlSeconds`, and are
-invalidated when the involved tables' catalog fingerprint changes. Claims are
-validated before any plan is consumed. Confirmation never bypasses settings or
-the hard caps.
-
-Budgets live in `settings.json` under `profiling` and are clamped on every run
-by both the Host and Python. Defaults and hard maxima: `maxPairs` 20/20,
-`rowCap` 500/500, `batchSize` 50/50, `budgetMs` 15000/15000, `lowCardMax` 8/100,
-`lowCardPercent` 5/100, `minSample` 20/500, `sampleTtlHours` 24/168,
-`fullTtlDays` 7/30, and `confirmTtlSeconds` 120/300. The `runId` identifies one
-run only; it is neither a confirmation token nor a trust grant.
+Several processes can write it — the stdio server, the HTTP endpoint and any
+outside client that starts its own — so every mutation takes a lock file beside it
+and replaces the document atomically; a reader therefore never sees a
+half-written one, and two writers never lose each other's update. An entry is
+dropped when the process that recorded it is gone, or when it is longer than five
+minutes old. Both signals are needed: without the first, an attempt that outlived
+an MCP restart would never clear itself and the page would warn forever; without
+the second, a pid the system has since reused would keep a dead entry alive.
 
 ### The panel pages
 
-The panel's graph pages take no statement of their own: **Relations** asks the fixed
-graph questions through fixed routes, and **Trace** takes a value rather than SQL — the
-statements behind both are built server-side from the graph and bound there. The one
-page in the panel where the statement is yours is the **SQL** tab;
-[Multi-source runs](#multi-source-runs) is its contract.
-
-- **Relations** (data source level) lists the edges of one data source with a
-  status chip, the source (`fk` / `manual` / `inferred` / `audit_mined` /
-  `imported` / `profiled`) and the observation counters; status filters cover all, candidate,
-  verified, approved, declared, stale and rejected. Actions match the state: a
-  candidate can be checked by the server (`verify_relation`) or rejected with a
-  reason; a verified edge can be approved, rejected or withdrawn; an approved or
-  declared edge can have its approval revoked, its condition edited, or be deleted.
-  The record shows the server verification, human approval and any data-profile
-  evidence separately. Four buttons fill the graph: **Import foreign keys** reads
-  the catalog,
-  **Mine the log** reads the statements already audited, and **Add a join**
-  records one the catalog does not declare. **Profile data** runs a bounded
-  shallow sample; only its pending list's one **Run full check** button sends
-  that plan's `probeId`. Profile results show tested/untested/elapsed counts,
-  grade, misses, warning flags, row cap, coverage and expiry. Sampling, evidence
-  and confirmation are visibly separate from approval.
-- **Trace** takes a value and an optional entry table/column, walks it, and draws the
-  walk as a graph — one column per depth, one box per table, one line per join — with
-  the picked step read underneath it: the values it was bound to, its rows (open
-  already, folded on demand), the edge status, and the points where the chain broke or
-  was truncated. The server records what each step actually observed (hit, empty,
-  timing, fanout); a person can report a failed step as `too_many` with a reason,
-  `missing`, or `irrelevant`, or withdraw a previous approval. Feedback only
-  withdraws trust; it cannot confirm an edge. Unapproved `candidate` / `verified`
-  edges touching the walk are listed separately as hints, with a pointer back to
-  the Relations review page.
-- **Share** exports the relation graph of one data source into a single JSON bundle,
-  and imports a bundle from another machine. A bundle carries no passwords,
-  connection details, result rows, approvals, verification results or measurements
-  — only the joins (endpoints, condition, note, `file:line` places and sender
-  evidence). Import is two-step: **Preview changes** computes the plan without
-  writing anything and shows the whole-bundle fingerprint, any joins whose
-  condition conflicts with the local one, and tables the catalogue no longer has;
-  only **Import for real** writes, and it does so atomically. Every imported edge
-  arrives as `candidate` with `source: "imported"` and its own `importId`; the
-  receiving server must verify it and a local human must approve it.
-  **Undo this import** removes exactly the edges that import added.
-
-### Sharing a graph between machines
-
-The panel's Share page is backed by five host routes — `GET /bundle/export`,
-`POST /bundle/preview`, `POST /bundle/import`, `POST /bundle/undo` and
-`POST /bundle/refresh-catalog` — served with the same origin check as every other
-panel write and no new MCP tool. The
-Host calls a thin stdin/stdout Python CLI (`server/bundle_cli.py`) that reuses the
-same pure functions in `server/bundle.py`, so the agent's tool catalog stays at
-its current size. All of the bundle logic lives in `server/bundle.py`:
-
-- `export_bundle(relations, datasource)` is pure: it copies only the
-  allow-listed join identity and description fields plus sender `evidence` and
-  `places`, and adds a whole-bundle fingerprint — the SHA-1, first 12 hex
-  characters, of every `table.column` endpoint sorted and case-folded. That
-  fingerprint is a hint about whether two bundles describe the same schema; it is
-  never an identity. Status, source, approvals, verification results, observations
-  and measurements never leave the exporting machine.
-- `import_bundle(...)` is also pure and returns the *plan* — `imported`,
-  `updated`, `skipped`, `conflicts`, `unknown`, stale keys,
-  fingerprint and whether it matches the local graph — plus the document
-  it *would* write. It ignores any per-edge fingerprint in the file and recomputes
-  each edge id from the normalized endpoints, reusing the local `edge_id` rule, so
-  a forged id cannot smuggle an edge in. Strings,
-  edge counts and package bytes are bounded by constants; an
-  unknown `schemaVersion` is rejected and unknown fields are dropped rather
-  than stored.
-
-  **Trust is never inherited.** An imported join always arrives as a
-  `candidate` with `source: "imported"` and a fresh `importId`; the sender's
-  approvals, verification, observations and status are not in the bundle and
-  cannot be forged into the plan. The one exception is a condition that conflicts
-  with a local join: it is reported under `conflicts` and never overwritten.
-  Imported `evidence` and `places` are bounded sender provenance. The receiving
-  server must resolve the endpoints against its own live catalog with
-  `verify_relation`, and a local human must explicitly approve the result before
-  `trace_by_key` can follow it.
-
-  **An import is not a catalog refresh and cannot make an edge stale.** Bundle
-  preview and import read only the local relation graph; they do not
-  open a database connection or query cached table metadata. Tables absent from
-  the local cache are reported under `unknown` as a review hint, not deleted or
-  marked `stale` automatically. Separately, the Share page's refresh button reads
-  metadata for the tables a pasted bundle mentions and reports what it could
-  check; that result does not approve, downgrade or walk anything.
-
-  The cache is filled as a side effect of the catalog tools (`list_tables`,
-  `describe_table`, `discover_relations`), each stamping only the tables *it*
-  read, and by the Share page's **Refresh directory** button, which is the one
-  action that opens a connection — and even that reads table/column metadata
-  only, never row data. A refresh reads exactly the tables the pasted bundle
-  mentions (every edge endpoint), trying the case
-  variants an engine may insist on (Oracle upper case, GaussDB lower case), with
-  no table ceiling; it reports `checked`, `missing` and `notChecked` separately,
-  where `notChecked` means timed out, past the run's deadline, or otherwise
-  failed. Tables are read once each, in bundle order, and the Share page shows all
-  three counts and the schema that was read. The refresh does not assign trust:
-  verification happens later against the live catalog through `verify_relation`.
-  A refresh is bounded twice: one table may take 5 seconds and the whole run 60
-  seconds by default, both editable on the Tools page, in the card they share with
-  the connection deadline and the retry pause (they live in
-  `settings.json` under `catalog`, bounded to 500–60000 ms per table and
-  1000–600000 ms per run). Those five numbers and their defaults are stated once,
-  in `server/catalog-limits.json` — the per-table limit, the run budget, the connect
-  deadline, the stop margin after the budget, and the retry pause; `server/store.py`
-  obeys them, `src/host.js`
-  clamps to them, and the panel renders the bounds the host hands it
-  (`catalogRules`) instead of carrying a copy — so a change to the file reaches all
-  three layers, and a test fails if any of them starts stating its own. A table
-  that answers but takes longer than its own
-  limit is still left out of the cache and reported as `notChecked`: it answered,
-  but nothing that slow belongs in a cache a person refreshes on a whim. The
-  reply carries `timing` — `count`, `p50`, `p95`, `max` and `mean` in whole
-  milliseconds, over the tables actually read — so the first refresh against a
-  real database reports what that database costs instead of guessing.
-  Each table entry carries its own `readAt`; a partial read (a filtered
-  `list_tables`, one `describe_table`) updates only the tables it touched, so it
-  cannot make an old table look fresh. A table's staleness is judged by its own
-  stamp, falling back to the file-level `savedAt` for a cache written before
-  per-table stamps existed. A cache older than seven days (or one with no
-  timestamp) is treated as stale metadata and reported for the refresh hint. It
-  never silently changes an edge's status. The cache is local metadata only: it
-  is never exported in a bundle and never contains row values.
-
-  A cache write that fails never fails the metadata read that triggered it, so
-  the failure is recorded rather than swallowed: `catalog-health.json` in the
-  runtime directory holds a cumulative failure count plus the time and a scrubbed
-  reason of the latest one (connection strings and `password=` values are
-  redacted, and the text is cut short). `health()` returns it as `catalog` and
-  the Runtime diagnostics page shows it; a later successful write clears the
-  latest failure but keeps the count.
-
-  Scrubbing covers the shapes a driver actually quotes, not just URLs: an
-  `user:password@` URL, `password=` / `token=` / `secret=` values, the Oracle
-  descriptor form `(HOST=…)(PORT=…)(SERVICE_NAME=…)` and the `user=` / `dsn=`
-  pairs, a bare `host:port[/service]`, and the same address written as an IPv4
-  literal. A clock time such as `12:30` is deliberately left alone, so the message
-  still reads like the error it came from.
-
-  This is best-effort, not a guarantee. It is a set of patterns matched against
-  text nobody controls, so a driver that invents a new way to spell an address
-  gets past it — and two shapes are knowingly not handled: an IP address with no
-  port (`10.20.30.40` on its own) and a free-form host name with no port. Treat
-  `catalog-health.json` as a file that may contain a host name, the same way the
-  audit log is treated as sensitive.
-
-  `connect-health.json` sits next to it and holds nothing but counters and the ids of
-  attempts still running — how many connect attempts have been abandoned since the
-  server started, and for each unfinished one its id, start time, deadline, the pid
-  that recorded it and the datasource it was trying to reach. The datasource is an id
-  from your own registry, not a host name, and there is no user and no password in
-  the file, so unlike the catalog trail it is safe to show. `health()` returns it as
-  `connects`, and the diagnostics page reads it as *Stalled connects*.
-
-  Two processes write it — the MCP server and a `bundle_cli.py` child — so every
-  mutation takes a lock file beside it and replaces the document atomically; a reader
-  therefore never sees a half-written one, and two writers never lose each other's
-  update. An entry is dropped when the process that recorded it is gone, or when it is
-  older than five minutes. Both signals are needed: without the first, an attempt that
-  outlived an MCP restart would never clear itself and the page would warn forever;
-  without the second, a pid the system has since reused would keep a dead entry alive.
-- `apply_import(...)` takes the import lock, re-reads the current document, and
-  writes it through a temp file plus an atomic replace; every temp and final
-  file is created with mode `0600` (on POSIX). If the second write fails, the
-  first file is restored, so a failed import leaves the original untouched and
-  no temp files behind. `undo_import(...)` filters by `importId`, removing only
-  that import's edges, and reports how many it actually removed
-  (`removedEdges`). An `importId` that matches nothing is
-  refused rather than answered with a success — an undo of an undo, or of an id
-  typed from memory, would otherwise rewrite the document and report that
-  everything went back. A preview carries a `revision`; if the graph
-  changes between preview and import, the import detects the stale revision,
-  refuses to write, and asks the reader to preview again.
+Nine tabs: **Data sources** (the list), **Add**, **Import**, **Clients**, **Runtime**,
+**Tools**, **Audit**, **SQL** and **Share**. Only the **SQL** tab takes a statement of
+your own — [Multi-source runs](#multi-source-runs) is its contract. The **Tools** tab
+edits the per-result settings and the two connection numbers, and lists the tools the
+server publishes with a switch each. The relation graph and trace pages are gone, with
+their tools and routes; **Share** is about the data-source list only.
 
 ### Sharing the data-source list between machines
 
-The second card on the Share page moves the registry itself, and it is a different
-file from a graph bundle: `kind` is `dsh-db-mcp/datasources`, and its fingerprint
-covers endpoints and accounts rather than edge endpoints, so the two cannot be
-confused for one another. Unlike the graph path this is not a Python CLI — the
-whole thing lives in `src/host.js` and calls nothing.
+The Share page moves the registry itself: the file's `kind` is
+`dsh-db-mcp/datasources`, and its fingerprint covers endpoints and accounts
+rather than edge endpoints. The whole thing lives in `src/host.js` and calls
+nothing.
 
 - `datasourceBundleFingerprint(sources)` is the SHA-1, first 12 hex characters, of
   each source's `sourceIdentity` (kind + endpoint + account) sorted and joined. It
@@ -1161,7 +655,7 @@ whole thing lives in `src/host.js` and calls nothing.
 The panel is mounted fresh every time it is opened, so it keeps its position in
 the browser rather than in React state: one `localStorage` key,
 `dsh-db-mcp:panel`, holds a single JSON object with the active tab, the search
-text, the filter chip, the folded groups, the Relations and Trace inputs, and a
+text, the filter chip, the folded groups, and a
 half-typed *new data source* form. Reopening the page therefore lands on the tab
 it was left on with the boxes still filled, and a draft that was never saved
 comes back as it was typed.
@@ -1172,15 +666,6 @@ draft is stored with its `password` blanked, and a pasted connection string is
 stored only when it carries no password. Storage access is wrapped, so private
 mode or a frame that refuses `localStorage` simply loses the memory instead of
 breaking the page. Saving the new source clears its remembered draft.
-
-The answers on the page are remembered too, but they never go into the browser
-store. A walk on the Trace page and the edge list on the Relations page are kept
-in the module's own memory, so closing the panel and opening it again returns to
-the same graph, the same picked step and the same zoom, with the rows still
-folded the way they were left. A result is derived data the server can produce
-again, and it carries table rows — somebody's amounts and names — which is why
-it is not written down: a full page reload starts from an empty page, and the
-walk is one click away.
 
 `logs/audit.jsonl` — one JSON object per tool call; at 512 KiB the live file is renamed
 to the next free `audit.<k>.jsonl`, so `audit.1.jsonl` is the first rotation ever and each
@@ -1194,7 +679,7 @@ A multi-source call (`mcp__db__execute_sql_many`) writes the same line with `sou
 — the list of ids it named — in place of the single `datasource`, and `rows` carries
 the merged count (the sum, when every source reported one).
 
-The panel and `mine_relations` read **every retained segment**, oldest first: `total`,
+The Audit page reads **every retained segment**, oldest first: `total`,
 `matched` and the search all cover the whole history, not just `audit.jsonl`. The set is
 bounded rather than unbounded — a read stops at 40 segments (about 97 days at the measured
 967 calls a day), and the card says so through `segmentsTruncated` instead of quietly

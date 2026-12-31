@@ -1,0 +1,16 @@
+{
+  "defaults": {
+    "connectTimeoutMs": 10000,
+    "connectCooldownMs": 15000
+  },
+  "bounds": {
+    "connectTimeoutMs": [
+      1000,
+      120000
+    ],
+    "connectCooldownMs": [
+      0,
+      300000
+    ]
+  }
+}

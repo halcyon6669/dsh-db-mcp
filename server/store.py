@@ -121,30 +121,25 @@ def settings_state() -> str:
     return cached[3] if cached else "missing"
 
 
-# The catalog refresh limits, in milliseconds. A single table used to be able to
-# hold the connection for the engine's thirty-second statement timeout, and a
-# graph with several hundred tables could run for minutes; these numbers cap both.
+# Connection limits, in milliseconds. A server that accepts a connection and
+# then does not answer, or a source that just went down, would otherwise make
+# every new tool call wait out its own timeout; these two numbers cap how long
+# the client waits and how long a broken source is skipped after that.
 #
-# They live in `catalog-limits.json` beside this file because three layers need
-# them — this module, src/host.js and the panel — and three copies of a number
+# They live in `connection-limits.json` beside this file because several layers
+# need them — this module, src/host.js and the panel — and copies of a number
 # drift. The file is the only place that states them; `_FALLBACK_LIMITS` below
-# exists only so a broken install still refreshes something, and a test asserts
-# the two agree, so even that copy cannot go stale quietly.
-CATALOG_LIMITS_FILE = Path(__file__).resolve().parent / "catalog-limits.json"
+# exists only so a broken install still connects, and a test asserts the two
+# agree, so even that copy cannot go stale quietly.
+CONNECTION_LIMITS_FILE = Path(__file__).resolve().parent / "connection-limits.json"
 
 _FALLBACK_LIMITS = {
     "defaults": {
-        "perTableMs": 5000,
-        "totalMs": 60000,
         "connectTimeoutMs": 10000,
-        "watchdogMarginMs": 5000,
         "connectCooldownMs": 15000,
     },
     "bounds": {
-        "perTableMs": [500, 60000],
-        "totalMs": [1000, 600000],
         "connectTimeoutMs": [1000, 120000],
-        "watchdogMarginMs": [1000, 60000],
         "connectCooldownMs": [0, 300000],
     },
 }
@@ -153,7 +148,7 @@ _FALLBACK_LIMITS = {
 def _read_limit_file() -> dict:
     """The shipped numbers, or the fallback when the file is missing or broken."""
     try:
-        data = json.loads(CATALOG_LIMITS_FILE.read_text(encoding="utf-8"))
+        data = json.loads(CONNECTION_LIMITS_FILE.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return _FALLBACK_LIMITS
     defaults = data.get("defaults") if isinstance(data, dict) else None
@@ -163,42 +158,45 @@ def _read_limit_file() -> dict:
     return {"defaults": defaults, "bounds": bounds}
 
 
-CATALOG_LIMITS = _read_limit_file()
-CATALOG_LIMIT_DEFAULTS = {
+CONNECTION_LIMITS = _read_limit_file()
+CONNECTION_LIMIT_DEFAULTS = {
     key: int(value)
-    for key, value in CATALOG_LIMITS["defaults"].items()
+    for key, value in CONNECTION_LIMITS["defaults"].items()
     if isinstance(value, (int, float)) and not isinstance(value, bool)
 }
-CATALOG_LIMIT_BOUNDS = {
+CONNECTION_LIMIT_BOUNDS = {
     key: (int(pair[0]), int(pair[1]))
-    for key, pair in CATALOG_LIMITS["bounds"].items()
+    for key, pair in CONNECTION_LIMITS["bounds"].items()
     if isinstance(pair, (list, tuple)) and len(pair) == 2
 }
 
 
-def _clamp_catalog_limit(key: str, value) -> int:
-    """One limit, clamped like the cost thresholds: a bad number is a default."""
-    default = CATALOG_LIMIT_DEFAULTS[key]
-    low, high = CATALOG_LIMIT_BOUNDS[key]
+def _clamp_connection_limit(key: str, value) -> int:
+    """One limit, clamped: a bad number is a default."""
+    default = CONNECTION_LIMIT_DEFAULTS[key]
+    low, high = CONNECTION_LIMIT_BOUNDS[key]
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
     return max(low, min(high, int(value)))
 
 
-def catalog_limits() -> dict:
-    """The refresh limits the settings file asks for, read fresh on every call.
+def connection_limits() -> dict:
+    """The connection limits the settings file asks for, read fresh on every call.
 
-    Same reasoning as `relations.cost_settings`: the panel writes settings.json
-    and the very next refresh must obey, without the MCP process being restarted.
+    The panel writes settings.json and the very next call must obey, without the
+    MCP process being restarted. Older settings files kept the two timeouts in a
+    `catalog` section; that name is still honoured until the next write.
     """
     data = load_settings()
-    section = data.get("catalog")
+    section = data.get("connection")
+    if not isinstance(section, dict):
+        section = data.get("catalog")
     section = section if isinstance(section, dict) else {}
-    return {key: _clamp_catalog_limit(key, section.get(key)) for key in CATALOG_LIMIT_DEFAULTS}
+    return {key: _clamp_connection_limit(key, section.get(key)) for key in CONNECTION_LIMIT_DEFAULTS}
 
 
 def _source_key(profile: dict) -> str:
-    """The file stem a datasource's graph and catalog share."""
+    """The file stem a datasource's catalog lives under."""
     return str(profile.get("id") or "default")
 
 
@@ -263,10 +261,10 @@ def file_lock(path):
             pass
 
 
-# One lock per document path, so two threads writing the same graph do not
+# One lock per document path, so two threads writing the same document do not
 # interleave inside a single write. The MCP tools used to run one at a time
 # because FastMCP called them straight from the event loop; now they are handed
-# to a worker thread (see `main.py`), and two traces against the same datasource
+# to a worker thread (see `main.py`), and two calls against the same datasource
 # can land at once. A per-path lock is enough for the threads: different
 # datasources write different files and should not wait on each other.
 #
@@ -274,11 +272,9 @@ def file_lock(path):
 # directory there are two Python processes — the Host's stdio MCP child and the
 # HTTP MCP server — and the panel's own calls go through the first while an
 # outside client's go through the second. Both can read, edit and rewrite the
-# same `relations/<id>.json`. Measured on a live install: 240 concurrent
-# `propose_relation` calls split across the two processes left 193 edges on
-# disk, 47 of them silently overwritten. So the file lock is taken as well, and
-# the pair is what makes the read-modify-write safe everywhere, not just inside
-# one thread pool.
+# same catalog or settings document. So the file lock is taken as well, and the
+# pair is what makes the read-modify-write safe everywhere, not just inside one
+# thread pool.
 _document_locks: dict[str, threading.RLock] = {}
 _document_locks_guard = threading.Lock()
 
@@ -482,7 +478,7 @@ def _stamp() -> str:
 def save_catalog(profile: dict, catalog: dict, schema: str | None = None, read=()) -> dict:
     """Write a catalog snapshot, stamping what was actually read this time.
 
-    Callers populate ``tables`` from list_tables/describe_table/discover_relations;
+    Callers populate ``tables`` from list_tables/describe_table;
     this function owns the timestamps so a cache can never claim to be fresher
     than the moment it was written. ``read`` names the tables this call actually
     looked at (a table name, or ``(table, columns)``): only those get a fresh
@@ -684,8 +680,8 @@ CONNECT_HEALTH_LOCK_FILE = "connect-health.lock"
 # about 10 s), so a genuine attempt is never dropped while it can still finish.
 CONNECT_ENTRY_TTL = timedelta(minutes=5)
 
-# Two writers can reach this file from different processes — the MCP server, and a
-# `bundle_cli.py` child the host spawns for a refresh — and inside one process from
+# Two writers can reach this file from different processes — the Host's stdio
+# MCP server and the HTTP MCP server — and inside one process from
 # several abandoned threads at once. The threading lock serialises the threads;
 # the lock file serialises the processes. Both are taken for every mutation so a
 # read-modify-write can never interleave with another writer's.
@@ -990,8 +986,8 @@ def connect_attempts_for(datasource: str | None) -> int:
     """How many attempts recorded against one datasource are still unfinished.
 
     This is what the per-datasource cap counts. It reads the persisted trail rather
-    than a module-level registry so a `bundle_cli.py` child sees the attempts the
-    MCP server abandoned (and vice versa) — one stalled source must not be able to
+    than a module-level registry so one MCP server process sees the attempts
+    another abandoned — one stalled source must not be able to
     stop a connection to a different one, but the same source must still be capped
     whichever process asked.
     """

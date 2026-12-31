@@ -98,7 +98,7 @@ If the sidebar entry disappears after a restart, see
 
 Sidebar → **Data sources**. The masthead carries **‹ Back to chat**, the title,
 **Docs**, **Web UI**, **Refresh page**, and the connection
-and version pills. Below the masthead, twelve tabs:
+and version pills. Below the masthead, nine tabs:
 
 | Tab | What it does |
 | ---- | ------------ |
@@ -107,15 +107,21 @@ and version pills. Below the masthead, twelve tabs:
 | Import from DBeaver | scan, tick, import |
 | Connect | the HTTP endpoint and the outside agents it can be written into |
 | Runtime | Host facts, tool count, venv and driver versions, a button that opens the docs folder, and *Stalled connects* — connection attempts the server stopped waiting for (running / cumulative) |
-| Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit), and a Catalog and connection limits card (one-table and whole-run refresh budgets, the connection deadline and the retry pause — the last two apply to every tool) |
+| Tools | every tool the Python server publishes, grouped by what it answers, each group with its own switch and a fold arrow (and **Fold all** / **Unfold all** in the card's title row), plus a Context optimisation card (row defaults, long-text setting, statement time limit, audit retention, and the connection limits: **Connect timeout** and **Retry interval**, which apply to every tool) |
 | Audit log | the whole tool-call log, converted to your time zone: a **search box** matching any text a call left behind (tool, caller, source, table, statement, error — case-insensitive, and `%` / `_` are literal), outcome (all / failed / ok) and client filters that apply to the whole file rather than the page on screen, a failed row drawn in red, a call slower than 500 ms flagged and one over a second flagged harder, **Previous** / **Next** arrows and a numbered strip — first and last page always shown, one page either side of the current one, `…` jumping five — plus a rows-per-page selector (12 / 25 / 50 / 100) and a go-to-page box, over a line that reads "matching N of M calls · page X of Y", and a note when the log has rotated or cannot be read |
-| Relations | the join graph: import the declared keys, mine the audited statements, add a join by hand, verify, approve, reject or revoke trust |
-| Trace | follow one business key along approved and declared joins, step by step, and approve a whole-table scan before it runs |
 | SQL | the one page where the statement is yours: tick sources, write one statement, run it on every ticked source, then click a header to sort, type in one box to search every column, and read in the first column which source each merged row came from |
-| Share | move a graph — the joins of one data source — or the data-source list itself to another machine; the graph file carries no passwords, the data-source file carries the saved ones in the clear |
+| Share | move the data-source list to another machine — hosts, ports, database names, read-only flags and the passwords saved on this machine; the file carries those passwords in the clear |
 
 **New data source** and **Import from DBeaver** swap only the card under the tabs —
 the masthead and tabs stay put, and every earlier step is still a tab away.
+
+The two connection limits in the Context optimisation card are saved under
+`connection` in `settings.json`: **Connect timeout** defaults to 10000 ms
+(1000–120000) and **Retry interval** to 15000 ms (0–300000). A source that just
+timed out or failed answers immediately for the retry interval, so one that
+just went down does not make every tool call wait out its own timeout. An older
+settings file that kept both numbers under `catalog` is still read until the
+next save.
 
 **Web UI** opens the same page on its own port, in a new browser tab — the whole
 area instead of the side panel, with no DSH around it. It exists only inside DSH:
@@ -531,131 +537,9 @@ different and wrong answer. A source with more tables than completion covers say
 far it got rather than quietly stopping. The failed-read notes come with a retry, and
 retries are buttons: a reader driving the page from the keyboard cannot take them.
 
-## The relations page
+## Sharing the data-source list
 
-The **Relations** page shows the join graph of one data source and the ways to fill
-it: **Import foreign keys** reads the catalog, **Mine the log** reads the statements
-already audited, and **Add a join** records one the catalog does not declare.
-
-The list under the toolbar is read two different ways. The status filters — all,
-candidate, verified, approved, declared, stale and rejected — narrow it and each one prints its own count, so
-the size of the graph is visible without opening every row. Next to them, the
-search box looks inside the rows: a table name, a column, a `where` condition, the
-edge id, or one of the `file:line` places an edge carries. Both apply together, and
-a search that matches nothing says so rather than showing the filter's empty state.
-Edges are laid out two to a row on a wide panel and one to a row when it is narrow,
-which is what makes a graph of fifty joins readable in one screenful.
-
-A join earns trust in separate steps. A proposed or mined join starts as a
-**candidate**. **Check join** asks the server to resolve both endpoints against the
-live catalog and reports whether the columns exist, their types, and whether the
-target looks unique; passing that check makes it **verified**, not trusted. A
-person can then **Approve** a verified join (or **Reject** it with a reason). A
-foreign key read from the catalog is **declared** and does not need that review.
-Only approved and declared joins are followed by a trace.
-
-Approval is never implied by a successful query or a row count. The trace page
-records what each step actually observed, and a person can report a bad step as
-**too many rows**, **missing**, or **irrelevant**, or **Withdraw approval**. Those
-reports withdraw trust: an approved edge returns to **verified** (or remains
-**candidate** if it was never verified), and irrelevant evidence rejects it. They
-never confirm an edge. The verification and approval records remain visible
-separately, so a later reviewer can tell what the server checked from what a
-person decided.
-
-A join that would read a whole table is not run on its own: the step stops and lists
-itself under **steps that need your say-so**, with the table and column, the catalog's
-row estimate and why it was refused. Every refused step lands in that one list with a
-checkbox, so five expensive hops need one answer rather than five separate runs. Only
-the smallest table is ticked for you; tick the others you are willing to pay for and
-press the button, and only those scans run — the rest still stop. The `⋯` menu keeps a
-per-step button for the same thing. An approved scan still obeys the statement timeout
-and the row cap; if it times out, the step is marked unfinished instead of being shown
-as no rows.
-
-## Looking for joins in the data
-
-When a schema declares no foreign keys and the logs have no useful joins yet,
-**Profile data** on the Relations page looks for matching values instead. It is
-available for SQLite, PostgreSQL and openGauss/GaussDB. The server ranks type-compatible child and
-parent columns where the parent is a single-column primary key or unique key,
-reads at most a bounded head sample of the child column, and checks those values
-against the parent. It records aggregate evidence — tested pairs, observed and
-matched distinct counts, misses, elapsed time and coverage — on the graph. It
-stores no sampled values.
-
-The result is evidence, not a verdict. Grade **A** is a complete confirmed key
-with no orphan rows, **B** is a bounded sample with no missing values, **C** is
-too little data or an inconclusive query, and **D** found missing values or a
-low-information column. Shallow profiling never verifies or approves an edge:
-it may suggest a new `profiled` candidate, but only **Check join** and a person's
-**Approve** change trust.
-
-Some samples cannot settle a join. When sampling was truncated or saw too few
-distinct values, a suitable pair gets its own **Run full check** button with a
-row estimate, reason and expiry. That check counts child rows with no parent
-match and can scan the whole child column. Nothing runs it until a person clicks
-that one button; the short-lived confirmation is bound to this data source and
-column pair, expires, and works once. The same limits apply through MCP, where
-the server-issued `probeId` must be passed explicitly in `confirm`.
-
-Profiling is read-only and does not erase previous trust decisions. Use
-**Withdraw approval** or report a failed trace step when the observed values
-show that an already trusted join is wrong.
-
-## Sharing a graph
-
-The **Share** page moves a whole graph — the joins of one data source — to another
-machine as a single JSON file. It carries no passwords,
-connection details or result rows, so it is safe to paste into a ticket. The
-second card on the same page moves the data-source list instead, and that file is
-a different thing: see [Sharing data sources](#sharing-data-sources).
-
-- **Export a bundle** downloads that JSON. The count line tells you how many
-  joins went in.
-- To import, press **Choose a file…** and pick the bundle someone sent. Then press
-  **Preview changes** first. Nothing is written at this step. The preview shows the
-  bundle fingerprint (a short hash of its endpoints, so you can tell whether it
-  describes the same set of tables), joins whose condition differs from the local
-  one, and endpoints that are not in your local cache. Conflicts are reported and
-  never overwritten; unknown endpoints are a hint to check, not proof that a table
-  is gone.
-- **Trust is not imported.** A bundle carries joins, not approvals,
-  verification results, observations or measurements. Every join that is actually
-  added arrives as a **candidate** with source `imported`. The receiver must run
-  **Check join** against its own live catalog and a local person must **Approve**
-  it before a trace follows it. There is no "trust the sender" option.
-- **Refresh directory** refreshes the cached table/column catalog. It is the only
-  action here that opens a connection, and it reads metadata only — never row
-  data. It reads exactly the tables the chosen bundle mentions, not "the first
-  five hundred", and tries the case variants an engine may insist on. Three
-  outcomes are reported apart: tables read, tables that really are gone, and
-  tables it never got to (timed out or failed) — a table it never reached is
-  *unknown*, not missing. A refresh gives up after 5 seconds on one table and 60 seconds on the
-  whole run; both numbers are editable on the Tools page (they are saved to
-  `settings.json`, so they survive a restart). It also reports how long the reads
-  took — p50, p95 and the slowest table — which is what you look at the first
-  time you point it at a real database instead of guessing. The cache is also
-  filled as you browse tables and relations
-  elsewhere, and each table keeps its own read time, so a partial read cannot
-  make an old table look fresh. A cache older than seven days is treated as
-  stale metadata: the preview remains usable and the old cache is reported as a
-  hint. It never silently changes an edge's status.
-- **Schema** can be named next to the refresh button; leave it blank to use the
-  schema the data source is configured with. The directory is cached per schema,
-  and the preview looks in the configured schema first, then in any other schema
-  cached for that source. Refresh can name any cached schema; it does not rewrite
-  the data source's configured schema.
-- **Import for real** applies the previewed plan atomically under a lock: it
-  re-reads the current graph first, so a change between preview and import is
-  detected and you are asked to preview again. Every join imported this way gets
-  source `imported` and status `candidate`.
-- If the bundle was not what you wanted, **Undo this import** removes exactly the
-  joins that import added and leaves everything else alone.
-
-## Sharing data sources
-
-The second card on the **Share** page moves the data-source list itself — the
+The **Share** page moves the data-source list itself — the
 hosts, ports, database names and read-only flags, together with the passwords
 this machine has saved. Those passwords travel **in the clear**: no passphrase is
 typed and no section of the file is sealed. Treat the file the way you would treat
@@ -664,8 +548,9 @@ HTTP endpoint already shares the same live registry with MCP clients at runtime;
 file copies the settings to another machine.
 
 - **Export the list** downloads a `dsh-db-mcp/datasources` JSON file with its own
-  fingerprint. The fingerprint covers the endpoints and accounts, not the graph
-  edges, so a graph bundle cannot be mistaken for a datasource bundle. Each source
+  fingerprint. The fingerprint covers the endpoints and accounts, so a file
+  whose list was edited after export is shown as a different set of endpoints
+  in the preview. Each source
   carries its saved password on its own entry; one whose saved password no longer
   decrypts on this machine simply has none to give, and the file still lists the
   rest. Tick the sources under **Or tick the ones this file should carry** first

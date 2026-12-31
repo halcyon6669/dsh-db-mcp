@@ -175,9 +175,10 @@ common accident; it is not a boundary against a program running as the same user
 which can edit `settings.json` itself.
 
 Changing the switch rewrites `settings.json`, and it touches only the field it owns:
-the row limits, the text policy, the trace thresholds, the catalog refresh numbers and
-any key this release does not know about all stay as they were. Turning writes on is
-not a reset to defaults.
+the row limits, the text policy, the statement timeout, the connection limits, the
+audit settings and any key this release does not know about all stay as they were.
+The retired `cost`, `profiling` and `catalog` sections are dropped on the next write.
+Turning writes on is not a reset to defaults.
 
 ## Connecting a client
 
@@ -339,7 +340,7 @@ is not the only thing standing in the way:
 
 | Not available | Why |
 | --- | --- |
-| the tool switches (**Tools** tab) | they trim what the DSH agent sees; nothing else reads them. Row limits, the long-text policy and the cost budget stay |
+| the tool switches (**Tools** tab) | they trim what the DSH agent sees; nothing else reads them. Row limits, the long-text policy and the connection limits stay |
 | the session **scope** card | it keys off a DSH conversation id |
 | starting the shared HTTP endpoint | the plugin starts that for its own agent; standalone there is no long-lived process to host it |
 | writing an **http** client entry | same reason — only the launcher-based stdio entry is written |
@@ -351,7 +352,7 @@ had the button would have got. The settings refusal happens before anything is w
 so a DSH install sharing the directory finds its file untouched.
 
 The **Tools** tab is still there, because the row limits, the long-text policy and the
-cost budget are read by the Python server and apply to every client — only the
+connection limits are read by the Python server and apply to every client — only the
 enable/disable switch is missing:
 
 ![The Tools tab without DSH](../asset/ui-tools.png)
@@ -438,8 +439,8 @@ The same install and the same commands work on all three. What differs:
 ## Not in the command line
 
 Deliberately left to the panel `ui` opens: everything about data sources — adding,
-importing, testing, editing, deleting, and every permission change — plus the relation
-graph, the trace tools, the per-conversation limit (which keys off a DSH
-conversation id, so it means nothing outside DSH), the tool switches (they trim what
-the DSH agent sees), and the HTTP endpoint — neither the CLI nor the standalone page
-opens a listening port other than the page's own, and that one only on loopback.
+importing, testing, editing, deleting, and every permission change — plus the
+per-conversation limit (which keys off a DSH conversation id, so it means nothing
+outside DSH), the tool switches (they trim what the DSH agent sees), and the HTTP
+endpoint — neither the CLI nor the standalone page opens a listening port other than
+the page's own, and that one only on loopback.

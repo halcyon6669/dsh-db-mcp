@@ -1,9 +1,9 @@
 """Does a bare `engines.connect` give up on a socket that never answers?
 
-The refresh watchdog is a second layer, so a probe that goes through
-`bundle_cli.refresh_with_watchdog` cannot tell whether the *driver* was bounded
-or the watchdog simply cut the run short. This probe removes the watchdog: it
-calls `engines.connect` once, with a two-second deadline, against a TCP server
+A watchful wrapper is a second layer, so a probe that goes through one cannot
+tell whether the *driver* was bounded or the wrapper simply cut the run short.
+This probe calls `engines.connect` directly, once, with a two-second deadline,
+against a TCP server
 that accepts and then says nothing. Every socket engine must fail on its own
 within roughly that deadline, and the error must carry the hint that names the
 setting.

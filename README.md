@@ -28,9 +28,9 @@ already knows, saved passwords included, and skip typing anything.
   run by hand: the panel finds an interpreter, builds `.venv` and installs the driver
   packages from **Runtime → Install / repair dependencies**.
 - **Do not start over when you come back.** The panel reopens on the tab you left, with
-  the search box, the Trace inputs and a half-typed new source still filled, and the last
-  walk or relation graph still on screen — positions and drafts live in the browser, never
-  passwords, and the rows of a result stay in memory instead of being written down.
+  the search box and a half-typed new source still filled — positions and drafts live in
+  the browser, never passwords, and the rows of a result stay in memory instead of being
+  written down.
 
 ## How it works, on one page
 
@@ -47,8 +47,8 @@ the ones that are not. Below it, a row per source: engine badge, the read-only /
 writable switch (`DDL` appears once writes are on), the target, the banner the last
 probe came back with, and the **identifier every tool call needs**, one click to copy. A
 failed probe stays inline with its full error and a copy button. The tab strip above runs
-from **New source** and **Import from DBeaver** through runtime diagnostics, tools and
-the audit log to the relation graph, trace, SQL and share. The card at the
+from **New source** and **Import from DBeaver** through clients, runtime diagnostics,
+tools and the audit log to SQL and share. The card at the
 bottom says which sessions are limited to which sources. (The panel follows the UI
 language; this capture is the Chinese one.)
 
@@ -160,16 +160,6 @@ for real before you commit the source.
 | `mcp__db__list_datasources` | registered sources: id, kind, target, read-only |
 | `mcp__db__list_tables` | tables and views of a source, across every schema the account can read |
 | `mcp__db__describe_table` | columns, types, nullability, primary key, plus indexes, comments and a size estimate |
-| `mcp__db__list_edges` | the relation graph: what joins what, with each edge's status and counts |
-| `mcp__db__propose_relation` | record a join the catalog does not declare |
-| `mcp__db__verify_relation` | check a candidate's columns, comparable types and single-column unique target against the live catalog |
-| `mcp__db__discover_relations` | import the declared foreign keys into the graph |
-| `mcp__db__mine_relations` | mine joins out of the statements already in the audit log |
-| `mcp__db__profile_relations` | rank column pairs and sample/bounded-check values for join evidence; full probes require an explicit `probeId` confirmation and never change trust |
-| `mcp__db__trace_by_key` | find where a value lives and which approved or declared joins carry it across tables |
-| `mcp__db__feedback_relation` | report a failed join: withdraw trust, mark it stale or reject it |
-| `mcp__db__set_relation_condition` | attach the extra predicate a join needs to be true |
-| `mcp__db__delete_edge` | remove one edge from the graph for good |
 | `mcp__db__sample_rows` | a few rows of a table |
 | `mcp__db__execute_sql` | execute one statement — a query, or a write when that is allowed |
 | `mcp__db__execute_sql_many` | the same statement on several sources at once: one answer per source, plus a merged table |
@@ -181,8 +171,8 @@ for real before you commit the source.
 `datasource` is required as soon as more than one source is configured: there is no
 default source any more, so a call that names none is refused and the agent asks you
 which one to use. With exactly one source it can be omitted.
-Queries mostly run **in the conversation**: the agent reads the catalog, the graph and
-your rows there and answers there, and the panel is for managing connections. The one
+Queries mostly run **in the conversation**: the agent reads the catalog and your rows
+there and answers there, and the panel is for managing connections. The one
 page that runs a statement you wrote is the **SQL** tab, and it stays a page rather
 than becoming a console: you tick the sources it may touch, the statement goes to one
 route, and that route hands it to `execute_sql_many` — the same tool the agent calls.
@@ -195,82 +185,6 @@ smaller tool list in the model's context. The same tab picks how long text cells
 are rendered into the model: `Auto` keeps a head/tail fragment of cells longer than
 200 characters, `Full` returns them untouched. Rows are never discarded, only the
 text the model sees is bounded.
-
-## The relation graph
-
-The catalog knows the foreign keys someone declared. Real databases often do not
-declare them, or declare them somewhere a login cannot read — so "what joins what"
-is kept as a graph you can correct. `discover_relations` imports the declared keys as
-walkable `declared` edges. `mine_relations` extracts suggestions from audited SQL with
-SQLGlot, and `propose_relation` records a model-found join as a `candidate`; neither
-grants trust. `verify_relation` checks a candidate against the live catalog — both
-columns exist, their types are comparable, and the target is a single-column primary
-or unique key — and records the result as `verified` or `stale`. Only a human can
-approve a verified edge in the review panel. `trace_by_key` walks only `approved` and
-`declared` edges, so a suggestion never silently becomes a fact. Runtime traces record
-their own bounded observations; client-supplied counts cannot manufacture trust, and
-`feedback_relation` can only withdraw it.
-
-The **Relations** tab shows that graph per data source: the join path, a status chip
-(`candidate`, `verified`, `approved`, `declared`, `stale` or `rejected`), where the
-edge came from, provenance and verification evidence, whether the target column is
-indexed, and scan cost. A human can approve a verified candidate, reject it with a
-reason, revoke an approval or edit its condition. A stale edge shows why it failed so
-it can be fixed and checked again; a rejected edge stays on the blacklist until an
-explicit new proposal. Editing a condition or server-detected schema failure withdraws
-approval, so the edge needs a fresh human decision. Two buttons fill the graph:
-**Import foreign keys** reads the catalog, **Mine the log** reads the statements
-already audited. The scan-cost card sets the slow-step cut-off, timing window and
-large-table threshold that guard expensive scans; these numbers never award trust.
-
-The **Trace** tab takes one value and shows the walk across approved and declared joins: each step's table, condition,
-row count, how long it took, a few sample cells, and the edge that carried it there.
-Steps where the chain broke, was capped, or produced a warning are marked as such,
-and a failing step can be reported as too many (with a reason), missing or unrelated —
-which withdraws trust in the edge behind it. Positive runtime hits are recorded as
-observations, not as structural proof or approval. The walk is read as a **graph**: one column per
-depth, left to right, one box per table the walk reached, and every join drawn as a
-line labelled with the pair of columns it compares — so the shape of the walk is the
-whole view instead of a picture next to a list. Clicking a box reads that step
-underneath it: the values it was bound to, its rows with the bound column
-highlighted, and the ✓/✗ judgement for the join that carried it there. The rows
-arrive open — a few cells per row, enough to check the step — and **Fold** puts
-them away again. Each lane is
-laid out by where its parents sat in the lane to the left, so no two joins cross. A
-table the walk already read is not drawn again — its rows came from upstream, and a
-second box would only repeat them. A value that lives in several places offers those
-places as starting chips. A join whose
-target column has no index and whose table looks large is not run: that step comes
-back asking whether to scan the whole table, and every refused step is listed together
-with a checkbox each, so one answer covers them all — the smallest table is ticked for
-you, and only what you tick is run (`confirm_slow` names those joins). A scan that
-hits the statement timeout comes back marked unfinished instead of empty. The Trace
-page accepts no SQL of its own; its statements come from the graph and
-are bound server-side. The **SQL** tab is the one place a statement is yours — see
-[the reference's multi-source section](docs/reference.md#multi-source-runs) for what
-that call does with it.
-
-## The skill it ships
-
-A datasource with no declared foreign keys is the case this plugin exists for, and also
-the one an agent gets wrong most often: `discover_relations` imports nothing,
-`trace_by_key` has nothing to walk, and the obvious next move — guessing joins from
-column names — produces a graph that answers a different question.
-
-So the package ships a skill for it, **`db-relations-from-code`**, in `skills/`. It is
-the reading list: find the joins in the application (MyBatis mappings, JPA entities,
-hand-written DAOs, a `WHERE a.x = b.y`), prove each candidate against the data with an
-orphan count before proposing it, qualify both ends so a duplicate table name cannot
-resolve to the wrong schema, then call `verify_relation` and give the human reviewer
-the evidence needed to approve the verified edge in the relation panel. It also
-explains how failing traces withdraw trust instead of confirming joins.
-
-Installing the plugin is all it takes — no second copy to keep in sync. The body stays
-in this package and is read from there on every invocation, and a copy you keep yourself
-under `.dsh/skills` or `.agents/skills` outranks it, so an edited copy is the one that
-wins. On a host without a skill registry (the standalone `dsh-db-mcp ui`, a bare MCP
-client) the provider is simply not registered and everything else still works. See
-[the reference](docs/reference.md#the-bundled-skill) for the provider contract.
 
 ## Safety
 
@@ -299,16 +213,15 @@ client) the provider is simply not registered and everything else still works. S
   the exception to "the panel builds the statements for you": you paste one statement,
   tick the sources it may run on, and the single route behind the page hands it to
   `execute_sql_many` — the tool the agent uses, with the same switches, row caps and
-  audit. Nothing here is a second, looser SQL path. The Trace page still
-  runs no SQL of its own: its statements are built from the graph and bound
-  server-side. The structure browser only forwards `list_tables` and `describe_table`.
+  audit. Nothing here is a second, looser SQL path. The structure browser only forwards
+  `list_tables` and `describe_table`.
 
 ## Documentation
 
 | Document | Contents |
 | -------- | -------- |
 | [CHANGELOG.md](CHANGELOG.md) | Every release and what it changed — one dated section per version, plus what is on `main` but not yet published |
-| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, the structure browser, the eleven tabs, sharing a graph and the data-source list |
+| [docs/guide.md](docs/guide.md) | Panel walkthrough: install, connection strings, importing, groups, the structure browser, the nine tabs and sharing the data-source list |
 | [docs/safety.md](docs/safety.md) | The three gates, the DDL switch, what still applies to an outside client, and what an exported list carries |
 | [docs/clients.md](docs/clients.md) | The HTTP endpoint, wiring other clients, the tools list |
 | [docs/cli.md](docs/cli.md) | The `dsh-db-mcp` command line — `setup`, `ui`, `mcp`, `client-config` — and the page `ui` opens, which is where sources are managed |

@@ -3,20 +3,18 @@
 -- =====================================================================
 -- dsh-db-mcp sample data for openGauss / GaussDB
 -- =====================================================================
--- Four schemas, each covering a different relation-graph scenario:
+-- Four schemas, each covering a different set of table shapes:
 --
 --   sales   declared foreign keys, a multi-hop chain, a self reference,
 --           a many-to-many junction, unique business keys
---   ops     no declared keys at all: joins that exist only in practice,
---           so they have to be proposed by hand or mined out of the log
+--   ops     no declared keys at all: joins that exist only in practice
 --   public  awkward shapes: a cycle, values that point at nothing, one
---           parent with hundreds of children, and a view that must be
---           ignored by relation discovery
+--           parent with hundreds of children, and a view
 --   archive the same table names a second time, so a bare name is ambiguous
 --           and a qualified one has to resolve to different data
 --
 -- Ids are explicit rather than generated so the scenarios are reproducible
--- and so the values noted below are the ones worth pasting into trace_by_key.
+-- and the values noted below can be referenced directly.
 -- =====================================================================
 
 drop schema if exists sales cascade;

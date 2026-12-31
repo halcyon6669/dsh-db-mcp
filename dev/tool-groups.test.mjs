@@ -21,7 +21,7 @@ function check(name, condition, detail) {
 
 const tool = (name, enabled = true) => ({ name, full: `mcp__db__${name}`, enabled })
 
-/* ---------------------------------------------- the real seventeen, by name */
+/* ------------------------------------------------- the real ten, by name */
 
 // The names the bridge publishes today. Copying them here rather than importing
 // them keeps this file runnable without a Python child, and a rename shows up as
@@ -31,14 +31,6 @@ const PUBLISHED = [
   'list_datasources',
   'list_tables',
   'describe_table',
-  'list_edges',
-  'propose_relation',
-  'discover_relations',
-  'mine_relations',
-  'feedback_relation',
-  'set_relation_condition',
-  'delete_edge',
-  'trace_by_key',
   'sample_rows',
   'execute_sql',
   'execute_sql_many',
@@ -93,14 +85,6 @@ const PUBLISHED = [
   const other = groups.find((group) => group.id === 'other')
   check('an ungrouped tool is kept, not dropped', Boolean(other) && other.tools.includes('vacuum_analyse'))
   check('the leftover bucket comes last', groups[groups.length - 1].id === 'other', groups.map((group) => group.id).join(','))
-}
-
-{
-  // A group that names a tool this server does not have: the row is simply not
-  // there, and the other tools in the group still show.
-  const groups = groupTools([tool('propose_relation')])
-  const graph = groups.find((group) => group.id === 'graph')
-  check('a group survives its missing members', Boolean(graph) && graph.total === 1, JSON.stringify(graph))
 }
 
 {

@@ -1,9 +1,8 @@
 """Refuse to run a suite against a runtime directory someone actually uses.
 
 The bug this guards against: every suite here sets `DB_MCP_RUNTIME` to its own
-temporary directory, but a few things read the ambient value instead — most
-importantly `bundle_cli.test.py`, which looks for the plugin's virtual
-environment under it. Running `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test` by hand
+temporary directory, but a few things read the ambient value instead (for
+example the plugin's virtual environment path). Running `DB_MCP_RUNTIME=~/.dsh/db-mcp npm test` by hand
 therefore let the suites write into the registry a person is really using. It
 happened once (an allow-write run against the real directory), which is why this
 check exists rather than a comment asking people to be careful.

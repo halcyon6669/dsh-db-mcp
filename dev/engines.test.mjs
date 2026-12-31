@@ -28,18 +28,10 @@ const testFiles = [
   join(packageDir, 'dev', 'engines.test.py'),
   join(packageDir, 'dev', 'aggregate.test.py'),
   join(packageDir, 'dev', 'writes.test.py'),
-  join(packageDir, 'dev', 'relations.test.py'),
-  join(packageDir, 'dev', 'profiling.test.py'),
-  join(packageDir, 'dev', 'trace.test.py'),
-  join(packageDir, 'dev', 'mining.test.py'),
   join(packageDir, 'dev', 'secretbox.test.py'),
   join(packageDir, 'dev', 'audit.test.py'),
   join(packageDir, 'dev', 'main.test.py'),
-  join(packageDir, 'dev', 'bundle.test.py'),
-  join(packageDir, 'dev', 'bundle_cli.test.py'),
   join(packageDir, 'dev', 'store.test.py'),
-  join(packageDir, 'dev', 'catalog.test.py'),
-  join(packageDir, 'dev', 'upgrade.test.py'),
   // Last, and deliberately so: it is the suite that proves every other one
   // refuses a real runtime directory, so a broken guard shows up as its own
   // failure rather than as a mystery in whichever suite ran first.

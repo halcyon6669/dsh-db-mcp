@@ -623,10 +623,10 @@ def table_schemas(profile: dict, connection, table: str) -> list[str]:
     A datasource pointed at a whole server can hold the same table name in
     several schemas: openGauss ships `dbe_perf` and `db4ai` next to the user's
     own work, and a warehouse often keeps an `archive` copy beside the live one.
-    The relation graph stores a bare table name, so every read of one table has
-    to ask the catalogue where it lives — otherwise the statement goes to
+    A caller passes a bare table name, so every read of one table has to ask
+    the catalogue where it lives — otherwise the statement goes to
     `search_path`, which is `public` for a fresh session, and a table in `sales`
-    comes back as "table not found" while the graph insists it exists.
+    comes back as "table not found".
 
     One candidate is an answer; two are a question (see `ambiguous_schema`).
     """
@@ -659,7 +659,7 @@ def table_schema(profile: dict, connection, table: str) -> str | None:
 
     The tolerant form of `table_schemas`: it answers only when exactly one schema
     holds the name. Callers that can ask the user (the tools) use
-    `pick_schema` instead; the tracing probes cannot ask, so an ambiguous name
+    `pick_schema` instead; internal probes cannot ask, so an ambiguous name
     keeps the old behaviour of falling back to the profile's schema.
     """
     candidates = table_schemas(profile, connection, table)
@@ -674,7 +674,7 @@ def pick_schema(profile: dict, connection, table: str, schema: str | None = None
     profile's pinned schema, then the catalogue. Two candidates and no answer is a
     `user_error` naming both: asking is cheaper than reading the wrong table.
     `ask=False` is for internal probes, which must degrade to the old fallback
-    instead of failing a whole walk.
+    instead of failing the call.
     """
     _, prefixed = split_qualified(table, schema)
     chosen = prefixed or schema or (profile.get("config") or {}).get("schema") or None
@@ -685,43 +685,6 @@ def pick_schema(profile: dict, connection, table: str, schema: str | None = None
         return candidates[0]
     if len(candidates) > 1 and ask:
         raise ambiguous_schema(table, candidates, schema_sizes(profile, connection, candidates))
-    return None
-
-
-def scan_schema(profile: dict, connection, schema: str | None) -> str | None:
-    """Which schema a whole-schema read (foreign keys) must use.
-
-    The same rule as `pick_schema`, one level up: a named or pinned schema wins,
-    a source with exactly one schema holding tables answers itself, and a source
-    with several asks. Before this, the read quietly defaulted to `public` and
-    every foreign key of every other schema was silently absent from the graph.
-    """
-    kind = profile.get("kind")
-    config = profile.get("config") or {}
-    chosen = schema or config.get("schema") or None
-    if chosen:
-        return chosen
-    if kind == "sqlite":
-        return None
-    if kind == "oracle":
-        # Oracle has no schema list to offer: the owner is the user.
-        return None
-    if kind == "mysql":
-        database = config.get("database")
-        return str(database) if database else None
-    if kind not in PG_LIKE:
-        return None
-    candidates = user_schemas(profile, connection)
-    if len(candidates) == 1:
-        return candidates[0]
-    if len(candidates) > 1:
-        listed = _listed_with_sizes(candidates, schema_sizes(profile, connection, candidates))
-        raise DbError(
-            "user_error",
-            f"this call did not name a schema, and {len(candidates)} schemas hold tables: {listed}",
-            f"ask which schema to read the foreign keys from, then pass it as 'schema'; "
-            f"configured: {listed}",
-        )
     return None
 
 
@@ -770,12 +733,12 @@ def _limit_clause(kind: str, limit: int) -> str:
 def _connect_timeout_seconds(timeout_ms: int | None) -> int:
     """Driver connect timeouts are whole seconds; never pass 0 (that means 'forever').
 
-    The value comes from the single source in `catalog-limits.json` (overridable
+    The value comes from the single source in `connection-limits.json` (overridable
     in settings.json). Callers that do not care pass None, which uses the default.
     """
     if timeout_ms is None:
         try:
-            timeout_ms = store.catalog_limits().get("connectTimeoutMs")
+            timeout_ms = store.connection_limits().get("connectTimeoutMs")
         except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
             timeout_ms = None
     try:
@@ -794,7 +757,7 @@ def _connect_timeout_hint(seconds: int) -> str:
     """
     return (
         f"连接超时（{seconds} 秒），可在设置里调整 / "
-        f"connection timed out after {seconds}s; raise catalog.connectTimeoutMs in settings"
+        f"connection timed out after {seconds}s; raise connection.connectTimeoutMs in settings"
     )
 
 
@@ -873,8 +836,8 @@ def _prune_abandoned_locked() -> int:
 def _unfinished_for(datasource: str | None) -> int:
     """How many abandoned attempts this datasource already has outstanding.
 
-    The persisted trail is the authority, so a `bundle_cli.py` child and the MCP
-    server count against the same per-source budget. The in-process registry is the
+    The persisted trail is the authority, so every MCP server process counts
+    against the same per-source budget. The in-process registry is the
     fallback for the case where the runtime directory is unreadable — a cap must
     never be the reason a connect fails with a filesystem error.
     """
@@ -899,7 +862,7 @@ _cooldown_lock = threading.Lock()
 def _cooldown_seconds() -> float:
     """How long a timed-out datasource is remembered as unreachable, in seconds."""
     try:
-        milliseconds = store.catalog_limits().get("connectCooldownMs")
+        milliseconds = store.connection_limits().get("connectCooldownMs")
     except Exception:  # noqa: BLE001 - a broken settings file must not block a connect
         milliseconds = None
     try:
@@ -2286,11 +2249,11 @@ def list_tables(
 
 
 # --------------------------------------------------------------------------- #
-# relations, indexes, comments and size
+# indexes, comments and size
 #
-# `describe_table` answers "what is in this table". These helpers answer the four
-# follow-up questions a model has before it writes a join: what does it point at,
-# how is it indexed, what does the team call it, and roughly how big is it. Each
+# `describe_table` answers "what is in this table". These helpers answer the
+# follow-up questions a model has before it writes a query: how is it indexed,
+# what does the team call it, and roughly how big is it. Each
 # one returns [] or None when the engine or the permissions cannot answer, so a
 # missing comment never fails a describe call.
 
@@ -2327,14 +2290,6 @@ def _index_columns(definition: str) -> list[str]:
     return [part.strip().strip('"') for part in parts if part.strip()]
 
 
-def _sqlite_foreign_keys(cursor, table: str) -> list[dict]:
-    cursor.execute(f"PRAGMA foreign_key_list({_quote('sqlite', table)})")
-    return [
-        {"column": row[3], "refTable": row[2], "refColumn": row[4], "name": None}
-        for row in cursor.fetchall()
-    ]
-
-
 def _sqlite_indexes(cursor, table: str) -> list[dict]:
     cursor.execute(f"PRAGMA index_list({_quote('sqlite', table)})")
     listing = cursor.fetchall()
@@ -2357,30 +2312,6 @@ def _sqlite_indexes(cursor, table: str) -> list[dict]:
             }
         )
     return indexes
-
-
-def _pg_foreign_keys(cursor, table: str, owner: str) -> list[dict]:
-    # A constraint name only has to be unique within its table, so the join needs
-    # table_name too: otherwise two tables that both call a key `fk_owner` swap
-    # column lists. (Oracle's constraint names are unique per owner, so its
-    # queries join on owner and name alone.)
-    cursor.execute(
-        "select kcu.column_name, ccu.table_name, ccu.column_name, tc.constraint_name "
-        "from information_schema.table_constraints tc "
-        "join information_schema.key_column_usage kcu "
-        "  on kcu.constraint_name = tc.constraint_name and kcu.table_schema = tc.table_schema "
-        "  and kcu.table_name = tc.table_name "
-        "join information_schema.constraint_column_usage ccu "
-        "  on ccu.constraint_name = tc.constraint_name and ccu.table_schema = tc.table_schema "
-        "where tc.constraint_type = 'FOREIGN KEY' "
-        "  and tc.table_name = %s and tc.table_schema = %s "
-        "order by tc.constraint_name, kcu.ordinal_position",
-        (table, owner),
-    )
-    return [
-        {"column": column, "refTable": ref_table, "refColumn": ref_column, "name": name}
-        for column, ref_table, ref_column, name in cursor.fetchall()
-    ]
 
 
 def _pg_indexes(cursor, table: str, owner: str) -> list[dict]:
@@ -2439,20 +2370,6 @@ def _pg_row_estimate(cursor, table: str, owner: str) -> int | None:
         return None
     value = int(row[0])
     return value if value >= 0 else None
-
-
-def _mysql_foreign_keys(cursor, table: str, owner: str) -> list[dict]:
-    cursor.execute(
-        "select column_name, referenced_table_name, referenced_column_name, constraint_name "
-        "from information_schema.key_column_usage "
-        "where table_schema = %s and table_name = %s and referenced_table_name is not null "
-        "order by constraint_name, ordinal_position",
-        (owner, table),
-    )
-    return [
-        {"column": column, "refTable": ref_table, "refColumn": ref_column, "name": name}
-        for column, ref_table, ref_column, name in cursor.fetchall()
-    ]
 
 
 def _mysql_indexes(cursor, table: str, owner: str) -> list[dict]:
@@ -2518,24 +2435,6 @@ def _mysql_row_estimate(cursor, table: str, owner: str) -> int | None:
     return int(row[0]) if row and row[0] is not None else None
 
 
-def _oracle_foreign_keys(cursor, table: str, owner: str) -> list[dict]:
-    cursor.execute(
-        "select cc.column_name, rc.table_name, rcc.column_name, c.constraint_name "
-        "from all_constraints c "
-        "join all_cons_columns cc on cc.owner = c.owner and cc.constraint_name = c.constraint_name "
-        "join all_constraints rc on rc.owner = c.r_owner and rc.constraint_name = c.r_constraint_name "
-        "join all_cons_columns rcc on rcc.owner = rc.owner and rcc.constraint_name = rc.constraint_name "
-        "  and rcc.position = cc.position "
-        "where c.constraint_type = 'R' and c.owner = :1 and c.table_name = :2 "
-        "order by c.constraint_name, cc.position",
-        [owner, table],
-    )
-    return [
-        {"column": column, "refTable": ref_table, "refColumn": ref_column, "name": name}
-        for column, ref_table, ref_column, name in cursor.fetchall()
-    ]
-
-
 def _oracle_indexes(cursor, table: str, owner: str) -> list[dict]:
     cursor.execute(
         "select i.index_name, i.uniqueness, c.column_name, i.status, i.index_type, i.visibility "
@@ -2564,17 +2463,6 @@ def _oracle_indexes(cursor, table: str, owner: str) -> list[dict]:
     for entry in grouped.values():
         entry["complete"] = bool(entry["columns"]) and not entry["expression"]
     return list(grouped.values())
-
-
-def usable_index(index: dict) -> bool:
-    """Whether an index is a whole, enabled, non-partial key on plain columns."""
-    return (
-        bool(index)
-        and index.get("complete", True) is True
-        and index.get("enabled", True) is True
-        and not index.get("partial", False)
-        and not index.get("expression", False)
-    )
 
 
 def _oracle_comments(cursor, table: str, owner: str) -> tuple[str | None, dict[str, str]]:
@@ -2607,9 +2495,6 @@ def _describe_extras(kind: str, cursor, table: str, owner: str | None) -> dict:
     `information_schema`, a catalog view a GaussDB build does not carry) leaves
     that field empty and the describe call still succeeds.
     """
-    # Foreign keys are deliberately absent: the relation graph is the one place
-    # that answers "what joins what" (see `relations.py`), so a describe call
-    # cannot offer a second, weaker answer that the walker would not use.
     extras = {"indexes": [], "comment": None, "rowEstimate": None}
     if kind == "sqlite":
         pairs = (("indexes", lambda: _sqlite_indexes(cursor, table)),)
@@ -2830,465 +2715,6 @@ def describe_table(profile: dict, connection, table: str, schema: str | None,
         "rowEstimate": extras["rowEstimate"],
     }
 
-
-# --------------------------------------------------------------------------- #
-# relations
-
-
-def column_cost(profile: dict, connection, table: str, column: str, schema: str | None = None) -> dict:
-    """What searching one column costs: is it indexed, and how big is its table.
-
-    `indexed` means the column can lead a lookup. Only the first column of an
-    index serves a value match, so a column buried inside a composite index does
-    not count — treating it as indexed is how a "fast" plan turns into a scan.
-
-    `rowEstimate` is the planner's number, never a count(*): the whole point of
-    the figure is to avoid paying for the scan it warns about. Either side may be
-    None when the catalog cannot answer, and the caller treats None as "unknown"
-    rather than "fine".
-    """
-    try:
-        info = describe_table(profile, connection, *split_qualified(table, schema), ask=False)
-    except DbError:
-        return {"indexed": None, "rowEstimate": None}
-    estimate = info.get("rowEstimate")
-    wanted = str(column or "").strip().casefold()
-    if not wanted:
-        return {"indexed": None, "rowEstimate": estimate}
-    indexed = wanted in [str(name).casefold() for name in info.get("primaryKey") or []]
-    if not indexed:
-        for index in info.get("indexes") or []:
-            if not usable_index(index):
-                continue
-            columns = [str(part).casefold() for part in index.get("columns") or []]
-            if columns and columns[0] == wanted:
-                indexed = True
-                break
-    return {"indexed": indexed, "rowEstimate": estimate}
-
-
-def indexed_columns(profile: dict, connection, table: str, schema: str | None = None) -> set[str]:
-    """The columns of one table that an index (or the primary key) can serve.
-
-    Probing an unindexed column for a value turns a lookup into a table scan, and
-    entry-point detection does it on several candidate columns at once. Knowing
-    which ones are indexed keeps that cheap.
-    """
-    try:
-        info = describe_table(profile, connection, *split_qualified(table, schema), ask=False)
-    except DbError:
-        return set()
-    covered: set[str] = {name for name in (info.get("primaryKey") or [])}
-    for index in info.get("indexes") or []:
-        if not usable_index(index):
-            continue
-        for name in index.get("columns") or []:
-            covered.add(name)
-    return {name for name in covered if name}
-
-
-def _relations_sql(kind: str) -> tuple[str, bool]:
-    """One query that lists every foreign key in a schema.
-
-    Returns the statement and whether it takes the owner as a parameter. Doing it
-    in one round trip matters: the model asks this before writing joins, and a
-    per-table loop turns one tool call into a hundred.
-
-    The statement selects both schemas as well as both table names, because the
-    schema is what tells two joins apart. A warehouse that keeps `archive` beside
-    the live `sales` has `sales_order.customer_id -> customer.id` twice — once in
-    each — and a row that carries only bare names makes them look like one join.
-    The relation graph keys an edge by its endpoints, so dropping the schema here
-    is what used to collapse the pair into a single edge (see `relations.edge_id`).
-    """
-    if kind == "sqlite":
-        return "", False
-    if kind in PG_LIKE:
-        return (
-            "select tc.table_schema, tc.table_name, kcu.column_name, "
-            "ccu.table_schema, ccu.table_name, ccu.column_name, tc.constraint_name "
-            "from information_schema.table_constraints tc "
-            "join information_schema.key_column_usage kcu "
-            "  on kcu.constraint_name = tc.constraint_name and kcu.table_schema = tc.table_schema "
-            "  and kcu.table_name = tc.table_name "
-            "join information_schema.constraint_column_usage ccu "
-            "  on ccu.constraint_name = tc.constraint_name and ccu.table_schema = tc.table_schema "
-            "where tc.constraint_type = 'FOREIGN KEY' and tc.table_schema = %s "
-            "order by tc.table_name, tc.constraint_name, kcu.ordinal_position",
-            True,
-        )
-    if kind == "mysql":
-        return (
-            "select table_schema, table_name, column_name, "
-            "referenced_table_schema, referenced_table_name, referenced_column_name, constraint_name "
-            "from information_schema.key_column_usage "
-            "where table_schema = %s and referenced_table_name is not null "
-            "order by table_name, constraint_name, ordinal_position",
-            True,
-        )
-    if kind == "oracle":
-        # `all_constraints` covers Oracle's own catalogue tables too, and those
-        # carry dozens of internal foreign keys. Join `all_objects` to keep only
-        # the tables the user created.
-        return (
-            "select c.owner, c.table_name, cc.column_name, "
-            "c.r_owner, rc.table_name, rcc.column_name, c.constraint_name "
-            "from all_constraints c "
-            "join all_cons_columns cc on cc.owner = c.owner and cc.constraint_name = c.constraint_name "
-            "join all_constraints rc on rc.owner = c.r_owner and rc.constraint_name = c.r_constraint_name "
-            "join all_cons_columns rcc on rcc.owner = rc.owner and rcc.constraint_name = rc.constraint_name "
-            "  and rcc.position = cc.position "
-            "join all_objects o on o.owner = c.owner and o.object_name = c.table_name "
-            "  and o.object_type = 'TABLE' and o.oracle_maintained = 'N' "
-            "where c.constraint_type = 'R' and c.owner = :1 "
-            "order by c.table_name, c.constraint_name, cc.position",
-            True,
-        )
-    return "", False
-
-
-def list_relations(profile: dict, connection, schema: str | None, limit: int = 500,
-                   ask: bool = True) -> dict:
-    """Every foreign key in one schema, as flat rows ready to become joins.
-
-    Internal: the relation graph (`relations.discover`) calls this to import what
-    the catalog declares. It is deliberately not an MCP tool — the graph is the
-    single answer to "what joins what", and two answers invite the model to pick
-    the one that is not there.
-    """
-    kind = profile.get("kind")
-    config = profile.get("config") or {}
-    # The statement below reads exactly one schema, so an unnamed schema used to
-    # fall back to `public` and every key of every other schema went missing.
-    # `scan_schema` asks instead (see the note there); a source with one schema
-    # answers itself.
-    if ask:
-        effective = scan_schema(profile, connection, schema)
-    else:
-        effective = schema or config.get("schema") or None
-    owner = effective or (config.get("database") if kind == "mysql" else "public")
-    if kind == "oracle":
-        owner = (effective or config.get("user") or "").upper() or None
-    relations: list[dict] = []
-    cursor = connection.cursor()
-    try:
-        if kind == "sqlite":
-            # SQLite has no catalog-wide foreign-key view: walk the tables.
-            cursor.execute(
-                "select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"
-            )
-            names = [row[0] for row in cursor.fetchall()]
-            for name in names:
-                for entry in _sqlite_foreign_keys(cursor, name):
-                    relations.append({"table": name, **entry})
-        else:
-            statement, takes_owner = _relations_sql(kind)
-            if not statement:
-                raise DbError("user_error", f"unsupported datasource kind: {kind}")
-            cursor.execute(statement, (owner,) if kind in PG_LIKE or kind == "mysql" else [owner])
-            for row in cursor.fetchall():
-                # Both schemas travel with the row. They are not decoration: the
-                # relation graph keys an edge by its endpoints, so a row carrying
-                # only bare names turns `sales.order -> customer` and
-                # `archive.order -> customer` into one edge and silently drops
-                # the second. `effective` is the fallback because SQLite-style
-                # engines and some drivers leave the schema column null.
-                table_schema, table, column, ref_schema, ref_table, ref_column, name = row
-                relations.append(
-                    {
-                        "schema": table_schema or effective,
-                        "table": table,
-                        "column": column,
-                        "refSchema": ref_schema or effective,
-                        "refTable": ref_table,
-                        "refColumn": ref_column,
-                        "name": name,
-                    }
-                )
-    finally:
-        cursor.close()
-    truncated = len(relations) > limit
-    return {
-        "schema": effective,
-        "relations": relations[:limit],
-        "truncated": truncated,
-        "total": len(relations),
-    }
-
-
-# --------------------------------------------------------------------------- #
-# tracing: the three dialect-shaped reads the walker needs
-
-# Column names that usually carry a business key. A value the caller hands over
-# has no declared home, so these are the guesses worth probing — cheap, and
-# wrong only in the sense that they return nothing.
-ENTRY_COLUMN_PATTERNS = ("id", "*_id", "*_no", "code", "*_code", "sn")
-
-_NUMERIC_TYPE_MARKERS = (
-    "int",
-    "serial",
-    "numeric",
-    "decimal",
-    "number",
-    "real",
-    "float",
-    "double",
-    "money",
-)
-_TEXT_TYPE_MARKERS = ("char", "text", "clob", "string", "uuid", "enum", "json")
-_TEMPORAL_TYPE_MARKERS = ("date", "time", "timestamp")
-
-
-def _looks_numeric(text: str) -> bool:
-    """Whether the text reads as a plain number.
-
-    `float()` also accepts `nan` and `inf`, which no id column holds, and it
-    accepts `1e5`, which would turn the string "1e5" into a number the column
-    never stored. Only a plain decimal shape counts.
-    """
-    body = str(text).strip()
-    if not body:
-        return False
-    if body[0] in "+-":
-        body = body[1:]
-    if not body:
-        return False
-    head, _, tail = body.partition(".")
-    return (head.isdigit() or not head) and (not tail or tail.isdigit()) and bool(head or tail)
-
-
-def _looks_temporal(text: str) -> bool:
-    body = str(text).strip()
-    if len(body) < 6:
-        return False
-    return body[:4].isdigit() and ("-" in body or ":" in body)
-
-
-def _type_fits(type_name, value) -> bool:
-    """Whether a column of that type could hold the value the caller passed.
-
-    Probing `created_at` with `A001` costs a scan and teaches nothing, so the
-    obvious mismatches are skipped before a query is built. An unknown type is
-    let through: the database is the better judge, and a wrong guess only costs
-    one empty result.
-    """
-    lowered = str(type_name or "").casefold()
-    if not lowered:
-        return True
-    if any(marker in lowered for marker in _TEMPORAL_TYPE_MARKERS):
-        return _looks_temporal(value)
-    if any(marker in lowered for marker in _NUMERIC_TYPE_MARKERS):
-        return _looks_numeric(value)
-    if any(marker in lowered for marker in _TEXT_TYPE_MARKERS):
-        return True
-    return True
-
-
-def _name_matches(name: str, patterns) -> bool:
-    lowered = str(name).casefold()
-    for pattern in patterns:
-        if pattern.startswith("*"):
-            if lowered.endswith(pattern[1:]):
-                return True
-        elif lowered == pattern:
-            return True
-    return False
-
-
-def entry_candidates(
-    profile: dict,
-    connection,
-    table: str,
-    column: str | None = None,
-    value: str | None = None,
-    known=(),
-    schema: str | None = None,
-    limit: int = 8,
-) -> list[dict]:
-    """Columns of one table that could be where `value` enters.
-
-    A caller that names a column gets exactly that column back, or an error: a
-    typo is worth reporting, not worth working around.
-
-    Otherwise the candidates are the columns a join already points at (`known`,
-    the endpoints of the relation graph) plus the indexed or primary-key columns
-    whose name looks like a key. A declared edge column is probed even when no
-    index covers it — the graph says the join is real, and skipping it would make
-    tracing fail on exactly the schemas somebody bothered to describe.
-    """
-    try:
-        # An ambiguous name here means "this probe could not locate the table":
-        # the caller is a walk that reports what it managed to read, so ask=False
-        # keeps the old fallback instead of failing the whole trace.
-        info = describe_table(profile, connection, table, schema, ask=False)
-    except DbError:
-        return []
-    # Every candidate carries the schema the catalogue actually resolved, so the
-    # caller can read the column it names. A bare table name that exists twice
-    # used to be probed in `public` — where it does not exist — and the empty
-    # candidate list read as "no column held this value".
-    owner = info.get("schema")
-    columns = info.get("columns") or []
-    primary = set(info.get("primaryKey") or [])
-    indexed: set[str] = set(primary)
-    for index in info.get("indexes") or []:
-        indexed.update(name for name in (index.get("columns") or []) if name)
-    if column:
-        for entry in columns:
-            if str(entry["name"]).casefold() == str(column).casefold():
-                return [
-                    {
-                        "table": table,
-                        "schema": owner,
-                        "column": entry["name"],
-                        "reason": "named by the caller",
-                        "indexed": entry["name"] in indexed,
-                        "type": entry.get("type"),
-                    }
-                ]
-        raise DbError(
-            "user_error",
-            f"{table} has no column named {column}",
-            "call describe_table to see the columns of that table",
-        )
-    wanted = {str(name).casefold() for name in known if name}
-    found: list[dict] = []
-    for entry in columns:
-        name = entry["name"]
-        if not _type_fits(entry.get("type"), value):
-            continue
-        if str(name).casefold() in wanted:
-            reason = "an edge of the relation graph points here"
-        elif name in primary:
-            reason = "primary key"
-        elif name in indexed and _name_matches(name, ENTRY_COLUMN_PATTERNS):
-            reason = "indexed, and the name looks like a key"
-        elif name in indexed:
-            reason = "indexed"
-        else:
-            continue
-        found.append(
-            {
-                "table": table,
-                "schema": owner,
-                "column": name,
-                "reason": reason,
-                "indexed": name in indexed,
-                "type": entry.get("type"),
-            }
-        )
-    rank = {
-        "an edge of the relation graph points here": 0,
-        "primary key": 1,
-        "indexed, and the name looks like a key": 2,
-        "indexed": 3,
-    }
-    found.sort(key=lambda item: (rank.get(item["reason"], 9), str(item["column"]).casefold()))
-    return found[: max(1, int(limit))]
-
-
-def fetch_matching(
-    profile: dict,
-    connection,
-    table: str,
-    column: str,
-    values,
-    limit: int,
-    extra_condition: str | None = None,
-    schema: str | None = None,
-) -> dict:
-    """Rows where `column` holds one of `values`, plus the SQL that found them.
-
-    The values never reach the SQL text: they travel as bind parameters, so a
-    value that contains a quote cannot change the statement, and the statement
-    the trace reports is the one that ran. One row past `limit` is fetched so
-    truncation can be reported instead of guessed.
-    """
-    kind = profile.get("kind")
-    wanted = [value for value in values if value is not None]
-    if not wanted:
-        return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
-    table, schema = split_qualified(table, schema)
-    if kind == "oracle":
-        tokens = [f":{index + 1}" for index in range(len(wanted))]
-    elif kind == "sqlite":
-        tokens = ["?"] * len(wanted)
-    else:
-        tokens = ["%s"] * len(wanted)
-    where = f"{_quote(kind, column)} in ({', '.join(tokens)})"
-    if extra_condition:
-        where = f"({where}) and ({extra_condition})"
-    cap = max(1, int(limit)) + 1
-    owner = schema
-    if owner is None and kind in PG_LIKE:
-        owner = table_schema(profile, connection, table)
-    target = qualified(profile, table, exact=True, schema=owner)
-    sql = f"select * from {target} where {where}{_limit_clause(kind, cap)}"
-    if kind == "sqlite":
-        _arm_sqlite_timeout(connection)
-    cursor = connection.cursor()
-    try:
-        cursor.execute(sql, list(wanted))
-        columns, rows, more = _rows(cursor, cap)
-    finally:
-        cursor.close()
-        if kind == "sqlite":
-            _disarm_sqlite_timeout(connection)
-    truncated = bool(more) or len(rows) > limit
-    return {
-        "columns": columns,
-        "rows": rows[: max(1, int(limit))],
-        "truncated": truncated,
-        "sql": sql,
-        "binds": list(wanted),
-    }
-
-
-def bind_value(value, family: str):
-    """Coerce one bind value into a target column's family.
-
-    Char and date values stay text (so a leading-zero business key keeps its
-    zeros); a numeric target gets a real number. A value that cannot be coerced
-    returns None and the caller skips that key with a warning — a bad key must
-    never fail the whole trace or preview.
-    """
-    text = str(value)
-    if family == "number":
-        try:
-            number = float(text)
-        except (TypeError, ValueError):
-            return None
-        return int(number) if number.is_integer() else number
-    return text
-
-
-def column_family(type_name: str | None) -> str:
-    """The binding family a database type belongs to: char / number / date / any.
-
-    Alias and weak matches convert values by family, not by exact type: a
-    business key stored as VARCHAR in one table and NUMBER in another still
-    compares once both sides are the same Python family. `any` means the type is
-    unknown or exotic (JSON, blob) and no conversion is attempted.
-    """
-    text = str(type_name or "").strip().lower()
-    if not text:
-        return "any"
-    if any(word in text for word in ("date", "time")):
-        return "date"
-    if any(
-        word in text
-        for word in ("int", "numeric", "decimal", "number", "float", "double", "real", "money", "bigint", "smallint")
-    ):
-        return "number"
-    if any(word in text for word in ("char", "text", "varchar", "clob", "string", "enum", "uuid")):
-        return "char"
-    if "bool" in text:
-        return "char"
-    return "any"
-
-
-# --------------------------------------------------------------------------- #
-# DDL
 
 def table_ddl(profile: dict, connection, table: str, schema: str | None = None) -> dict:
     """Return a CREATE TABLE statement for one table.

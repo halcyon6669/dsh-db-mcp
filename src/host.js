@@ -814,10 +814,9 @@ function publicProfile(profile, secrets) {
 
 /* ------------------------------------------------- datasource bundles
 
-   The relation bundle (`/bundle/*`, handled by the Python side) fingerprints
-   only its edges. Dropping connection settings into that envelope would make a
-   fingerprint claim cover data it never looked at, so data sources travel in
-   their own kind of file with their own fingerprint and their own two routes.
+   A data source carries more than a name — an engine, a host, credentials —
+   so the file fingerprints every field it ships and travels in its own kind of
+   file with its own two routes.
 
    A password travels too, but never in the clear: the file carries one sealed
    `vault` section, and the key for it is derived from a passphrase the two
@@ -2401,10 +2400,8 @@ export function createHost(options = {}) {
   }
 
   /**
-   * One fixed route per relation-graph tool. The panel never reaches the
-   * database itself and never borrows /mcp/call: that generic door would turn
-   * every future tool into a panel endpoint, and this page is only allowed to
-   * ask the six graph questions plus one trace.
+   * One fixed route per tool the panel calls. `/sql` is the one caller left:
+   * the panel never reaches the database itself and never borrows /mcp/call.
    */
   async function callTool(tool, args) {
     const state = await ensureMcp();
@@ -2467,8 +2464,7 @@ export function createHost(options = {}) {
    * one carries the statement the user typed, which makes the body the single
    * place SQL could arrive uninvited. So the payload is never forwarded: it is
    * read field by field, and a key this function does not name — `statement`,
-   * a second `sql`, whatever comes next — cannot reach the tool. The same shape
-   * as `/trace`, for the same reason.
+   * a second `sql`, whatever comes next — cannot reach the tool.
    *
    * `confirm_no_transaction` is carried exactly as the checkbox sent it, false
    * and absent included: the tool decides what consent it needs, and a route
@@ -2900,133 +2896,47 @@ export function createHost(options = {}) {
     return TEXT_POLICIES.includes(value) ? value : "auto";
   }
 
-  /* What a step may cost before a trace refuses to run it: the same three numbers
-     `server/relations.py` reads out of this file. They live here so the panel can
-     show and edit them; the Python side re-reads the file on every use. */
-  const COST_DEFAULTS = {
-    slowMs: 200,
-    timingWindow: 5,
-    bigTableRows: 1000000,
-  };
-  const COST_CAPS = {
-    slowMs: [10, 60000],
-    timingWindow: [1, 20],
-    bigTableRows: [1000, 1000000000],
-  };
-
-  function costSettings(value, rejected) {
-    const source = cleanRecord(value);
-    const cost = {};
-    for (const key of Object.keys(COST_DEFAULTS)) {
-      const [low, high] = COST_CAPS[key];
-      cost[key] = numberField(
-        source,
-        key,
-        low,
-        high,
-        COST_DEFAULTS[key],
-        `cost.${key}`,
-        rejected,
-      );
-    }
-    return cost;
-  }
-
-  /* Data profiling budgets. The Python profiler clamps every value again;
-     these copies let the settings page edit them and reject bad input early. */
-  const PROFILING_DEFAULTS = {
-    maxPairs: 20,
-    rowCap: 500,
-    batchSize: 50,
-    budgetMs: 15000,
-    lowCardMax: 8,
-    lowCardPercent: 5,
-    minSample: 20,
-    sampleTtlHours: 24,
-    fullTtlDays: 7,
-    confirmTtlSeconds: 120,
-  };
-  const PROFILING_CAPS = {
-    maxPairs: [1, 20],
-    rowCap: [10, 500],
-    batchSize: [1, 50],
-    budgetMs: [500, 15000],
-    lowCardMax: [1, 100],
-    lowCardPercent: [1, 100],
-    minSample: [1, 500],
-    sampleTtlHours: [1, 168],
-    fullTtlDays: [1, 30],
-    confirmTtlSeconds: [10, 300],
-  };
-
-  function profilingSettings(value, rejected) {
-    const source = cleanRecord(value);
-    const settings = {};
-    for (const key of Object.keys(PROFILING_DEFAULTS)) {
-      const [low, high] = PROFILING_CAPS[key];
-      settings[key] = numberField(
-        source,
-        key,
-        low,
-        high,
-        PROFILING_DEFAULTS[key],
-        `profiling.${key}`,
-        rejected,
-      );
-    }
-    return settings;
-  }
-
-  /* The catalog refresh limits, in milliseconds. One slow table used to be able to
-     hold the connection for the engine's thirty-second statement timeout, and a
-     graph with hundreds of tables could run for minutes — so both are bounded by
-     default and both can be changed here.
-
-     The numbers live in `server/catalog-limits.json` and are read from there, not
+  /* The connection limits, in milliseconds. They time how long a connection
+     attempt waits for a server that accepts and then says nothing, and how long
+     one source is left alone after a failed attempt. The defaults and bounds
+     live in `server/connection-limits.json` and are read from there, not
      repeated here: the panel shows them, this module clamps them and
-     `server/store.py` obeys them, and three hand-kept copies would drift. The
-     literals below are only a fallback for a broken install and a test asserts
-     they match the file. */
-  const CATALOG_LIMIT_FILE = join(
+     `server/store.py` obeys them, and hand-kept copies would drift. The literals
+     below are only a fallback for a broken install and a test asserts they match
+     the file. */
+  const CONNECTION_LIMIT_FILE = join(
     options.packageDir || fileURLToPath(new URL("..", import.meta.url)),
     "server",
-    "catalog-limits.json",
+    "connection-limits.json",
   );
 
-  const CATALOG_LIMIT_FALLBACK = {
-    defaults: {
-      perTableMs: 5000, totalMs: 60000, connectTimeoutMs: 10000, watchdogMarginMs: 5000,
-      connectCooldownMs: 15000,
-    },
-    bounds: {
-      perTableMs: [500, 60000], totalMs: [1000, 600000],
-      connectTimeoutMs: [1000, 120000], watchdogMarginMs: [1000, 60000],
-      connectCooldownMs: [0, 300000],
-    },
+  const CONNECTION_LIMIT_FALLBACK = {
+    defaults: { connectTimeoutMs: 10000, connectCooldownMs: 15000 },
+    bounds: { connectTimeoutMs: [1000, 120000], connectCooldownMs: [0, 300000] },
   };
 
-  let catalogLimitCache = null;
+  let connectionLimitCache = null;
 
-  function catalogLimitSource() {
-    if (catalogLimitCache) return catalogLimitCache;
+  function connectionLimitSource() {
+    if (connectionLimitCache) return connectionLimitCache;
     let read = null;
     try {
-      read = JSON.parse(readFileSync(CATALOG_LIMIT_FILE, "utf8"));
+      read = JSON.parse(readFileSync(CONNECTION_LIMIT_FILE, "utf8"));
     } catch (error) {
       read = null;
     }
     const defaults = read && typeof read === "object" ? read.defaults : null;
     const bounds = read && typeof read === "object" ? read.bounds : null;
-    catalogLimitCache =
+    connectionLimitCache =
       defaults && typeof defaults === "object" && bounds && typeof bounds === "object"
         ? { defaults, bounds }
-        : CATALOG_LIMIT_FALLBACK;
-    return catalogLimitCache;
+        : CONNECTION_LIMIT_FALLBACK;
+    return connectionLimitCache;
   }
 
   /** The limits as a list the panel can render: key, low, high, default. */
-  function catalogRules() {
-    const { defaults, bounds } = catalogLimitSource();
+  function connectionRules() {
+    const { defaults, bounds } = connectionLimitSource();
     const rules = [];
     for (const key of Object.keys(defaults)) {
       const pair = Array.isArray(bounds[key]) ? bounds[key] : [];
@@ -3041,28 +2951,28 @@ export function createHost(options = {}) {
     return rules;
   }
 
-  function catalogLimits(value, rejected) {
+  function connectionLimits(value, rejected) {
     const source = cleanRecord(value);
-    const { defaults, bounds } = catalogLimitSource();
-    const catalog = {};
+    const { defaults, bounds } = connectionLimitSource();
+    const connection = {};
     for (const key of Object.keys(defaults)) {
       const fallback = Number(defaults[key]);
       const pair = Array.isArray(bounds[key]) ? bounds[key] : null;
       if (!pair || pair.length !== 2) {
-        catalog[key] = fallback;
+        connection[key] = fallback;
         continue;
       }
-      catalog[key] = numberField(
+      connection[key] = numberField(
         source,
         key,
         pair[0],
         pair[1],
         fallback,
-        `catalog.${key}`,
+        `connection.${key}`,
         rejected,
       );
     }
-    return catalog;
+    return connection;
   }
 
   async function readSettings() {
@@ -3105,9 +3015,13 @@ export function createHost(options = {}) {
         STATEMENT_TIMEOUT_DEFAULT_MS,
       ),
       textPolicy: textPolicy(value.textPolicy),
-      cost: costSettings(value.cost),
-      catalog: catalogLimits(value.catalog),
-      profiling: profilingSettings(value.profiling),
+      /* Older versions stored the connection limits under `catalog` beside
+         values this build no longer has. Reading that section as a fallback
+         keeps a person's chosen timeout across the upgrade; the next write
+         drops the old section. */
+      connection: connectionLimits(
+        value.connection !== undefined ? value.connection : value.catalog,
+      ),
       httpPort:
         Number.isInteger(port) && port >= HTTP_PORT_MIN && port <= HTTP_PORT_MAX
           ? port
@@ -3139,16 +3053,24 @@ export function createHost(options = {}) {
      settings file can hold more than that: a knob a newer release added, or
      something somebody put there by hand. Writing the rebuilt object straight
      over the file deleted all of it, silently. So the raw document is read
-     back and the known fields are laid over it — and inside `limits`, `cost`
-     and `catalog` too, which are objects of their own. A missing or corrupt
-     file contributes nothing: there is nothing in it worth keeping. */
+     back and the known fields are laid over it — and inside `limits` and
+     `connection` too, which are objects of their own. A missing or corrupt
+     file contributes nothing: there is nothing in it worth keeping.
+
+     The `cost`, `profiling` and `catalog` sections belong to features this
+     build no longer has; they are dropped on the next write instead of being
+     carried along as if they still meant something. */
   function keepUnknown(raw, next) {
     const base = raw.error ? {} : cleanRecord(raw.value);
     const nested = {};
-    for (const key of ["limits", "cost", "catalog", "profiling"]) {
+    for (const key of ["limits", "connection"]) {
       nested[key] = { ...cleanRecord(base[key]), ...next[key] };
     }
-    return { ...base, ...next, ...nested };
+    const kept = { ...base, ...next, ...nested };
+    delete kept.cost;
+    delete kept.profiling;
+    delete kept.catalog;
+    return kept;
   }
 
   async function readConnectHealth() {
@@ -3213,9 +3135,7 @@ export function createHost(options = {}) {
        would be a trap. A patch that is not an object at all is refused instead of
        being read as "no keys named", which would have reset all of them. */
     const limitsPatch = objectPatch(patch.limits, "limits", rejected);
-    const costPatch = objectPatch(patch.cost, "cost", rejected);
-    const catalogPatch = objectPatch(patch.catalog, "catalog", rejected);
-    const profilingPatch = objectPatch(patch.profiling, "profiling", rejected);
+    const connectionPatch = objectPatch(patch.connection, "connection", rejected);
     const rebuilt = {
       allowWrite: booleanSetting(patch, "allowWrite", current.allowWrite, ignored),
       auditLog: booleanSetting(patch, "auditLog", current.auditLog, ignored),
@@ -3263,22 +3183,10 @@ export function createHost(options = {}) {
         "statementTimeoutMs",
         rejected,
       ),
-      cost: costSettings(
-        costPatch === undefined
-          ? current.cost
-          : { ...current.cost, ...costPatch },
-        rejected,
-      ),
-      catalog: catalogLimits(
-        catalogPatch === undefined
-          ? current.catalog
-          : { ...current.catalog, ...catalogPatch },
-        rejected,
-      ),
-      profiling: profilingSettings(
-        profilingPatch === undefined
-          ? current.profiling
-          : { ...current.profiling, ...profilingPatch },
+      connection: connectionLimits(
+        connectionPatch === undefined
+          ? current.connection
+          : { ...current.connection, ...connectionPatch },
         rejected,
       ),
       httpPort: port,
@@ -4415,95 +4323,6 @@ export function createHost(options = {}) {
     };
   }
 
-  // Sharing uses a thin stdin/stdout CLI rather than a new MCP tool. The Host
-  // already spawns the bundled venv Python; here we do the same for bundle_cli,
-  // passing the runtime dir and reading exactly one JSON line back. `spawn`
-  // (not execFile) is used because the command arrives on stdin.
-  function callBundleCli(command, script = "bundle_cli.py", label = "bundle CLI") {
-    return new Promise((resolve) => {
-      const packageDir =
-        options.packageDir || fileURLToPath(new URL("..", import.meta.url));
-      const serverDir = join(packageDir, "server");
-      const venvPython =
-        process.platform === "win32"
-          ? join(dir, ".venv", "Scripts", "python.exe")
-          : join(dir, ".venv", "bin", "python");
-      const interpreter = existsSync(venvPython) ? venvPython : "python";
-      const child = spawn(interpreter, [join(serverDir, script)], {
-        cwd: serverDir,
-        windowsHide: true,
-        env: {
-          ...process.env,
-          DB_MCP_RUNTIME: dir,
-          PYTHONIOENCODING: "utf-8",
-          PYTHONUTF8: "1",
-        },
-      });
-      let out = "";
-      let err = "";
-      let settled = false;
-      let timer = null;
-      const finish = (value) => {
-        if (settled) return;
-        settled = true;
-        if (timer) clearTimeout(timer);
-        resolve(value);
-      };
-      // A refresh has a hard wall-clock budget: budget + margin for the watchdog
-      // plus a little for process startup. The child is a daemon-less Python
-      // process — if it ignores the deadline we kill it so no orphan survives a
-      // failed refresh. Only refresh_catalog carries a deadline; the other ops
-      // (export/preview/import/undo) are pure and quick.
-      if (command.op === "refresh_catalog") {
-        const limits = catalogLimits(command.catalog);
-        const margin = limits.watchdogMarginMs ?? 5000;
-        const budgetMs = Number(command.timeoutMs) > 0 ? Number(command.timeoutMs) : limits.totalMs;
-        const killAfter = budgetMs + margin + 3000;
-        timer = setTimeout(() => {
-          child.kill();
-          finish({
-            ok: true,
-            timedOut: true,
-            checked: [],
-            missing: [],
-            notChecked: [],
-            notCheckedReasons: {},
-            error: { code: "budget", message: `the refresh exceeded ${killAfter} ms and was stopped` },
-          });
-        }, killAfter);
-      }
-      child.stdout.on("data", (chunk) => {
-        out += String(chunk);
-      });
-      child.stderr.on("data", (chunk) => {
-        err += String(chunk);
-      });
-      child.on("error", (error) =>
-        finish({ ok: false, error: { code: "infra_error", message: String(error.message || error) } }),
-      );
-      child.on("close", () => {
-        const lines = out.split("\n").filter((line) => line.trim());
-        if (!lines.length)
-          return finish({
-            ok: false,
-              error: { code: "infra_error", message: (err || `${label} produced no output`).slice(-400) },
-          });
-        try {
-          finish(JSON.parse(lines[lines.length - 1]));
-        } catch (error) {
-          finish({
-            ok: false,
-            error: { code: "infra_error", message: `${label} returned invalid JSON: ` + String(error.message) },
-          });
-        }
-      });
-      child.stdin.on("error", () => {
-        /* the child may close stdin first; the close handler decides the result */
-      });
-      child.stdin.end(JSON.stringify(command));
-    });
-  }
-
   /**
    * Create the venv and install the server's requirements.
    *
@@ -5337,11 +5156,10 @@ export function createHost(options = {}) {
     };
   }
 
-  /* The graph and the cached directory are stored per datasource id
-     (relations/<id>.json, catalog/<id>.json and one
-     catalog/<id>__<schema>.json per schema). They are not part of the registry,
-     so removing a source used to leave all of them behind — and the next source
-     registered under the same id inherited a graph whose tables may not exist in
+  /* The cached directory is stored per datasource id (catalog/<id>.json and one
+     catalog/<id>__<schema>.json per schema). It is not part of the registry, so
+     removing a source used to leave those files behind — and the next source
+     registered under the same id inherited a cache whose tables may not exist in
      its database. Deleting a source now deletes its files too; a failure here
      must not undo the deletion, so it is reported instead of thrown. */
   async function forgetSourceFiles(id) {
@@ -5355,7 +5173,6 @@ export function createHost(options = {}) {
       }
     };
     if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(id)) return wouldRemove;
-    await remove(join(dir, "relations", `${id}.json`));
     const catalogDir = join(dir, "catalog");
     let names = [];
     try {
@@ -5408,74 +5225,6 @@ export function createHost(options = {}) {
         datasources: list.map((item) => publicProfile(item, secrets)),
       },
     };
-  }
-
-  /* `/relations/discover` reads one schema, and the panel's button does not name
-     one. Before the tool grew the question, that silently read `public`; now it
-     is refused, which is the right answer for a model and a dead end for a
-     button. So the host asks the same catalogue the structure page uses: one
-     schema answers itself, several come back as a list the panel can offer.
-
-     `/relations/mine` deliberately has no pre-flight: it only reaches the
-     catalogue when the audit log held pairs, and nothing can see that from out
-     here. The tool asks, after the pairs are in hand.
-
-     The list is bare names on purpose: it feeds a dropdown, where the names are
-     the choices and there is nothing to describe. The tool's own refusal carries
-     the table count instead, because that one is read by a model that has to put
-     the choice into words — and the count here would be a lie anyway, since it
-     would come from a `list_tables` reply that may be truncated. */
-  async function resolveScanSchema(payload) {
-    const named = trimmed(payload.schema);
-    if (named) return { schema: named };
-    const id = trimmed(payload.datasource);
-    if (!id) return { schema: undefined };
-    try {
-      const registry = await readRegistry();
-      const profile = registry.error
-        ? null
-        : registry.datasources.find((item) => item.id === id) || null;
-      const result = await bridge.call("list_tables", { datasource: id }, { audit: false });
-      const value = result.value || {};
-      if (value.ok === false) return { schema: undefined };
-      const schemas = scanCandidates(profile && profile.kind, schemaListing(value).schemas);
-      if (schemas.length === 1) return { schema: schemas[0] };
-      if (schemas.length === 0) return { schema: undefined };
-      return {
-        error: {
-          ok: false,
-          error: {
-            code: "needs_schema",
-            message: `this source holds tables in ${schemas.length} schemas, so reading the foreign keys needs one: ${schemas.join(", ")}`,
-            hint: "pick a schema and send it as 'schema'; the panel offers the list next to the import button",
-          },
-          schemas,
-        },
-      };
-    } catch (error) {
-      /* A source that cannot be reached is not a schema question: let the tool
-         answer with its own connection error. */
-      return { schema: undefined };
-    }
-  }
-
-  /**
-   * The schemas worth offering for a foreign-key read.
-   *
-   * `list_tables` deliberately lists the engine's own catalogues, but two of
-   * them hold no user foreign keys and the Python side skips them outright
-   * (`user_schemas` excludes `pg_catalog` and `information_schema`). Offering
-   * them here would put a choice in the picker that the tool then answers with
-   * "no keys" — a dead end dressed up as an option. The other engine schemas
-   * (`db4ai`, `dbe_perf`, `gaussdb`, `ops`) do hold tables and are kept: a
-   * schema the catalogue cannot name is one the caller cannot pass at all.
-   */
-  function scanCandidates(kind, schemas) {
-    const list = Array.isArray(schemas) ? schemas.map((name) => String(name)) : [];
-    if (kind !== "postgres" && kind !== "gauss") return list;
-    return list.filter(
-      (name) => name !== "pg_catalog" && name !== "information_schema" && !name.startsWith("pg_"),
-    );
   }
 
   /* The SQL page's completion needs table names, and the names it can use are
@@ -6391,12 +6140,8 @@ export function createHost(options = {}) {
             limits: settingsNow.limits,
             textPolicy: settingsNow.textPolicy,
             statementTimeoutMs: settingsNow.statementTimeoutMs,
-            cost: settingsNow.cost,
-            catalog: settingsNow.catalog,
-            catalogRules: catalogRules(),
-            profiling: settingsNow.profiling,
-            profilingDefaults: PROFILING_DEFAULTS,
-            profilingCaps: PROFILING_CAPS,
+            connection: settingsNow.connection,
+            connectionRules: connectionRules(),
             tools: listing.tools,
             groups: listing.groups,
             scopeTool: listing.scopeTool,
@@ -6429,14 +6174,6 @@ export function createHost(options = {}) {
             file: auditFile,
           });
         }
-        if (route === "/bundle/export") {
-          const search = new URL(request.url, "http://localhost").searchParams;
-          const result = await callBundleCli({
-            op: "export",
-            datasource: search.get("datasource") || undefined,
-          });
-          return sendJson(response, result.ok === false ? 400 : 200, result);
-        }
         if (route === "/python/env" || route === "/python/status")
           return sendJson(response, 200, {
             ok: true,
@@ -6460,23 +6197,6 @@ export function createHost(options = {}) {
            request was fine, the answer is no" on these two routes and as "the
            request was wrong" on `/schema`. The panel always names one; this only
            changes what an outside caller sees. */
-        if (route === "/relations") {
-          const search = new URL(request.url, "http://localhost").searchParams;
-          const datasource = trimmed(search.get("datasource"));
-          if (!datasource)
-            return sendJson(response, 400, {
-              ok: false,
-              error: "datasource is required",
-              hint: "list_edges reads one source at a time; pick one from GET /datasources",
-            });
-          const args = { datasource };
-          for (const key of ["status", "source"]) {
-            const value = trimmed(search.get(key));
-            if (value) args[key] = value;
-          }
-          const result = await callTool("list_edges", args);
-          return sendJson(response, result.status, result.body);
-        }
         if (route === "/mcp/status") {
           const state = bridge.status();
           return sendJson(response, 200, {
@@ -6600,9 +6320,7 @@ export function createHost(options = {}) {
           limits: payload.limits,
           textPolicy: payload.textPolicy,
           statementTimeoutMs: payload.statementTimeoutMs,
-          cost: payload.cost,
-          catalog: payload.catalog,
-          profiling: payload.profiling,
+          connection: payload.connection,
           httpEnabled: payload.httpEnabled,
           httpPort: payload.httpPort,
         });
@@ -6714,180 +6432,6 @@ export function createHost(options = {}) {
         const result = await configureClient(payload);
         return sendJson(response, result.status, result.body);
       }
-      if (route === "/relations/discover") {
-        const scope = await resolveScanSchema(payload);
-        if (scope.error) return sendJson(response, 200, scope.error);
-        const result = await callTool("discover_relations", {
-          datasource: trimmed(payload.datasource) || undefined,
-          schema: scope.schema,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/propose") {
-        const result = await callTool("propose_relation", {
-          from_table: trimmed(payload.from_table),
-          from_column: trimmed(payload.from_column),
-          to_table: trimmed(payload.to_table),
-          to_column: trimmed(payload.to_column),
-          from_schema: trimmed(payload.from_schema) || undefined,
-          to_schema: trimmed(payload.to_schema) || undefined,
-          datasource: trimmed(payload.datasource) || undefined,
-          condition: trimmed(payload.condition) || undefined,
-          note: trimmed(payload.note) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/verify") {
-        const edgeId = trimmed(payload.edge_id);
-        if (!edgeId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "edge_id is required",
-            hint: "the ids come from GET /relations",
-          });
-        const result = await callTool("verify_relation", {
-          edge_id: edgeId,
-          datasource: trimmed(payload.datasource) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/feedback") {
-        /* One missing field used to travel all the way down and come back as the
-           Python side's "unknown edge: " with the id interpolated blank — a 200
-           that says nothing about what the caller forgot. Checked here instead,
-           the way the other routes check the fields they need. */
-        const edgeId = trimmed(payload.edge_id);
-        if (!edgeId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "edge_id is required",
-            hint: "the ids come from GET /relations",
-          });
-        const result = await callTool("feedback_relation", {
-          edge_id: edgeId,
-          verdict: trimmed(payload.verdict),
-          reason: trimmed(payload.reason) || undefined,
-          note: trimmed(payload.note) || undefined,
-          datasource: trimmed(payload.datasource) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (
-        route === "/relations/approve" ||
-        route === "/relations/reject" ||
-        route === "/relations/revoke"
-      ) {
-        const edgeId = trimmed(payload.edge_id);
-        if (!edgeId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "edge_id is required",
-            hint: "the ids come from GET /relations",
-          });
-        const action = route.slice("/relations/".length);
-        const result = await callBundleCli(
-          {
-            op: action,
-            edge_id: edgeId,
-            datasource: trimmed(payload.datasource) || undefined,
-            note: typeof payload.note === "string" ? payload.note.trim() || undefined : undefined,
-            reason: typeof payload.reason === "string" ? payload.reason.trim() || undefined : undefined,
-          },
-          "review_cli.py",
-          "relation review CLI",
-        );
-        return sendJson(response, result.ok === false ? 400 : 200, result);
-      }
-      if (route === "/relations/condition") {
-        const edgeId = trimmed(payload.edge_id);
-        if (!edgeId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "edge_id is required",
-            hint: "the ids come from GET /relations",
-          });
-        const result = await callTool("set_relation_condition", {
-          edge_id: edgeId,
-          condition: typeof payload.condition === "string" ? payload.condition : undefined,
-          datasource: trimmed(payload.datasource) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/delete") {
-        const edgeId = trimmed(payload.edge_id);
-        if (!edgeId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "edge_id is required",
-            hint: "the ids come from GET /relations",
-          });
-        const result = await callTool("delete_edge", {
-          edge_id: edgeId,
-          datasource: trimmed(payload.datasource) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/mine") {
-        // No schema pre-flight here. Whether a schema is needed depends on
-        // whether the audit log has anything to orient, which only the tool can
-        // see: asking first refused a mine that had nothing to mine. The tool
-        // asks its own question, and its `schemas` reaches the picker.
-        const result = await callTool("mine_relations", {
-          datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
-          limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/relations/profile") {
-        /* The tool itself decides which column pairs are safe to sample and
-           never starts a full scan on its own. `confirm` carries only opaque
-           probe ids from an earlier result shown to the person using the panel. */
-        const result = await callTool("profile_relations", {
-          datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
-          tables: Array.isArray(payload.tables)
-            ? payload.tables.map((name) => trimmed(name)).filter(Boolean).slice(0, 100)
-            : undefined,
-          limit: Number.isFinite(Number(payload.limit)) ? Number(payload.limit) : undefined,
-          confirm: Array.isArray(payload.confirm)
-            ? payload.confirm.map((id) => trimmed(id)).filter(Boolean).slice(0, 20)
-            : undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/bundle/preview" || route === "/bundle/import") {
-        const isPreview = route === "/bundle/preview";
-        const result = await callBundleCli({
-          op: isPreview ? "preview" : "import",
-          datasource: trimmed(payload.datasource) || undefined,
-          payload: payload.payload,
-          expectedRevision: payload.expectedRevision || undefined,
-        });
-        return sendJson(response, result.ok === false ? 400 : 200, result);
-      }
-      if (route === "/bundle/undo") {
-        const result = await callBundleCli({
-          op: "undo",
-          datasource: trimmed(payload.datasource) || undefined,
-          importId: trimmed(payload.importId),
-        });
-        return sendJson(response, result.ok === false ? 400 : 200, result);
-      }
-      if (route === "/bundle/refresh-catalog") {
-        // A person pressed "refresh directory": read metadata only, no row data.
-        // The schema is the panel's choice; absent it, the Python side falls back
-        // to the one the datasource is configured with.
-        const result = await callBundleCli({
-          op: "refresh_catalog",
-          datasource: trimmed(payload.datasource) || undefined,
-          schema: trimmed(payload.schema) || undefined,
-          timeoutMs: Number.isFinite(Number(payload.timeoutMs))
-            ? Number(payload.timeoutMs)
-            : undefined,
-        });
-        return sendJson(response, result.ok === false ? 400 : 200, result);
-      }
       if (route === "/mcp/start" || route === "/mcp/restart") {
         const state =
           route === "/mcp/start"
@@ -6911,36 +6455,6 @@ export function createHost(options = {}) {
             ? { error: "another restart is already in flight; the server will be ready shortly", code: "restarting" }
             : {}),
         });
-      }
-      if (route === "/trace") {
-        /* Asked before the connection is opened: an empty value cannot be traced,
-           and without this check the panel waited out a ten-second connect just
-           to be told what it could have said immediately. */
-        if (!trimmed(payload.value))
-          return sendJson(response, 400, {
-            ok: false,
-            error: "value is required",
-            hint: "type the key you want to follow, for example an order number",
-          });
-        // The panel is the one caller allowed to say "I approve this step": it
-        // shows the costs as checkboxes and sends back the edge ids the user
-        // ticked. The agent's tool path never gets the boolean shorthand, so a
-        // model cannot wave a full table scan through by typing `true`.
-        const approved = Array.isArray(payload.confirm_slow)
-          ? payload.confirm_slow.filter((item) => typeof item === "string" && item.trim()).map((item) => item.trim())
-          : [];
-        const result = await callTool("trace_by_key", {
-          value: trimmed(payload.value),
-          datasource: trimmed(payload.datasource) || undefined,
-          entry_table: trimmed(payload.entry_table) || undefined,
-          entry_column: trimmed(payload.entry_column) || undefined,
-          max_depth: typeof payload.max_depth === "number" ? payload.max_depth : undefined,
-          max_rows_per_table:
-            typeof payload.max_rows_per_table === "number" ? payload.max_rows_per_table : undefined,
-          direction: trimmed(payload.direction) || undefined,
-          confirm_slow: approved.length ? approved : undefined,
-        });
-        return sendJson(response, result.status, result.body);
       }
       if (route === "/sql") {
         /* The one route on this page that carries a statement, and the reason
@@ -7077,10 +6591,8 @@ export function createHost(options = {}) {
       credentialTarget,
       probeCredential,
       schemaListing,
-      scanCandidates,
-      /* The panel fills its schema picker from `schemas` beside `error`, so the
-         failure body is the one place that decides whether a question posed by
-         the tool is answerable in the UI at all. */
+      /* `/sql` forwards a failed tool call through this shape, not the raw
+         MCP result. */
       toolFailureBody,
       hostsOf,
       endpointLabel,

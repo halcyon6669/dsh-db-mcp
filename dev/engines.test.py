@@ -1283,62 +1283,6 @@ class DescribeExtras(unittest.TestCase):
         self.assertEqual(engines._oracle_catalog_name(loose, "TEST", "mixedcase"), "MixedCase")
 
 
-class Relations(unittest.TestCase):
-    """`list_relations` answers every join path for a schema in one call.
-
-    It is an internal helper now — `discover_relations` imports its rows into the
-    relation graph — so these tests call it directly rather than through a tool.
-    """
-
-    def test_sqlite_walks_the_tables_it_has(self):
-        cursor = RoutingCursor(
-            {
-                "sqlite_master": [("a",), ("b",)],
-                'PRAGMA foreign_key_list("a")': [(0, 0, "parent", "pid", "id", "NO ACTION", "NO ACTION", "NONE")],
-                'PRAGMA foreign_key_list("b")': [],
-            }
-        )
-        result = engines.list_relations(profile("sqlite"), FakeConnection(cursor), None)
-        self.assertEqual(sorted(result), ["relations", "schema", "total", "truncated"])
-        self.assertEqual(
-            result["relations"],
-            [{"table": "a", "column": "pid", "refTable": "parent", "refColumn": "id", "name": None}],
-        )
-        self.assertEqual(result["total"], 1)
-        self.assertFalse(result["truncated"])
-
-    def test_postgres_asks_once_for_the_whole_schema(self):
-        cursor = RoutingCursor(
-            {
-                "FOREIGN KEY": [
-                    ("public", "orders", "customer_id", "public", "customers", "id", "orders_customer_fkey")
-                ]
-            }
-        )
-        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
-        self.assertEqual(
-            result["relations"],
-            [
-                {
-                    "schema": "public",
-                    "table": "orders",
-                    "column": "customer_id",
-                    "refSchema": "public",
-                    "refTable": "customers",
-                    "refColumn": "id",
-                    "name": "orders_customer_fkey",
-                }
-            ],
-        )
-        self.assertEqual(len(cursor.executed), 1, "one round trip, not one per table")
-
-    def test_a_schema_without_keys_says_so(self):
-        cursor = RoutingCursor({"FOREIGN KEY": []})
-        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
-        self.assertEqual(result["relations"], [])
-        self.assertEqual(result["total"], 0)
-
-
 class RecordingCursor(RoutingCursor):
     """RoutingCursor that also keeps the bind values, in order.
 
@@ -1354,51 +1298,6 @@ class RecordingCursor(RoutingCursor):
     def execute(self, sql, params=None) -> None:
         self.binds.append(list(params) if params is not None else [])
         super().execute(sql, params)
-
-
-class SqlShapes(unittest.TestCase):
-    """The shapes of the statements the extras ask, checked against real engines.
-
-    Each case here is a bug that only appeared against a live server: unit tests
-    with canned rows cannot see a missing join term or a bind count.
-    """
-
-    def test_mysql_primary_key_query_pins_the_table_name(self):
-        # MySQL calls every primary key `PRIMARY`, so the constraint name alone
-        # joins the key columns of every table in the schema: a single-column key
-        # came back as `id, id, id, id` on a three-table database.
-        cursor = RoutingCursor(
-            {
-                "from information_schema.columns": [("id", "int", "NO", None, None, None, None)],
-                "PRIMARY KEY": [("id",)],
-            }
-        )
-        engines.describe_table(profile("mysql"), FakeConnection(cursor), "orders", None)
-        primary = [text for text in cursor.executed if "PRIMARY KEY" in text]
-        self.assertTrue(primary, "the primary-key query never ran")
-        self.assertIn("kcu.table_name = tc.table_name", primary[0])
-
-    def test_postgres_foreign_key_query_pins_the_table_name(self):
-        # Constraint names are unique per table in PostgreSQL, not per schema, so
-        # the same missing term pulled in keys from sibling tables.
-        cursor = RoutingCursor({"FOREIGN KEY": []})
-        engines._pg_foreign_keys(cursor, "orders", "public")
-        self.assertIn("kcu.table_name = tc.table_name", cursor.executed[0])
-
-    def test_oracle_lists_only_tables_a_user_made(self):
-        # `all_tables` in a SYSTEM schema is mostly Oracle's own catalogue
-        # (MVIEW$_ADV_*, 19 objects on an empty database). ORACLE_MAINTAINED is
-        # the flag that separates them.
-        statement, takes_owner = engines._relations_sql("oracle")
-        self.assertTrue(takes_owner)
-        self.assertIn("oracle_maintained = 'N'", statement)
-
-    def test_oracle_catalog_name_binds_every_placeholder(self):
-        # `union all` repeats :1 and :2, and oracledb wants four values for four
-        # occurrences even though only two names are written.
-        cursor = RecordingCursor({"table_name": [("lower_t",)]})
-        self.assertEqual(engines._oracle_catalog_name(cursor, "TEST", "lower_t"), "lower_t")
-        self.assertEqual([len(binds) for binds in cursor.binds], [4])
 
 
 class TableSchemaLookup(unittest.TestCase):
@@ -1623,82 +1522,6 @@ class SchemaQuestions(unittest.TestCase):
         self.assertIn("not like 'pg\\_%'", statement)
 
 
-class WholeSchemaQuestions(unittest.TestCase):
-    """Reading every foreign key of a source needs one schema, or a question.
-
-    The relation SQL reads exactly one schema. Before this it defaulted to
-    `public` when the caller named none, so every key of every other schema was
-    silently absent from the graph — not an error, just a graph that looked empty.
-    """
-
-    def unpinned(self, kind: str) -> dict:
-        source = profile(kind)
-        source["config"].pop("schema", None)
-        return source
-
-    def test_one_schema_answers_itself(self):
-        cursor = RoutingCursor(
-            {"information_schema.tables": [("sales",)], "FOREIGN KEY": [("sales", "orders", "cid", "sales", "customers", "id", "fk")]}
-        )
-        result = engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
-        self.assertEqual(result["schema"], "sales")
-        self.assertEqual(result["total"], 1)
-
-    def test_several_schemas_are_a_question(self):
-        cursor = RoutingCursor({"information_schema.tables": [("archive",), ("public",)]})
-        with self.assertRaises(engines.DbError) as caught:
-            engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
-        error = caught.exception
-        self.assertEqual(error.code, "user_error")
-        self.assertIn("did not name a schema", error.message)
-        self.assertIn("archive, public", error.message)
-        self.assertIn("pass it as 'schema'", error.hint)
-
-    def test_the_question_says_how_big_each_schema_is(self):
-        # The point of the count: `public (5 tables)` and `archive (312 tables)`
-        # are different questions from two bare names.
-        cursor = RoutingCursor(
-            {
-                "count(*) from information_schema.tables": [("archive", 312), ("public", 5)],
-                "information_schema.tables": [("archive",), ("public",)],
-            }
-        )
-        with self.assertRaises(engines.DbError) as caught:
-            engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
-        error = caught.exception
-        self.assertIn("archive (312 tables), public (5 tables)", error.message)
-        self.assertIn("archive (312 tables), public (5 tables)", error.hint)
-
-    def test_a_named_schema_is_used_as_given(self):
-        cursor = RoutingCursor({"FOREIGN KEY": []})
-        result = engines.list_relations(
-            self.unpinned("postgres"), FakeConnection(cursor), "sales"
-        )
-        self.assertEqual(result["schema"], "sales")
-        self.assertEqual(len(cursor.executed), 1, "a named schema must not be looked up first")
-
-    def test_a_pinned_profile_is_used_as_given(self):
-        cursor = RoutingCursor({"FOREIGN KEY": []})
-        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
-        self.assertEqual(result["schema"], "public")
-        self.assertEqual(len(cursor.executed), 1)
-
-    def test_sqlite_and_oracle_are_never_asked(self):
-        # SQLite has one schema and Oracle's owner is its user: neither has a
-        # list of schemas to offer, so neither may start querying for one.
-        sqlite_cursor = RoutingCursor({"sqlite_master": []})
-        engines.list_relations(profile("sqlite"), FakeConnection(sqlite_cursor), None, ask=False)
-        self.assertEqual(sqlite_cursor.executed, ["select name from sqlite_master where type = 'table' and name not like 'sqlite_%' order by name"])
-
-    def test_an_unreadable_catalogue_keeps_the_old_default(self):
-        cursor = RoutingCursor({"FOREIGN KEY": []}, fail=("information_schema.tables",))
-        result = engines.list_relations(self.unpinned("postgres"), FakeConnection(cursor), None)
-        self.assertIsNone(result["schema"])
-
-
-# The connection block py_opengauss appends to every diagnostic. It is echoed
-# verbatim whatever the statement did, and "connect_timeout" in it is the only
-# "timeout" a bad column, a bad table or a syntax error is ever accompanied by.
 GAUSS_DSN_TAIL = (
     "CONNECTION: [idle]\n"
     "  client_address: 172.17.0.1/32\n"
@@ -2590,45 +2413,6 @@ class EngineOwnSchemasAreListedToo(unittest.TestCase):
         self.assertEqual(result["schemas"], ["bulk", "small"])
 
 
-class RelationTruncation(unittest.TestCase):
-    """`limit` trims the reply, and `truncated` says it did.
-
-    Verified against a live PostgreSQL first; this keeps it from regressing now
-    that the row count is the only signal a caller gets.
-    """
-
-    def _rows(self, count: int):
-        return [("public", f"t{index}", "fk", "public", "parent", "id", f"fk_{index}") for index in range(count)]
-
-    def test_a_schema_under_the_limit_is_not_truncated(self):
-        cursor = RoutingCursor({"FOREIGN KEY": self._rows(2)})
-        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None)
-        self.assertEqual(result["total"], 2)
-        self.assertEqual(len(result["relations"]), 2)
-        self.assertFalse(result["truncated"])
-
-    def test_a_schema_over_the_limit_reports_how_many_it_held(self):
-        cursor = RoutingCursor({"FOREIGN KEY": self._rows(5)})
-        result = engines.list_relations(profile("postgres"), FakeConnection(cursor), None, limit=2)
-        self.assertEqual(len(result["relations"]), 2)
-        self.assertEqual(result["total"], 5, "the caller needs the real size, not the trimmed one")
-        self.assertTrue(result["truncated"])
-
-    def test_sqlite_truncates_the_same_way(self):
-        cursor = RoutingCursor(
-            {
-                "sqlite_master": [("a",), ("b",), ("c",)],
-                'PRAGMA foreign_key_list("a")': [(0, 0, "parent", "pid", "id", "NO ACTION", "NO ACTION", "NONE")],
-                'PRAGMA foreign_key_list("b")': [(0, 0, "parent", "pid", "id", "NO ACTION", "NO ACTION", "NONE")],
-                'PRAGMA foreign_key_list("c")': [(0, 0, "parent", "pid", "id", "NO ACTION", "NO ACTION", "NONE")],
-            }
-        )
-        result = engines.list_relations(profile("sqlite"), FakeConnection(cursor), None, limit=1)
-        self.assertEqual(len(result["relations"]), 1)
-        self.assertEqual(result["total"], 3)
-        self.assertTrue(result["truncated"])
-
-
 class MissingDriverIsInfraError(unittest.TestCase):
     """`infra_error` means "the installation is broken", and only that.
 
@@ -2943,7 +2727,7 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         hint = engines._connect_timeout_hint(3)
         self.assertIn("连接超时（3 秒）", hint)
         self.assertIn("设置", hint)
-        self.assertIn("catalog.connectTimeoutMs", hint)
+        self.assertIn("connection.connectTimeoutMs", hint)
         self.assertIn("3s", hint)
 
     def test_a_refused_connection_does_not_blame_the_timeout_setting(self):
@@ -2953,12 +2737,12 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         refused = engines._connect_failure_hint(
             "connection to server at \"127.0.0.1\", port 5432 failed: Connection refused", 10
         )
-        self.assertNotIn("catalog.connectTimeoutMs", refused)
+        self.assertNotIn("connection.connectTimeoutMs", refused)
         self.assertIn("refused", refused)
         reset = engines._connect_failure_hint("server closed the connection unexpectedly", 10)
-        self.assertNotIn("catalog.connectTimeoutMs", reset)
+        self.assertNotIn("connection.connectTimeoutMs", reset)
         real = engines._connect_failure_hint("connection timed out after 10000 ms", 10)
-        self.assertIn("catalog.connectTimeoutMs", real)
+        self.assertIn("connection.connectTimeoutMs", real)
 
     def test_a_statement_limit_touches_only_the_connection_it_was_given(self):
         # `set_statement_timeout` changes session state, so it must never leak
@@ -3071,9 +2855,9 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         # The cap is what this test is about. A timeout also opens the cooldown
         # window, and that window would answer the second attempt before the cap
         # was ever consulted, so it is switched off here.
-        saved_limits = store.catalog_limits
-        store.catalog_limits = lambda: {**saved_limits(), "connectCooldownMs": 0}
-        self.addCleanup(lambda: setattr(store, "catalog_limits", saved_limits))
+        saved_limits = store.connection_limits
+        store.connection_limits = lambda: {**saved_limits(), "connectCooldownMs": 0}
+        self.addCleanup(lambda: setattr(store, "connection_limits", saved_limits))
         started: list[str] = []
 
         def stuck(name):
@@ -3161,11 +2945,11 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
     def test_the_cooldown_ends_by_itself_when_the_window_passes(self):
         # The window is expressed in time, not in "until someone clears it": the
         # panel's save button must not be the only way back to a real attempt.
-        saved = store.catalog_limits
+        saved = store.connection_limits
         # The spread comes first: `saved()` already carries the shipped value, so
         # writing it last would overwrite the one millisecond this test needs.
-        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
-        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        store.connection_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "connection_limits", saved))
         try:
             engines._start_cooldown("window", "the connection did not answer within 1s", "hint")
             self.assertIsNotNone(engines._cooling_down("window"))
@@ -3178,9 +2962,9 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
         # The end state the user asked for: the pause is temporary. Once it lapses
         # the source is attempted for real again, and the successful attempt leaves
         # no window behind it.
-        saved = store.catalog_limits
-        store.catalog_limits = lambda: {**saved(), "connectCooldownMs": 1}
-        self.addCleanup(lambda: setattr(store, "catalog_limits", saved))
+        saved = store.connection_limits
+        store.connection_limits = lambda: {**saved(), "connectCooldownMs": 1}
+        self.addCleanup(lambda: setattr(store, "connection_limits", saved))
         saved_connect = engines._connect_mysql
         opened: list[str] = []
 

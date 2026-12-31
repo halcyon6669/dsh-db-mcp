@@ -60,8 +60,8 @@ try {
   check('initialize handshake', client.serverInfo !== null, JSON.stringify(client.serverInfo))
   const names = client.tools.map((tool) => tool.name).sort()
   check(
-    'nineteen tools listed',
-    names.length === 19 && names.includes('test_connection') && names.includes('get_ddl') && names.includes('verify_relation') && names.includes('profile_relations'),
+    'nine tools listed',
+    names.length === 9 && names.includes('test_connection') && names.includes('get_ddl'),
     names.join(', '),
   )
   check(
@@ -71,27 +71,23 @@ try {
       'explain_query',
       'list_datasources',
       'list_tables',
-      'list_edges',
-      'propose_relation',
-      'verify_relation',
-      'profile_relations',
-      'discover_relations',
-      'mine_relations',
-      'trace_by_key',
-      'feedback_relation',
-      'set_relation_condition',
-      'delete_edge',
       'execute_sql',
       'execute_sql_many',
       'sample_rows',
+      'get_ddl',
+      'test_connection',
     ].every((name) => names.includes(name)),
     names.join(', '),
   )
-  check('list_relations is gone', !names.includes('list_relations'), names.join(', '))
+  check(
+    'the relation graph and trace tools are gone',
+    ['list_edges', 'propose_relation', 'verify_relation', 'profile_relations', 'discover_relations', 'mine_relations', 'trace_by_key', 'feedback_relation', 'set_relation_condition', 'delete_edge']
+      .every((name) => !names.includes(name)),
+    names.join(', '),
+  )
 
-  // Sharing is a Host-only feature: no MCP tool is added, so the Host reaches
-  // the pure bundle functions through a thin stdin/stdout CLI. Check the routes
-  // and the CLI wiring at source level (no extra MCP tool may appear).
+  // Datasource sharing is a Host-only feature: no MCP tool is added, so the panel
+  // reaches the Host routes directly. Check the routes at source level.
   const hostSource = readFileSync(join(packageDir, 'src', 'host.js'), 'utf8')
   check(
     'no bundle MCP tool was added',
@@ -99,29 +95,8 @@ try {
     names.join(', '),
   )
   check(
-    'the bundle routes are wired through the Python CLI',
-    [
-      '/bundle/export',
-      '/bundle/preview',
-      '/bundle/import',
-      '/bundle/undo',
-      'bundle_cli.py',
-      'sameOrigin(request)',
-    ].every((token) => hostSource.includes(token)) &&
-      /"op":\s*"export"|op:\s*"export"/.test(hostSource),
-  )
-  check(
-    'a preview happens before an import writes anything',
-    // The spec allows either a dryRun flag on /bundle/import OR a separate
-    // /bundle/preview route; the panel uses the preview route.
-    (/dryRun/.test(hostSource) && /\/bundle\/import/.test(hostSource)) ||
-      (/\/bundle\/preview/.test(hostSource) && /op:\s*isPreview\s*\?\s*["']preview["']/.test(hostSource)),
-  )
-  check(
-    'the bundle routes forward the preview revision and no sender trust toggle',
-    !/respectStatus/.test(hostSource) &&
-      /expectedRevision: payload\.expectedRevision/.test(hostSource) &&
-      /callBundleCli\(\{[\s\S]{0,240}op: isPreview \? "preview" : "import",[\s\S]{0,240}expectedRevision: payload\.expectedRevision/.test(hostSource),
+    'the datasource bundle routes are wired',
+    ['/datasources/bundle/preview', '/datasources/bundle/import'].every((token) => hostSource.includes(token)),
   )
 
   const sources = await client.callTool('list_datasources', {})

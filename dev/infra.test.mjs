@@ -77,20 +77,20 @@ try {
 }
 
 /**
- * The catalog refresh limits are needed by three layers: `server/store.py` obeys
+ * The connection limits are needed by three layers: `server/store.py` obeys
  * them, `src/host.js` clamps them, the panel renders them. Three hand-kept copies
  * drift silently — the panel would accept 3000 ms while the server clamped 5000.
- * So the numbers live in `server/catalog-limits.json` and this block proves every
+ * So the numbers live in `server/connection-limits.json` and this block proves every
  * layer reads that file instead of stating its own.
  */
-const limitsFile = JSON.parse(await readFile(join(root, 'server', 'catalog-limits.json'), 'utf8'))
+const limitsFile = JSON.parse(await readFile(join(root, 'server', 'connection-limits.json'), 'utf8'))
 const storeSource = await readFile(join(root, 'server', 'store.py'), 'utf8')
 const hostSource = await readFile(join(root, 'src', 'host.js'), 'utf8')
 const clientSource = await readFile(join(root, 'client.parts', 'app.js'), 'utf8')
 
 check(
   'limits: server/store.py reads the shared file',
-  /CATALOG_LIMITS_FILE\s*=\s*Path\(__file__\)\.resolve\(\)\.parent \/ "catalog-limits\.json"/.test(storeSource),
+  /CONNECTION_LIMITS_FILE\s*=\s*Path\(__file__\)\.resolve\(\)\.parent \/ "connection-limits\.json"/.test(storeSource),
 )
 
 const storeFallback = /_FALLBACK_LIMITS\s*=\s*\{[\s\S]{0,200}?"defaults":\s*\{([^}]*)\}/.exec(storeSource)
@@ -111,10 +111,10 @@ check(
 
 check(
   'limits: src/host.js reads the shared file',
-  /CATALOG_LIMIT_FILE = join\([\s\S]{0,160}?"server",\s*"catalog-limits\.json",?\s*\)/.test(hostSource),
+  /CONNECTION_LIMIT_FILE = join\([\s\S]{0,160}?"server",\s*"connection-limits\.json",?\s*\)/.test(hostSource),
 )
 
-const hostFallback = /CATALOG_LIMIT_FALLBACK\s*=\s*\{([\s\S]{0,400}?)\n  \};/.exec(hostSource)
+const hostFallback = /CONNECTION_LIMIT_FALLBACK\s*=\s*\{([\s\S]{0,400}?)\n  \};/.exec(hostSource)
 const hostBody = hostFallback ? hostFallback[1] : ''
 const hostDefaultsOk = defaultKeys.every(
   (key) => Number(new RegExp(`\\b${key}:\\s*(\\d+)`).exec(hostBody)?.[1]) === limitsFile.defaults[key],
@@ -126,13 +126,13 @@ const hostBoundsOk = Object.keys(limitsFile.bounds).every((key) => {
 check(
   'limits: the host fallback still matches the file',
   Boolean(hostFallback) && hostDefaultsOk && hostBoundsOk,
-  hostFallback ? hostFallback[0].replace(/\s+/g, ' ').slice(0, 200) : 'no CATALOG_LIMIT_FALLBACK found',
+  hostFallback ? hostFallback[0].replace(/\s+/g, ' ').slice(0, 200) : 'no CONNECTION_LIMIT_FALLBACK found',
 )
 
 check(
   'limits: the panel states no numbers of its own',
-  /const CATALOG_RULES = catalogRulesFrom\(tools\)/.test(clientSource) &&
-    !/key: 'perTableMs',\s*min: \d+/.test(clientSource) &&
+  /const CONNECTION_RULES = connectionRulesFrom\(tools\)/.test(clientSource) &&
+    !/key: 'connectTimeoutMs',\s*min: \d+/.test(clientSource) &&
     !defaultKeys.some((key) => new RegExp(`\\b${key}:\\s*\\d`).test(clientSource)),
 )
 
@@ -173,12 +173,9 @@ const mustShip = [
   'bin/dsh-db-mcp.js',
   'src/cli.js',
   'src/host.js',
-  'src/skill.js',
-  'server/catalog-limits.json',
+  'server/connection-limits.json',
   'server/main.py',
   'server/requirements.txt',
-  'skills/db-relations-from-code/SKILL.md',
-  'skills/db-relations-from-code/references/entry-points.md',
   'docs/cli.md',
   'docs/cli.zh.md',
 ]
@@ -196,7 +193,7 @@ check(
    here: every file this checkout would ship from a shipped directory has to be
    named by a `files` pattern, and npm has to agree — a glob that reads correctly
    but that npm matches differently is the same bug one layer down. */
-const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui', 'skills']
+const shippedDirs = ['bin', 'src', 'server', 'docs', 'locale', 'ui']
 
 /* The working tree keeps files that must not reach a user. Each rule is here so
    that a new exclusion has to be justified instead of being smuggled in by
@@ -207,10 +204,6 @@ const notShipped = [
   {
     rule: /^docs\/superpowers\//,
     why: 'implementation plans are working documents for this repository, not for a user',
-  },
-  {
-    rule: /^skills\/[^/]+\/evals\//,
-    why: 'skill eval fixtures drive this repository\'s own scoring runs, not the shipped skill',
   },
   { rule: /(^|\/)__pycache__\//, why: 'bytecode is generated' },
   { rule: /\.pyc$/, why: 'bytecode is generated' },

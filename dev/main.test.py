@@ -177,63 +177,26 @@ class ToolSurface(unittest.TestCase):
     """
 
     def test_the_removed_tools_are_gone(self):
-        self.assertFalse(hasattr(main, "list_relations"))
-
-    def test_the_trace_tool_is_registered(self):
-        self.assertTrue(callable(getattr(main, "trace_by_key", None)))
-        text = main.trace_by_key.__doc__ or ""
-        self.assertIn("value", text)
-
-    def test_the_graph_tools_are_registered(self):
         for name in (
+            "list_relations",
+            "trace_by_key",
             "list_edges",
             "propose_relation",
+            "verify_relation",
+            "profile_relations",
             "discover_relations",
             "mine_relations",
             "feedback_relation",
             "set_relation_condition",
             "delete_edge",
         ):
-            self.assertTrue(callable(getattr(main, name, None)), name)
+            self.assertFalse(hasattr(main, name), name)
 
-
-    def test_the_trace_tool_asks_for_consent_before_a_full_scan(self):
-        # An agent may pass the ids the user agreed to, but the docstring has to
-        # say so out loud: approving a scan is a decision, not a default.
-        text = main.trace_by_key.__doc__ or ""
-        self.assertIn("confirmTargets", text)
-        self.assertIn("explicit consent", text)
-        self.assertIn("edge id", text)
-
-    def test_a_boolean_confirm_slow_never_means_scan_everything(self):
-        # `confirm_slow=True` used to waive every check. It now names no step, so it
-        # must be ignored — only a list of edge ids approves anything. The panel
-        # route is the one place allowed to send the boolean, and it does not.
-        import inspect
-
-        parameter = inspect.signature(main.trace_by_key).parameters["confirm_slow"]
-        self.assertIsNone(parameter.default, "the tool must not default to approving scans")
-        self.assertNotIn("bool", str(parameter.annotation))
-        source = inspect.getsource(main.trace_by_key)
-        self.assertIn("isinstance(confirm_slow, (list, tuple, set))", source)
-
-    def test_the_mining_tool_explains_where_it_reads(self):
-        text = main.mine_relations.__doc__ or ""
-        self.assertIn("audit log", text)
-        self.assertIn("audit_mined", text)
-        self.assertIn("ambiguous", text)
-
-    def test_the_feedback_tool_explains_every_verdict(self):
-        text = main.feedback_relation.__doc__ or ""
-        for verdict in ("ok", "too_many", "missing", "irrelevant", "withdrawn"):
-            self.assertIn(verdict, text)
-        for reason in ("wrong_column", "needs_condition", "not_unique"):
-            self.assertIn(reason, text)
-
-    def test_describe_table_no_longer_promises_foreign_keys(self):
+    def test_describe_table_does_not_promise_foreign_keys(self):
         text = main.describe_table.__doc__ or ""
         self.assertNotIn("foreignKeys", text)
-        self.assertIn("list_edges", text)
+
+
 
     def test_the_fan_out_tool_is_registered(self):
         self.assertIn("execute_sql_many", registered_tools())
@@ -374,278 +337,11 @@ class FanOutTool(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
-class GraphTools(unittest.TestCase):
-    """The graph tools run without a database: the graph is a file, not a query."""
-
-    def setUp(self):
-        import json
-        import os
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "shop",
-                    "name": "shop",
-                    "kind": "sqlite",
-                    "config": {"file": str(Path(self.tmp.name) / "shop.db")},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-
-
-    def test_a_bad_status_filter_comes_back_as_a_user_error(self):
-        payload = main.list_edges(status="maybe")
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error"]["code"], "user_error")
-
-
-    def test_a_bad_verdict_comes_back_as_a_user_error(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        payload = main.feedback_relation(edge["id"], "great")
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["error"]["code"], "user_error")
-
-    def test_a_condition_can_be_attached_and_cleared(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        set_result = main.set_relation_condition(edge["id"], "status = 'POSTED'")
-        self.assertTrue(set_result["changed"])
-        self.assertEqual(set_result["edge"]["condition"], "status = 'POSTED'")
-        cleared = main.set_relation_condition(edge["id"])
-        self.assertTrue(cleared["changed"])
-        self.assertIsNone(cleared["edge"]["condition"])
-
-    def test_deleting_an_edge_empties_the_graph(self):
-        edge = main.propose_relation("a", "id", "b", "id")["edge"]
-        payload = main.delete_edge(edge["id"])
-        self.assertTrue(payload["ok"])
-        self.assertEqual(payload["deleted"]["id"], edge["id"])
-        self.assertEqual(main.list_edges()["edges"], [])
-
-
-@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
-class MiningTheAuditLog(unittest.TestCase):
-    """`mine_relations` turns past statements into pending edges.
-
-    The statement says the columns are equal; only the catalog says which side is
-    the parent. A pair where that cannot be decided must be reported, not guessed
-    into the graph — the walker follows every confirmed edge, so a wrong one is
-    worse than a missing one.
-    """
-
-    def setUp(self):
-        import json
-        import os
-        import sqlite3
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        path = Path(self.tmp.name) / "shop.db"
-        seed = sqlite3.connect(str(path))
-        try:
-            seed.executescript(
-                "create table t_order (id integer primary key, code text);"
-                "create table t_trans (id integer primary key, order_id integer references t_order(id));"
-                "create table t_note (id integer primary key, trans_id integer);"
-                "create table t_account (id integer primary key, account_no text not null);"
-                "create unique index t_account_no on t_account(account_no);"
-                "create table t_ledger (account_no text not null, seq integer not null, primary key(account_no, seq));"
-            )
-            seed.commit()
-        finally:
-            seed.close()
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "shop",
-                    "name": "shop",
-                    "kind": "sqlite",
-                    "config": {"file": str(path)},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
-        self.log = Path(self.tmp.name) / "logs" / "audit.jsonl"
-        self.log.parent.mkdir(parents=True, exist_ok=True)
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def _write_log(self, *statements: str, datasource: str | None = "shop") -> None:
-        import json
-
-        with self.log.open("w", encoding="utf-8") as handle:
-            for sql in statements:
-                record = {"tool": "mcp__db__execute_sql", "datasource": datasource, "sql": sql}
-                handle.write(json.dumps(record) + "\n")
-
-
-    def test_an_empty_log_mines_nothing(self):
-        payload = main.mine_relations()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["mined"], 0)
-        self.assertEqual(payload["edges"], [])
-
-    def test_evidence_in_an_older_segment_is_still_mined(self):
-        # `_write_log` only writes the live file, so the older segment is written
-        # directly here: the point of the test is that the read reaches it.
-        import json
-
-        older = self.log.parent / "audit.2.jsonl"
-        older.write_text(
-            json.dumps(
-                {
-                    "tool": "mcp__db__execute_sql",
-                    "datasource": "shop",
-                    "sql": "select * from t_trans t join t_order o on o.id = t.order_id",
-                }
-            )
-            + "\n",
-            encoding="utf-8",
-        )
-        payload = main.mine_relations()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["imported"], 1, payload)
-        self.assertEqual(payload["edges"][0]["from"], {"table": "t_trans", "column": "order_id"})
-
-    def test_a_pair_with_no_unique_side_is_reported_not_imported(self):
-        # Neither `t_trans.order_id` nor `t_note.trans_id` is unique, so nothing
-        # says which one owns the other.
-        self._write_log("select * from t_note n join t_trans t on t.order_id = n.trans_id")
-        payload = main.mine_relations()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["imported"], 0)
-        self.assertEqual(len(payload["ambiguous"]), 1)
-        self.assertEqual(payload["ambiguous"][0]["reason"], "neither unique")
-
-    def test_mining_twice_does_not_duplicate_an_edge(self):
-        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
-        main.mine_relations()
-        again = main.mine_relations()
-        self.assertEqual(again["imported"], 0)
-        self.assertEqual(again["skipped"], 1)
-        self.assertEqual(len(main.list_edges()["edges"]), 1)
-
-    def test_a_composite_key_column_is_not_unique_on_its_own(self):
-        # `t_ledger` is keyed by (account_no, seq), so account_no repeats once per
-        # seq and cannot be the parent side. Reading every key column as unique
-        # made this pair look like "both unique" and dropped a join that is
-        # plainly a ledger pointing at an account.
-        self._write_log("select * from t_ledger l join t_account a on a.account_no = l.account_no")
-        payload = main.mine_relations()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["ambiguous"], [], "one side is unique, so this is decidable")
-        self.assertEqual(payload["imported"], 1)
-        self.assertEqual(payload["edges"][0]["from"], {"table": "t_ledger", "column": "account_no"})
-        self.assertEqual(payload["edges"][0]["to"], {"table": "t_account", "column": "account_no"})
-
-    def test_a_hand_proposal_is_not_downgraded_by_a_mined_join(self):
-        edge = main.propose_relation("t_trans", "order_id", "t_order", "id")["edge"]
-        self.assertEqual(edge["source"], "manual")
-        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
-        payload = main.mine_relations()
-        self.assertEqual(payload["edges"][0]["source"], "manual", "the catalog is not the only thing a person knows")
-
-
-@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
-class FeedbackReadsTheCatalog(unittest.TestCase):
-    """`feedback_relation` reads the catalog for the trust hints.
-
-    A wrong call signature here would be swallowed by the tool's own `except`
-    and quietly turn every confirmation into `indexed: null` — which looks like
-    "not indexed" and can never earn trust. That is why this suite exists.
-    """
-
-    def setUp(self):
-        import json
-        import os
-        import sqlite3
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        path = Path(self.tmp.name) / "shop.db"
-        seed = sqlite3.connect(str(path))
-        try:
-            seed.executescript(
-                "create table t_order (id integer primary key, code text);"
-                "create table t_trans (id integer primary key, order_id integer references t_order(id));"
-                "create unique index t_trans_id on t_trans(id);"
-            )
-            seed.commit()
-        finally:
-            seed.close()
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "shop",
-                    "name": "shop",
-                    "kind": "sqlite",
-                    "config": {"file": str(path)},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-
-
-
-
-    def test_the_proposal_carries_the_cost_of_the_target_column(self):
-        payload = main.propose_relation("t_trans", "order_id", "t_order", "id")
-        self.assertTrue(payload["ok"], payload)
-        self.assertIs(payload["cost"]["indexed"], True, "t_order.id is the primary key")
-        self.assertIs(payload["cost"]["needsConfirm"], False)
-        self.assertEqual(payload["edge"]["stats"]["indexed"], True)
-
-
-
-
-@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class CatalogCacheWiring(unittest.TestCase):
     """The cached directory is a by-product of the metadata tools, never a hand-written fixture.
 
-    A real sqlite database is read through the same ``describe_table`` /
-    ``discover_relations`` calls the panel makes. Those calls must leave a cache
-    behind; a bundle preview then compares against that cache WITHOUT opening the
+    A real sqlite database is read through the same ``describe_table`` call the panel
+    makes. That call must leave a cache behind; a bundle preview then compares against that cache WITHOUT opening the
     database, so a sender's confirmation is accepted only for tables actually seen.
     """
 
@@ -692,26 +388,20 @@ class CatalogCacheWiring(unittest.TestCase):
             os.environ["DB_MCP_RUNTIME"] = self.saved
         self.tmp.cleanup()
 
-    def test_describe_table_and_discover_relations_leave_a_timestamped_cache(self):
+    def test_describe_table_leaves_a_timestamped_cache(self):
         import json
         import store
 
         described = main.describe_table("t_order")
         self.assertTrue(described["ok"], described)
-        discovered = main.discover_relations()
-        self.assertTrue(discovered["ok"], discovered)
         profile, _ = store.resolve("shop")
         cached = store.load_catalog(profile)
         self.assertIsNotNone(cached, "reading metadata must populate the cache")
         self.assertTrue(cached.get("savedAt"), "a freshly written cache carries its read time")
-        # Both tools contribute tables and their types; no row data is stored.
         names = {str(name).casefold() for name in (cached.get("tables") or {})}
         self.assertIn("t_order", names)
-        self.assertIn("t_trans", names)
         blob = json.dumps(cached, ensure_ascii=False)
         self.assertNotIn("SO-1", blob, "the cache holds no business row values")
-
-
 
 
 class CatalogKeysBySchema(unittest.TestCase):
@@ -1065,7 +755,7 @@ class ConnectFailureReachesEveryTool(unittest.TestCase):
                 self.assertEqual(payload["error"]["code"], "db_error")
                 self.assertIn("did not answer within 1s", payload["error"]["message"])
                 self.assertIn("连接超时（1 秒）", payload["error"]["hint"])
-                self.assertIn("catalog.connectTimeoutMs", payload["error"]["hint"])
+                self.assertIn("connection.connectTimeoutMs", payload["error"]["hint"])
 
     def test_the_stalled_attempt_is_counted_for_the_diagnostics_page(self):
         import store
@@ -1164,94 +854,6 @@ class ManualProbeGate(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
-class NoDefaultSourceReachesTheTools(unittest.TestCase):
-    """The refusal is only useful if a tool actually sends it back.
-
-    `store.resolve` is tested on its own in `store.test.py`; these cases go
-    through the tool layer, because a refusal the model never sees is the same
-    as no refusal at all. `list_edges` is used because it answers from the
-    relation graph without opening a connection, so the only thing that can
-    fail here is datasource resolution.
-    """
-
-    def setUp(self):
-        import json
-        import os
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        self.register(
-            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")}, "readOnly": True},
-            {"id": "reporting", "name": "Reporting", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "rep.db")}, "readOnly": True},
-        )
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def register(self, *sources) -> None:
-        import json
-
-        payload = {"schemaVersion": 1, "datasources": list(sources)}
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(payload), encoding="utf-8")
-
-    def test_a_tool_that_names_no_datasource_is_refused_with_the_ids(self):
-        payload = main.list_edges()
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "user_error")
-        self.assertIn("did not name a datasource", payload["error"]["message"])
-        self.assertIn("2 are configured", payload["error"]["message"])
-        hint = payload["error"].get("hint") or ""
-        self.assertIn("shop", hint)
-        self.assertIn("reporting", hint)
-
-    def test_naming_one_is_answerable(self):
-        payload = main.list_edges(datasource="reporting")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["datasource"]["id"], "reporting")
-
-    def test_the_name_works_as_well_as_the_id(self):
-        payload = main.list_edges(datasource="Shop")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["datasource"]["id"], "shop")
-
-    def test_an_unknown_name_is_a_user_error(self):
-        payload = main.list_edges(datasource="warehouse")
-        self.assertFalse(payload["ok"])
-        self.assertIn("unknown datasource: warehouse", payload["error"]["message"])
-
-    def test_a_leftover_isDefault_does_not_answer_for_the_caller(self):
-        self.register(
-            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {}, "readOnly": True, "isDefault": False},
-            {"id": "reporting", "name": "Reporting", "kind": "sqlite", "config": {}, "readOnly": True, "isDefault": True},
-        )
-        payload = main.list_edges()
-        self.assertFalse(payload["ok"], payload)
-        self.assertIn("did not name a datasource", payload["error"]["message"])
-
-    def test_one_source_can_still_be_omitted(self):
-        self.register(
-            {"id": "shop", "name": "Shop", "kind": "sqlite", "config": {"file": str(Path(self.tmp.name) / "shop.db")}, "readOnly": True},
-        )
-        payload = main.list_edges()
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["datasource"]["id"], "shop")
-
-    def test_list_datasources_no_longer_reports_a_default(self):
-        payload = main.list_datasources()
-        self.assertTrue(payload["ok"], payload)
-        for source in payload["datasources"]:
-            self.assertNotIn("isDefault", source)
-
-
-@unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
 class DatasourceGroups(unittest.TestCase):
     """`execute_sql_many` takes a `group`, so some tool has to name the groups.
 
@@ -1296,250 +898,7 @@ class DatasourceGroups(unittest.TestCase):
         # against, and not null, which is what `None` would publish.
         self.assertEqual(by_id["reporting"]["group"], "")
 
-    def test_another_tools_source_card_is_unchanged(self):
-        payload = main.list_edges(datasource="shop")
-        self.assertTrue(payload["ok"], payload)
-        self.assertNotIn("group", payload["datasource"])
-
-
 @unittest.skipUnless(HAVE_MAIN, "the MCP SDK is not installed for this interpreter")
-class NoDefaultSchemaReachesTheTools(unittest.TestCase):
-    """A table name in two schemas must come back as a question, not a guess.
-
-    `engines` decides this, but only the tool layer turns that decision into a
-    refusal the model can read. A source pinned to nothing is the ordinary case
-    for a server that holds several schemas, and the old behaviour answered from
-    `public` — which describes the wrong table whenever the name is not there.
-
-    The connection is replaced rather than pointed at a real server: these cases
-    are about the answer, and a stub keeps them runnable on any machine.
-    """
-
-    def setUp(self):
-        import json
-        import os
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "gauss",
-                    "name": "gauss",
-                    "kind": "gauss",
-                    "config": {"host": "127.0.0.1", "port": 15432, "database": "postgres"},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(json.dumps(registry), encoding="utf-8")
-        self.saved_connect = main.engines.connect
-
-    def tearDown(self):
-        import os
-
-        main.engines.connect = self.saved_connect
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def _connection(self, answers, fail=()):
-        """A stub connection whose cursors answer the catalogue questions."""
-
-        class StubCursor:
-            def __init__(self, answers, fail):
-                self.answers = answers
-                self.fail = fail
-                self.executed = []
-                self.closed = False
-                self._rows = []
-
-            def execute(self, sql, params=None):
-                text = str(sql)
-                self.executed.append(text)
-                for needle in self.fail:
-                    if needle in text:
-                        raise RuntimeError(f"{needle} is not available")
-                for needle in sorted(self.answers, key=len, reverse=True):
-                    if needle in text:
-                        self._rows = list(self.answers[needle])
-                        return
-                self._rows = []
-
-            def fetchall(self):
-                return list(self._rows)
-
-            def fetchone(self):
-                return self._rows[0] if self._rows else None
-
-            def close(self):
-                self.closed = True
-
-        class StubConnection:
-            def __init__(self, answers, fail):
-                self.cursors = []
-
-                def make(_answers=answers, _fail=fail):
-                    cursor = StubCursor(_answers, _fail)
-                    self.cursors.append(cursor)
-                    return cursor
-
-                self.cursor = make
-
-        return StubConnection(answers, fail)
-
-    def _answer(self, connection):
-        main.engines.connect = lambda _profile, _password, **_kw: (connection, lambda: None)
-
-    def test_describe_table_asks_instead_of_reading_public(self):
-        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
-        self._answer(two)
-        payload = main.describe_table("customer", "gauss")
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "user_error")
-        self.assertIn("customer is in 2 schemas", payload["error"]["message"])
-        self.assertIn("archive, sales", payload["error"]["message"])
-        hint = payload["error"].get("hint") or ""
-        self.assertIn("pass it as 'schema'", hint)
-        self.assertNotIn("information_schema.columns", " ".join(two.cursors[0].executed))
-
-    def test_naming_the_schema_is_answerable(self):
-        two = self._connection({
-            "information_schema.tables": [("sales",), ("archive",)],
-            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
-        })
-        self._answer(two)
-        payload = main.describe_table("customer", "gauss", schema="sales")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["schema"], "sales")
-        self.assertEqual([column["name"] for column in payload["columns"]], ["id"])
-
-    def test_a_single_schema_answers_the_table_itself(self):
-        one = self._connection({
-            "information_schema.tables": [("sales",)],
-            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
-        })
-        self._answer(one)
-        payload = main.describe_table("customer", "gauss")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["schema"], "sales")
-
-    def test_get_ddl_follows_the_same_rule(self):
-        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
-        self._answer(two)
-        payload = main.get_ddl("customer", "gauss")
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "user_error")
-        self.assertIn("pass it as 'schema'", payload["error"].get("hint") or "")
-
-    def test_sample_rows_follows_the_same_rule(self):
-        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
-        self._answer(two)
-        payload = main.sample_rows("customer", "gauss", limit=1)
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "user_error")
-        self.assertIn("archive, sales", payload["error"]["message"])
-
-    def test_discover_relations_asks_before_reading_one_schema_of_many(self):
-        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
-        self._answer(two)
-        payload = main.discover_relations(datasource="gauss")
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "user_error")
-        self.assertIn("did not name a schema", payload["error"]["message"])
-        self.assertIn("archive, sales", payload["error"]["message"])
-
-    def test_discover_relations_says_which_schema_it_read(self):
-        one = self._connection({
-            "information_schema.tables": [("sales",)],
-            "information_schema.table_constraints": [
-                ("sales", "t_order", "id", "sales", "t_customer", "id", "fk_order_customer"),
-            ],
-        })
-        self._answer(one)
-        payload = main.discover_relations(datasource="gauss")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["schema"], "sales")
-        self.assertEqual(payload["total"], 1)
-        self.assertFalse(payload["truncated"])
-
-    def test_a_pinned_profile_is_never_asked(self):
-        registry = {
-            "schemaVersion": 1,
-            "datasources": [
-                {
-                    "id": "gauss",
-                    "name": "gauss",
-                    "kind": "gauss",
-                    "config": {"host": "127.0.0.1", "port": 15432, "database": "postgres", "schema": "sales"},
-                    "readOnly": True,
-                }
-            ],
-        }
-        (Path(self.tmp.name) / "datasources.json").write_text(__import__("json").dumps(registry), encoding="utf-8")
-        pinned = self._connection({
-            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
-        })
-        self._answer(pinned)
-        payload = main.describe_table("customer", "gauss")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["schema"], "sales")
-        self.assertFalse(
-            any("information_schema.tables" in sql for sql in pinned.cursors[0].executed),
-            "a pinned source answers without consulting the catalogue",
-        )
-
-    def _write_log(self, *statements: str) -> None:
-        """Audit lines for the `gauss` source, in the shape `_audited` writes."""
-
-        import json
-
-        log = Path(self.tmp.name) / "logs" / "audit.jsonl"
-        log.parent.mkdir(parents=True, exist_ok=True)
-        with log.open("w", encoding="utf-8") as handle:
-            for sql in statements:
-                record = {"tool": "mcp__db__execute_sql", "datasource": "gauss", "sql": sql}
-                handle.write(json.dumps(record) + "\n")
-
-    def test_mining_an_empty_log_never_asks_for_a_schema(self):
-        # The schema is a question only when a pair has to be oriented. Refusing
-        # before looking at the log made the panel's 从日志挖掘 button fail on a
-        # source that holds two schemas, with nothing to mine in the first place.
-        unreachable = self._connection({})
-        self._answer(unreachable)
-        payload = main.mine_relations(datasource="gauss")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["mined"], 0)
-        self.assertEqual(payload["edges"], [])
-        self.assertEqual(unreachable.cursors, [], "nothing to orient, so nothing was read")
-
-    def test_mining_with_something_to_orient_asks_with_the_choices(self):
-        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
-        two = self._connection({"information_schema.tables": [("archive",), ("sales",)]})
-        self._answer(two)
-        payload = main.mine_relations(datasource="gauss")
-        self.assertFalse(payload["ok"], payload)
-        self.assertEqual(payload["error"]["code"], "needs_schema")
-        self.assertEqual(payload["schemas"], ["archive", "sales"])
-        self.assertIn("did not name a schema", payload["error"]["message"])
-
-    def test_naming_the_schema_answers_a_mine(self):
-        self._write_log("select * from t_trans t join t_order o on o.id = t.order_id")
-        named = self._connection({
-            "information_schema.tables": [("archive",), ("sales",)],
-            "information_schema.columns": [("id", "integer", "NO", None, None, None, None)],
-        })
-        self._answer(named)
-        payload = main.mine_relations(datasource="gauss", schema="sales")
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["mined"], 1)
-
-
 class ToolThreads(unittest.TestCase):
     """The tools must not run on the event loop.
 
@@ -1653,63 +1012,6 @@ class ToolThreads(unittest.TestCase):
             0.2,
             f"the fast call finished only {lead:.3f}s before the slow one — it waited",
         )
-
-
-class ConcurrentWrites(unittest.TestCase):
-    """Two tools editing one datasource must not lose an update.
-
-    The graph is a read-modify-write JSON file. With the tools
-    on a worker pool, two calls against one datasource interleave: both load the
-    file, both add their own row, and the second save overwrites the first. That
-    was measured, not theorised — eight threads making 320 proposals left 40
-    edges on disk, and 280 updates were gone.
-    """
-
-    def setUp(self):
-        import os
-        import tempfile
-
-        self.tmp = tempfile.TemporaryDirectory()
-        self.saved = os.environ.get("DB_MCP_RUNTIME")
-        os.environ["DB_MCP_RUNTIME"] = self.tmp.name
-
-    def tearDown(self):
-        import os
-
-        if self.saved is None:
-            os.environ.pop("DB_MCP_RUNTIME", None)
-        else:
-            os.environ["DB_MCP_RUNTIME"] = self.saved
-        self.tmp.cleanup()
-
-    def test_no_proposal_is_lost_when_threads_write_at_once(self):
-        import threading
-
-        profile = {"id": "racy", "kind": "sqlite"}
-        main.relations.save(profile, main.relations._blank(profile))
-
-        def add(index):
-            for step in range(20):
-                main.relations.propose(profile, f"t{index}_{step}", "id", "t_parent", "id")
-
-        threads = [threading.Thread(target=add, args=(index,)) for index in range(6)]
-        for thread in threads:
-            thread.start()
-        for thread in threads:
-            thread.join()
-
-        doc = main.relations.load(profile)
-        self.assertEqual(len(doc["edges"]), 120, "an edge was lost to a concurrent save")
-        self.assertEqual(len({edge["id"] for edge in doc["edges"]}), 120)
-
-    def test_a_save_leaves_no_temporary_files_behind(self):
-        from pathlib import Path as _Path
-
-        profile = {"id": "leftover", "kind": "sqlite"}
-        main.relations.save(profile, main.relations._blank(profile))
-        directory = _Path(self.tmp.name) / "relations"
-        leftovers = [item.name for item in directory.iterdir() if item.name.endswith(".tmp")]
-        self.assertEqual(leftovers, [])
 
 
 if __name__ == "__main__":

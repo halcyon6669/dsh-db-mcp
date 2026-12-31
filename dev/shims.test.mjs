@@ -91,8 +91,8 @@ console.log('after reload:', health2.ok, health2.plugin.version)
 const scan = await (await fetch(`${base}/dbeaver/scan`)).json()
 console.log('scan:', scan.ok, scan.sources.length, scan.sources[0]?.connections.length)
 
-// The MCP server needs the runtime venv; this temp dir has none, so the start is
-// expected to fail. What matters here is that the tool definitions were built.
+// The tool definitions are registered through the Host names; what matters here is
+// that the whole surface a session sees is built and rendered.
 const start = await fetch(`${base}/mcp/start`, { method: 'POST' })
 const startBody = await start.json()
 const names = registered.map((definition) => definition.name).sort()
@@ -112,8 +112,8 @@ const ok =
   health2.plugin.version === health.plugin.version &&
   scan.ok === true &&
   manifest.ok === true &&
-  (registered.length === 22 || startBody.phase === 'failed')
+  (registered.length === 10 || startBody.phase === 'failed')
 console.log('manifest:', manifest.message)
 console.log(ok ? 'shims: ok' : 'shims: FAILED')
 server.close()
-process.exit(ok && (registered.length === 22 || startBody.phase === 'failed') ? 0 : 1)
+process.exit(ok && (registered.length === 10 || startBody.phase === 'failed') ? 0 : 1)

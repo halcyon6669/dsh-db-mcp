@@ -462,8 +462,8 @@ try {
   check('an out-of-range limit is refused', badLimit.status === 400 && /limits\.maxRows/.test(String(badLimit.body?.error || '')), JSON.stringify(badLimit.body?.error))
   const badText = await post('/settings', { textPolicy: 'sometimes' })
   check('an unknown text policy is refused', badText.status === 400 && /textPolicy/.test(String(badText.body?.error || '')), JSON.stringify(badText.body?.error))
-  const notAnObject = await post('/settings', { cost: 'fast' })
-  check('a non-object section is refused', notAnObject.status === 400 && /cost/.test(String(notAnObject.body?.error || '')), JSON.stringify(notAnObject.body?.error))
+  const notAnObject = await post('/settings', { connection: 'fast' })
+  check('a non-object section is refused', notAnObject.status === 400 && /connection/.test(String(notAnObject.body?.error || '')), JSON.stringify(notAnObject.body?.error))
   /* A partial patch is still a patch: fields it does not mention keep their value. */
   const partial = await post('/settings', { limits: { maxRows: 90 } })
   check('a partial limit patch is accepted', partial.status === 200 && partial.body?.settings?.limits?.maxRows === 90, JSON.stringify(partial.body?.settings?.limits))
@@ -478,7 +478,7 @@ try {
       {
         allowWrite: false,
         auditLog: true,
-        catalog: { perTableMs: 4500, totalMs: 12000, connectTimeoutMs: 45000, watchdogMarginMs: 12345, futureCatalogKnob: 'keep' },
+        connection: { connectTimeoutMs: 45000, connectCooldownMs: 12000, futureConnectionKnob: 'keep' },
         limits: { sampleRows: 15, maxRows: 120, futureLimitKnob: true },
         futureKnob: { nested: [1, 2, 3] },
         anotherUnknown: 'keep me',
@@ -498,18 +498,16 @@ try {
   )
   check(
     'saving a field keeps unknown keys inside the nested objects',
-    merged.catalog?.futureCatalogKnob === 'keep' && merged.limits?.futureLimitKnob === true,
-    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+    merged.connection?.futureConnectionKnob === 'keep' && merged.limits?.futureLimitKnob === true,
+    JSON.stringify({ connection: merged.connection, limits: merged.limits }),
   )
   check(
     'non-default limits survive a save',
-    merged.catalog?.connectTimeoutMs === 45000 &&
-      merged.catalog?.watchdogMarginMs === 12345 &&
-      merged.catalog?.perTableMs === 4500 &&
-      merged.catalog?.totalMs === 12000 &&
+    merged.connection?.connectTimeoutMs === 45000 &&
+      merged.connection?.connectCooldownMs === 12000 &&
       merged.limits?.sampleRows === 15 &&
       merged.limits?.maxRows === 120,
-    JSON.stringify({ catalog: merged.catalog, limits: merged.limits }),
+    JSON.stringify({ connection: merged.connection, limits: merged.limits }),
   )
   // A corrupt file has nothing worth keeping, and must not be resurrected as a
   // half-object: the known defaults are written and the switch stays off.
@@ -517,11 +515,11 @@ try {
   const recovered = await post('/settings', { allowWrite: false })
   check('a corrupt settings file is rewritten cleanly', recovered.body?.settings?.allowWrite === false, JSON.stringify(recovered.body))
   const rewritten = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
-  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,auditRetentionSegments,catalog,cost,disabledTools,httpEnabled,httpPort,limits,profiling,statementTimeoutMs,textPolicy,updatedAt', Object.keys(rewritten).join(','))
+  check('a corrupt file leaves no partial keys behind', Object.keys(rewritten).sort().join(',') === 'allowWrite,auditLog,auditRetentionSegments,connection,disabledTools,httpEnabled,httpPort,limits,statementTimeoutMs,textPolicy,updatedAt', Object.keys(rewritten).join(','))
   check(
     'a corrupt file is not resurrected with a partial section',
-    rewritten.limits && rewritten.cost && rewritten.catalog && typeof rewritten.httpPort === 'number',
-    JSON.stringify({ limits: rewritten.limits, cost: rewritten.cost, catalog: rewritten.catalog }),
+    rewritten.limits && rewritten.connection && typeof rewritten.httpPort === 'number',
+    JSON.stringify({ limits: rewritten.limits, connection: rewritten.connection }),
   )
 
   /* Every settings save reads the file, lays its own field over it and writes the
@@ -533,8 +531,8 @@ try {
     post('/settings', { textPolicy: 'full' }),
     post('/settings', { limits: { maxRows: 150 } }),
     post('/settings', { limits: { sampleRows: 7 } }),
-    post('/settings', { cost: { slowMs: 350 } }),
-    post('/settings', { catalog: { perTableMs: 4200 } }),
+    post('/settings', { connection: { connectTimeoutMs: 3500 } }),
+    post('/settings', { connection: { connectCooldownMs: 42000 } }),
     post('/settings', { disabledTools: ['execute_sql'] }),
     post('/settings', { auditLog: false }),
   ])
@@ -550,16 +548,15 @@ try {
       settingsAfterBurst.textPolicy === 'full' &&
       settingsAfterBurst.limits?.maxRows === 150 &&
       settingsAfterBurst.limits?.sampleRows === 7 &&
-      settingsAfterBurst.cost?.slowMs === 350 &&
-      settingsAfterBurst.catalog?.perTableMs === 4200 &&
+      settingsAfterBurst.connection?.connectTimeoutMs === 3500 &&
+      settingsAfterBurst.connection?.connectCooldownMs === 42000 &&
       JSON.stringify(settingsAfterBurst.disabledTools) === JSON.stringify(['execute_sql']) &&
       settingsAfterBurst.auditLog === false,
     JSON.stringify({
       allowWrite: settingsAfterBurst.allowWrite,
       textPolicy: settingsAfterBurst.textPolicy,
       limits: settingsAfterBurst.limits,
-      cost: settingsAfterBurst.cost?.slowMs,
-      catalog: settingsAfterBurst.catalog?.perTableMs,
+      connection: settingsAfterBurst.connection,
       disabledTools: settingsAfterBurst.disabledTools,
       auditLog: settingsAfterBurst.auditLog,
     }),
@@ -570,8 +567,7 @@ try {
     textPolicy: 'auto',
     disabledTools: [],
     limits: { sampleRows: 20, maxRows: 200 },
-    cost: { slowMs: 200 },
-    catalog: { perTableMs: 5000 },
+    connection: { connectTimeoutMs: 10000, connectCooldownMs: 15000 },
   })
 
   const before = await get('/scopes')
@@ -1182,70 +1178,26 @@ try {
     JSON.stringify(clamped.body?.limits),
   )
 
-  /* The three cost thresholds are the same kind of setting as the row limits:
-     written by the panel, read by the Python side out of the same file. */
-  const costDefaults = await get('/tools')
-  check(
-    'the tool list carries the three cost thresholds',
-    costDefaults.body?.cost?.slowMs === 200 &&
-      costDefaults.body?.cost?.timingWindow === 5 &&
-      costDefaults.body?.cost?.bigTableRows === 1000000 &&
-      !('trustSamples' in (costDefaults.body?.cost || {})),
-    JSON.stringify(costDefaults.body?.cost),
-  )
-
-  await post('/settings', { cost: { slowMs: 50, timingWindow: 9, bigTableRows: 5000 } })
-  const savedCost = await get('/tools')
-  check(
-    'cost thresholds are saved',
-    savedCost.body?.cost?.slowMs === 50 &&
-      savedCost.body?.cost?.timingWindow === 9 &&
-      savedCost.body?.cost?.bigTableRows === 5000,
-    JSON.stringify(savedCost.body?.cost),
-  )
-  const costOnDisk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
-  check(
-    'cost thresholds land in the same settings file',
-    costOnDisk?.cost?.slowMs === 50 && costOnDisk?.cost?.bigTableRows === 5000,
-    JSON.stringify(costOnDisk?.cost),
-  )
-
-  await post('/settings', { cost: { slowMs: 0, timingWindow: 999, bigTableRows: true } })
-  const clampedCost = await get('/tools')
-  check(
-    'out of range cost thresholds fall back to the defaults',
-    clampedCost.body?.cost?.slowMs === 200 &&
-      clampedCost.body?.cost?.timingWindow === 5 &&
-      clampedCost.body?.cost?.bigTableRows === 1000000,
-    JSON.stringify(clampedCost.body?.cost),
-  )
-
-  await post('/settings', { cost: { slowMs: 50 } })
-  const partialCost = await get('/tools')
-  check(
-    'a partial cost patch keeps the other two',
-    partialCost.body?.cost?.slowMs === 50 && partialCost.body?.cost?.timingWindow === 5,
-    JSON.stringify(partialCost.body?.cost),
-  )
-
-  const catalogDefaults = await get('/tools')
-  // The numbers live in server/catalog-limits.json; the test reads them from there
+  /* The two connection limits are the settings the context card edits: written
+     by the panel, read by the Host and the Python side out of the same file. */
+  const connectionDefaults = await get('/tools')
+  // The numbers live in server/connection-limits.json; the test reads them from there
   // rather than repeating them, so changing the file cannot make this check lie.
   const limitsFile = JSON.parse(
-    await readFile(new URL('../server/catalog-limits.json', import.meta.url), 'utf8'),
+    await readFile(new URL('../server/connection-limits.json', import.meta.url), 'utf8'),
   )
   const wants = limitsFile.defaults
   check(
-    'the tool list carries the two catalog refresh limits',
-    catalogDefaults.body?.catalog?.perTableMs === wants.perTableMs &&
-      catalogDefaults.body?.catalog?.totalMs === wants.totalMs,
-    JSON.stringify(catalogDefaults.body?.catalog),
+    'the tool list carries the two connection limits',
+    connectionDefaults.body?.connection?.connectTimeoutMs === wants.connectTimeoutMs &&
+      connectionDefaults.body?.connection?.connectCooldownMs === wants.connectCooldownMs,
+    JSON.stringify(connectionDefaults.body?.connection),
   )
   check(
-    'the tool list carries the bounds the panel must not exceed',
-    Array.isArray(catalogDefaults.body?.catalogRules) &&
-      catalogDefaults.body.catalogRules.length === Object.keys(wants).length &&
-      catalogDefaults.body.catalogRules.every((rule) => {
+    'the tool list carries the bounds for the connection limits',
+    Array.isArray(connectionDefaults.body?.connectionRules) &&
+      connectionDefaults.body.connectionRules.length === Object.keys(wants).length &&
+      connectionDefaults.body.connectionRules.every((rule) => {
         const pair = limitsFile.bounds[rule.key]
         return (
           Array.isArray(pair) &&
@@ -1254,39 +1206,41 @@ try {
           rule.fallback === wants[rule.key]
         )
       }),
-    JSON.stringify(catalogDefaults.body?.catalogRules),
+    JSON.stringify(connectionDefaults.body?.connectionRules),
   )
 
-  await post('/settings', { catalog: { perTableMs: 3000, totalMs: 45000 } })
-  const savedCatalog = await get('/tools')
+  await post('/settings', { connection: { connectTimeoutMs: 3000, connectCooldownMs: 45000 } })
+  const savedConnection = await get('/tools')
   check(
-    'the catalog refresh limits are saved',
-    savedCatalog.body?.catalog?.perTableMs === 3000 && savedCatalog.body?.catalog?.totalMs === 45000,
-    JSON.stringify(savedCatalog.body?.catalog),
+    'the connection limits are saved',
+    savedConnection.body?.connection?.connectTimeoutMs === 3000 &&
+      savedConnection.body?.connection?.connectCooldownMs === 45000,
+    JSON.stringify(savedConnection.body?.connection),
   )
-  const catalogOnDisk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+  const connectionOnDisk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
   check(
-    'the catalog limits land in the same settings file',
-    catalogOnDisk?.catalog?.perTableMs === 3000 && catalogOnDisk?.catalog?.totalMs === 45000,
-    JSON.stringify(catalogOnDisk?.catalog),
-  )
-
-  await post('/settings', { catalog: { perTableMs: 1, totalMs: 'later' } })
-  const clampedCatalog = await get('/tools')
-  check(
-    'out of range catalog limits fall back to the defaults',
-    clampedCatalog.body?.catalog?.perTableMs === wants.perTableMs &&
-      clampedCatalog.body?.catalog?.totalMs === wants.totalMs,
-    JSON.stringify(clampedCatalog.body?.catalog),
+    'the connection limits land in the same settings file',
+    connectionOnDisk?.connection?.connectTimeoutMs === 3000 &&
+      connectionOnDisk?.connection?.connectCooldownMs === 45000,
+    JSON.stringify(connectionOnDisk?.connection),
   )
 
-  await post('/settings', { catalog: { perTableMs: 2500 } })
-  const partialCatalog = await get('/tools')
+  await post('/settings', { connection: { connectTimeoutMs: 1, connectCooldownMs: 'later' } })
+  const clampedConnection = await get('/tools')
   check(
-    'a partial catalog patch keeps the other limit',
-    partialCatalog.body?.catalog?.perTableMs === 2500 &&
-      partialCatalog.body?.catalog?.totalMs === wants.totalMs,
-    JSON.stringify(partialCatalog.body?.catalog),
+    'out of range connection limits fall back to the defaults',
+    clampedConnection.body?.connection?.connectTimeoutMs === wants.connectTimeoutMs &&
+      clampedConnection.body?.connection?.connectCooldownMs === wants.connectCooldownMs,
+    JSON.stringify(clampedConnection.body?.connection),
+  )
+
+  await post('/settings', { connection: { connectTimeoutMs: 2500 } })
+  const partialConnection = await get('/tools')
+  check(
+    'a partial connection patch keeps the other limit',
+    partialConnection.body?.connection?.connectTimeoutMs === 2500 &&
+      partialConnection.body?.connection?.connectCooldownMs === wants.connectCooldownMs,
+    JSON.stringify(partialConnection.body?.connection),
   )
 
   const limitTools = (limits.body?.tools || []).filter((tool) => tool.limit)
@@ -1299,78 +1253,20 @@ try {
   const unknown = await post('/clients/configure', { client: 'nope' })
   check('an unknown client is refused', unknown.status === 404 && /unknown client/.test(String(unknown.body?.error || '')))
 
-  /* The graph page has routes of its own. They must exist even when the Python
-     server is down (the panel then shows the failure instead of a 404), and they
-     must not be reachable from another origin — the panel is the only client. */
-  const graphRoutes = [
-    ['GET', '/relations?datasource=alpha'],
+  /* The relation-graph and trace routes are gone; among the tool-calling routes
+     the panel only still speaks to `/sql`. */
+  for (const [method, path] of [
+    ['GET', '/relations'],
     ['POST', '/relations/discover'],
-    ['POST', '/relations/propose'],
-    ['POST', '/relations/feedback'],
-    ['POST', '/relations/condition'],
-    ['POST', '/relations/delete'],
-    ['POST', '/relations/mine'],
-    ['POST', '/relations/verify'],
-    ['POST', '/relations/profile'],
-    ['POST', '/relations/approve'],
-    ['POST', '/relations/reject'],
-    ['POST', '/relations/revoke'],
     ['POST', '/trace'],
-    ['POST', '/sql'],
-  ]
-  for (const [method, path] of graphRoutes) {
+  ]) {
     const response = method === 'GET' ? await get(path) : await post(path, {})
     check(
-      `the graph route ${method} ${path.split('?')[0]} exists`,
-      response.status !== 404,
+      `the removed route ${method} ${path} is a 404`,
+      response.status === 404,
       `${response.status} ${JSON.stringify(response.body).slice(0, 120)}`,
     )
   }
-
-  const crossOrigin = await fetch(base + PREFIX + '/relations/delete', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', origin: 'http://elsewhere.example' },
-    body: JSON.stringify({ edge_id: 'e_000000' }),
-  })
-  check('a graph write from another origin is refused', crossOrigin.status === 403)
-
-  const graphArgs = await post('/relations/feedback', { edge_id: 'e_000000', verdict: 'ok', fanout: 'lots' })
-  check(
-    'a graph route forwards only the arguments it knows',
-    graphArgs.status !== 404 && !/fanout/.test(JSON.stringify(graphArgs.body?.error || '')),
-    JSON.stringify(graphArgs.body).slice(0, 160),
-  )
-
-  /* Both list routes read one source, so a call that names none is a mistake in
-     the request and says so with a 400 — the answer `/schema` already gave. It
-     used to be a 200 carrying the tool's own envelope, which reads as "the
-     request was fine, the answer is no". */
-  const noSourceEdges = await get('/relations')
-  check(
-    'GET /relations without a datasource is refused',
-    noSourceEdges.status === 400,
-    `${noSourceEdges.status} ${JSON.stringify(noSourceEdges.body?.error)}`,
-  )
-
-  /* An id is the one thing these writes cannot invent. An empty one used to
-     travel all the way down and come back as "unknown edge: " with nothing
-     after the colon — true, useless, and a 200. */
-  const noEdgeId = await post('/relations/delete', { datasource: 'alpha' })
-  check(
-    'a graph write without an edge_id is refused',
-    noEdgeId.status === 400 && /edge_id/.test(String(noEdgeId.body?.error || '')),
-    JSON.stringify(noEdgeId.body?.error),
-  )
-
-  /* The trace route is the one place the panel could turn into a SQL console by
-     degrees. It forwards a value and the knobs around it — a statement smuggled
-     into the body must never reach the tool. */
-  const traceArgs = await post('/trace', { value: '1', datasource: 'alpha', sql: 'select 1', statement: 'select 1' })
-  check(
-    'the trace route has no SQL argument at all',
-    traceArgs.status !== 404 && !/sql|statement/.test(JSON.stringify(traceArgs.body?.error || '')),
-    JSON.stringify(traceArgs.body).slice(0, 160),
-  )
 
   /* `/sql` is the deliberate exception to all of that: one route that takes a
      statement and runs it on the ticked sources. The exception has to stay

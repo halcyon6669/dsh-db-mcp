@@ -162,9 +162,9 @@ What keeps that from being a hole:
   envelope like any other. A working local password is kept unless the endpoint
   moved — the old one belonged to the old endpoint and cannot open the new one.
 
-The bundle's own fingerprint covers the endpoints and accounts, not the relation
-graph, so a graph bundle and a datasource bundle cannot be mistaken for one
-another, and an import refuses a file that changed since the preview.
+The bundle's own fingerprint covers the endpoints and accounts, and an import
+refuses a file that changed since the preview or one that is not a datasource
+bundle at all.
 
 ## The SQL page
 
@@ -195,9 +195,9 @@ page cannot make that call by accident; what it does not buy is proof that a per
 looked. On a single source there is no box at all, because the source's own switches are
 the whole decision.
 
-None of this reaches the other pages. **Trace** and **Relations** still build
-their statements server-side from the graph, and the structure browser still forwards
-only `list_tables` and `describe_table` — nothing there became a free-text box.
+None of this reaches the other pages. The structure browser still forwards only
+`list_tables` and `describe_table`, and the remaining pages have no free-text SQL
+box — the SQL tab is the one page where the statement is yours.
 
 ## Limiting one conversation
 
@@ -289,6 +289,14 @@ two bounds sit on every call:
 Both are about the child process, not about permissions: they bound what a
 well-behaved call can cost, and they do not replace the write switch or the DDL
 opt-in.
+
+The connection itself has its own bounds. `connection.connectTimeoutMs` (default
+10000 ms, 1000–120000) caps how long the driver waits for a server that accepts
+but never answers, and `connection.connectCooldownMs` (default 15000 ms,
+0–300000) is the retry pause a failed source gets before an automatic attempt is
+made again. Both are edited in the card on the **Tools** tab and re-read on the
+next connection; a legacy `catalog` section in `settings.json` is still read as
+a fallback.
 
 ## Audit log
 

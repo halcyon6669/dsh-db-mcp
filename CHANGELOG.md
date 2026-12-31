@@ -22,66 +22,41 @@ report of each version in more detail.
 ## [Unreleased]
 
 ### Added
-- **Relations has a four-step trust workflow.** A proposed or mined join is a
-  `candidate`; the server checks columns, type compatibility and a
-  single-column unique target with `verify_relation` to mark it `verified`;
-  only a human reviewer can `approve`, `reject` or `revoke` it. Declared foreign
-  keys remain `declared`. Traces follow only `approved` and `declared` edges
-  and record their own observations; caller feedback can withdraw trust but
-  never grant it.
-- **Data profiling suggests joins without changing trust.** On the Relations
-  page (SQLite, PostgreSQL and openGauss/GaussDB), **Profile data** ranks comparable key/column
-  pairs, records bounded sample evidence (grades A–D, misses, flags, coverage)
-  and proposes `profiled` candidates. Full anti-join checks run only from a
-  single pending plan after explicit human confirmation or an explicit opaque
-  `probeId`; plans expire, are one-use and are bound to the source and columns.
-  `mcp__db__profile_relations`, the matching Host route and read-only CLI are
-  included.
-- **Graph sharing is evidence, not trust.** Bundle export carries join provenance
-  and sender evidence but no approvals, verifications, observations or
-  measurements; every imported or mined join still needs local verification and
-  human approval.
-
-### Changed
-- **Join mining uses SQLGlot.** `mine_relations` extracts only positive
-  conjunctive equalities from explicit joins and legacy comma joins; it keeps
-  self-joins and bounded provenance, rejects ambiguous directions, and ignores
-  unsafe predicates or derived-table guesses.
-- **Relation review is explicit.** The graph separates server verification,
-  human approval and profile evidence, offers state-specific actions and exposes
-  editable per-source review controls. Trace hints show candidate and verified
-  edges without walking them.
+- **Connection limits are their own settings section.**
+  `connection.connectTimeoutMs` (default 10000 ms, range 1000–120000) and
+  `connection.connectCooldownMs` (default 15000 ms, range 0–300000) live in
+  `settings.json` and are described to every layer by
+  `server/connection-limits.json`; the Tools tab's *Context optimisation* card
+  edits them. `GET /tools` reports `connection` and `connectionRules`, and the
+  Host and Python server apply the same connect timeout and retry interval to
+  every tool call. Values left in the retired `catalog` section are still read
+  until the next save, which drops the retired `cost`, `profiling` and
+  `catalog` sections.
 
 ### Removed
-- **Scenes are removed.** `list_scenes`, `save_scene`, `delete_scene` and
-  `preview_aliases` — named per-datasource table sets, their business-order
-  stages, business keys and weak links — are gone, along with the `scene`
-  parameter of `trace_by_key` (traces are whole-graph walks again), the
-  `/scenes` host routes and the panel's Scenes tab. Bundle export and import
-  carry joins only: no scene names, stages or business keys. The trace page
-  reads the whole relation graph, and the Relations page remains the one place
-  a join is managed. (`server/scenes.py`, `server/main.py`, `server/tracing.py`,
-  `server/bundle.py`, `server/bundle_cli.py`, `src/host.js`, `src/tools.js`,
-  `client.js`, `client.parts/app.js`, `client.parts/dict.js`,
-  `client.parts/style.js`, `dev/*`, `README.md`, `README.zh.md`, `docs/*.md`,
-  `skills/db-relations-from-code/references/entry-points.md`.)
-
-### Fixed
-- **Dependency setup no longer demands an unavailable SQLGlot release.** Removed
-  the duplicate `sqlglot>=29,<30` requirement from `server/requirements.txt`;
-  the single remaining `sqlglot>=25,<30` range also resolves on package indexes
-  whose newest release is 27.29.0.
-- **Profiling asks for a schema before suggesting explicit tables.** When an
-  unpinned source spans schemas and its table listing is truncated,
-  `profile_relations` now returns `needs_schema` with every schema from the
-  complete catalog listing. Choosing one profiles that schema; a truncated
-  single-schema listing keeps the `tables=[...]` hint.
-- **GaussDB profiling reports type misses as evidence.** Values whose strict type
-  family cannot occur in the parent key are recorded as unmatched probes instead
-  of being bound to a predicate the driver rejects. Driver errors are classified
-  on their message rather than the connection string, so a DSN `connect_timeout`
-  option is no longer mistaken for a query timeout.
-
+- **The relation graph, tracing and profiling are removed.** The nine
+  relation/trace tools (`list_edges`, `propose_relation`, `discover_relations`,
+  `mine_relations`, `feedback_relation`, `set_relation_condition`,
+  `delete_edge`, `trace_by_key`, `profile_relations`) and the matching Host
+  routes (`/relations`, `/relations/discover`, `/trace`) are gone, together
+  with `server/relations.py`, `server/tracing.py`, `server/mining.py`,
+  `server/profiling.py`, `server/profile_cli.py`,
+  `server/review_cli.py`, the bundled `db-relations-from-code` skill and its
+  `src/skill.js`. The panel's Relations and Trace tabs, the `cost`, `profiling`
+  and `catalog` settings (including catalog refresh limits and
+  `server/catalog-limits.json`) and the `sqlglot` requirement are removed too.
+  The nine remaining MCP tools are `test_connection`, `list_datasources`,
+  `list_tables`, `describe_table`, `get_ddl`, `sample_rows`, `execute_sql`,
+  `execute_sql_many` and `explain_query`, plus the Host-native
+  `session_scope`.
+- **Scenes are removed.** `list_scenes`, `save_scene`, `delete_scene`,
+  `preview_aliases`, the `/scenes` routes and the panel's Scenes tab are gone,
+  along with `server/scenes.py`.
+- **Graph sharing is removed.** The relation-graph bundle export/preview/import
+  code (`server/bundle.py`, `server/bundle_cli.py` and their routes) is
+  deleted. Sharing now covers the data-source list only; its bundle can still
+  carry saved passwords when exported as plain text, or sealed with a
+  passphrase.
 ## [3.7.1] - 2026-12-23
 
 ### Fixed
