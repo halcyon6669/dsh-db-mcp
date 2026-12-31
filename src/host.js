@@ -5337,8 +5337,8 @@ export function createHost(options = {}) {
     };
   }
 
-  /* The graph, the scenes and the cached directory are stored per datasource id
-     (relations/<id>.json, scenes/<id>.json, catalog/<id>.json and one
+  /* The graph and the cached directory are stored per datasource id
+     (relations/<id>.json, catalog/<id>.json and one
      catalog/<id>__<schema>.json per schema). They are not part of the registry,
      so removing a source used to leave all of them behind — and the next source
      registered under the same id inherited a graph whose tables may not exist in
@@ -5356,7 +5356,6 @@ export function createHost(options = {}) {
     };
     if (!/^[A-Za-z0-9][A-Za-z0-9-]{0,31}$/.test(id)) return wouldRemove;
     await remove(join(dir, "relations", `${id}.json`));
-    await remove(join(dir, "scenes", `${id}.json`));
     const catalogDir = join(dir, "catalog");
     let names = [];
     try {
@@ -6478,18 +6477,6 @@ export function createHost(options = {}) {
           const result = await callTool("list_edges", args);
           return sendJson(response, result.status, result.body);
         }
-        if (route === "/scenes") {
-          const search = new URL(request.url, "http://localhost").searchParams;
-          const datasource = trimmed(search.get("datasource"));
-          if (!datasource)
-            return sendJson(response, 400, {
-              ok: false,
-              error: "datasource is required",
-              hint: "list_scenes reads one source at a time; pick one from GET /datasources",
-            });
-          const result = await callTool("list_scenes", { datasource });
-          return sendJson(response, result.status, result.body);
-        }
         if (route === "/mcp/status") {
           const state = bridge.status();
           return sendJson(response, 200, {
@@ -6768,7 +6755,7 @@ export function createHost(options = {}) {
         /* One missing field used to travel all the way down and come back as the
            Python side's "unknown edge: " with the id interpolated blank — a 200
            that says nothing about what the caller forgot. Checked here instead,
-           the way the scene routes check the fields they need. */
+           the way the other routes check the fields they need. */
         const edgeId = trimmed(payload.edge_id);
         if (!edgeId)
           return sendJson(response, 400, {
@@ -6869,62 +6856,6 @@ export function createHost(options = {}) {
         });
         return sendJson(response, result.status, result.body);
       }
-      if (route === "/scenes/save") {
-        const result = await callTool("save_scene", {
-          name: trimmed(payload.name),
-          tables: Array.isArray(payload.tables) ? payload.tables : [],
-          datasource: trimmed(payload.datasource) || undefined,
-          // An empty string is forwarded as such: the store only replaces a
-          // note that was actually sent, so this is how a note is cleared.
-          note: typeof payload.note === "string" ? payload.note.trim() : undefined,
-          scene_id: trimmed(payload.scene_id) || undefined,
-          // Stages are optional: undefined leaves them alone, [] clears them.
-          stages: Array.isArray(payload.stages) ? payload.stages : undefined,
-          // Business keys: undefined leaves them alone, explicit [] clears them.
-          // `aliases` is an object of key name to columns, not a list — checking
-          // it with Array.isArray dropped every business key on the way in.
-          aliases:
-            payload.aliases && typeof payload.aliases === "object" && !Array.isArray(payload.aliases)
-              ? payload.aliases
-              : Array.isArray(payload.aliases)
-                ? {}
-                : undefined,
-          input_alias: typeof payload.input_alias === "string" ? payload.input_alias.trim() : undefined,
-          weak_match: Array.isArray(payload.weak_match) ? payload.weak_match : undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/scenes/preview-aliases") {
-        // A draft preview sends its own aliases and tables so an unsaved key can
-        // be tried; a saved-scene preview sends only scene_id. "Passed but empty"
-        // is meaningful — the server treats an empty object as the draft.
-        const draft = payload.aliases !== undefined || payload.tables !== undefined;
-        const result = await callTool("preview_aliases", {
-          scene_id: draft ? undefined : trimmed(payload.scene_id),
-          value: trimmed(payload.value),
-          datasource: trimmed(payload.datasource) || undefined,
-          limit: typeof payload.limit === "number" ? payload.limit : undefined,
-          aliases: draft && payload.aliases && typeof payload.aliases === "object" && !Array.isArray(payload.aliases)
-            ? payload.aliases
-            : draft ? {} : undefined,
-          tables: draft && Array.isArray(payload.tables) ? payload.tables : draft ? [] : undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
-      if (route === "/scenes/delete") {
-        const sceneId = trimmed(payload.scene_id);
-        if (!sceneId)
-          return sendJson(response, 400, {
-            ok: false,
-            error: "scene_id is required",
-            hint: "the ids come from GET /scenes",
-          });
-        const result = await callTool("delete_scene", {
-          scene_id: sceneId,
-          datasource: trimmed(payload.datasource) || undefined,
-        });
-        return sendJson(response, result.status, result.body);
-      }
       if (route === "/bundle/preview" || route === "/bundle/import") {
         const isPreview = route === "/bundle/preview";
         const result = await callBundleCli({
@@ -7008,7 +6939,6 @@ export function createHost(options = {}) {
             typeof payload.max_rows_per_table === "number" ? payload.max_rows_per_table : undefined,
           direction: trimmed(payload.direction) || undefined,
           confirm_slow: approved.length ? approved : undefined,
-          scene: trimmed(payload.scene) || undefined,
         });
         return sendJson(response, result.status, result.body);
       }

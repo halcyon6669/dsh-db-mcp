@@ -54,7 +54,6 @@ export const TOOL_GROUPS = [
     ],
   },
   { id: 'trace', tools: ['trace_by_key'] },
-  { id: 'scenes', tools: ['list_scenes', 'save_scene', 'delete_scene', 'preview_aliases'] },
 ];
 
 /**
@@ -205,55 +204,6 @@ function renderTrace(value) {
     const line = `${step.index}. ${spell(step.schema, step.table)}${column}  ${count}${label ? `  [${label}]` : ''}${fanout}${when}`
     return line
   })
-  // The traced key itself never goes into the text: only the column names do.
-  // An agent reading this should see the shape of the walk and its decisions,
-  // not the customer's order number or amount.
-  const traced = String(value.value == null ? '' : value.value)
-
-  // A scene read is a business story, not a list of SQL steps. Say which stage
-  // each table fills, how it was found, and what it read — but never a sample
-  // cell equal to the key the reader typed.
-  const stages = value.stages || {}
-  const stageRows = Array.isArray(stages.rows) ? stages.rows : []
-  if (stageRows.length) {
-    lines.push('')
-    lines.push(`stages (${stages.scene || 'scene'}, business order):`)
-    for (const row of stageRows) {
-      const locate = row.locate || 'edge'
-      const count = row.pendingConfirm
-        ? 'pending approval'
-        : row.incomplete
-        ? 'unfinished (timed out)'
-        : row.missed
-        ? 'not found'
-        : `${row.found || 0} row(s)`
-      const notes = []
-      if (row.status !== undefined && row.status !== null && row.status !== '') notes.push(String(row.status))
-      if (row.amount !== undefined && row.amount !== null) notes.push(`amount ${row.amount}`)
-      if (row.time !== undefined && row.time !== null) notes.push(`at ${row.time}`)
-      notes.push(`by ${locate}`)
-      lines.push(`  ${row.stage || row.table}: ${count}  [${notes.join(' · ')}]`)
-      const sample = row.sample || {}
-      const cells = (Array.isArray(sample.rows) && sample.rows[0]) || []
-      const shown = cells
-        .filter((cell) => String(cell == null ? '' : cell) !== traced)
-        .slice(0, 4)
-        .map((cell) => String(cell == null ? 'NULL' : cell))
-      if (shown.length) lines.push(`    sample: ${shown.join(' | ')}`)
-    }
-  }
-  const weak = Array.isArray(stages.weak) ? stages.weak : []
-  if (weak.length) {
-    lines.push('weak matches (shown, never walked):')
-    for (const row of weak) {
-      lines.push(`  ${row.stage || row.table}: ${row.found || 0} row(s) — ${row.matchRule || 'loose match'}${row.inTruncated ? '  [value list truncated]' : ''}`)
-    }
-  }
-  const other = Array.isArray(stages.other) ? stages.other : []
-  if (other.length) {
-    lines.push(`other tables reached: ${other.map((row) => row.table).join(', ')}`)
-  }
-
   // A refused scan is a decision the reader has to make. Its id is a query id
   // (alias:/weak:), NOT a relation edge — never offer it for feedback_relation.
   const confirmTargets = Array.isArray(value.confirmTargets) ? value.confirmTargets : []
@@ -263,14 +213,6 @@ function renderTrace(value) {
       const rows = typeof item.rowEstimate === 'number' ? ` (~${item.rowEstimate} rows)` : ''
       lines.push(`  ${item.table}.${item.column} [${item.edge}]: ${item.reason || 'expensive scan'}${rows}`)
     }
-  }
-  const outside = Array.isArray(value.outside) ? value.outside : []
-  if (outside.length) {
-    lines.push(
-      `outside the scene (not walked): ${outside
-        .map((item) => spell(item.schema, item.table))
-        .join(', ')}`
-    )
   }
 
   const tail = []
@@ -371,52 +313,6 @@ export function renderResult(value) {
         .map((source) => `${source.id}  ${source.kind}  ${source.target}${source.readOnly ? '  [read-only]' : ''}`)
         .join('\n') || 'no datasources configured'
     );
-  }
-  if (Array.isArray(value.scenes)) {
-    if (!value.scenes.length) {
-      return 'no scenes for this source — save one from the panel, or trace the whole graph';
-    }
-    const lines = [`${value.total ?? value.scenes.length} scene(s)`];
-    for (const scene of value.scenes) {
-      const tables = scene.tables || [];
-      lines.push('');
-      lines.push(`${scene.name}  — ${scene.tableCount ?? tables.length} table(s)${scene.note ? `  (${scene.note})` : ''}`);
-      lines.push(`  tables: ${tables.join(', ')}`);
-      const edges = scene.edges || [];
-      lines.push(edges.length ? '  walkable joins:' : '  no approved or declared join between its members yet');
-      for (const edge of edges) {
-        lines.push(`    ${spellColumn(edge.from)} -> ${spellColumn(edge.to)}  [${edge.status}]`);
-      }
-      const isolated = scene.isolated || [];
-      if (isolated.length) lines.push(`  no join reaches: ${isolated.join(', ')}`);
-      const stages = (scene.stages || []).map(
-        (s) => `${s.name} (${spell(s.schema, s.table)}, ${s.locate || 'edge'})`
-      );
-      if (stages.length) lines.push(`  stages: ${stages.join(', ')}`);
-      const aliases = scene.aliases || {};
-      const aliasNames = Object.keys(aliases);
-      if (aliasNames.length) {
-        for (const name of aliasNames) {
-          const cols = (aliases[name] || []).map((c) => spellColumn(c)).join(', ');
-          lines.push(`  business key ${name}${scene.inputAlias === name ? ' [input]' : ''}: ${cols}`);
-        }
-      }
-      const weakMatch = scene.weakMatch || [];
-      if (weakMatch.length) {
-        for (const w of weakMatch) {
-          lines.push(`  weak link: ${w.fromStage}.${w.fromColumn} -> ${w.toColumn} (${w.op || 'eq'}${w.op === 'within_minutes' ? ` ${w.minutes || 60}m` : ''})`);
-        }
-      }
-      const costly = scene.costly || [];
-      if (costly.length) {
-        for (const c of costly) {
-          lines.push(`  costly join: ${spell(c.schema, c.table)}.${c.column}${typeof c.rowEstimate === 'number' ? ` (~${c.rowEstimate} rows)` : ''}${c.reason ? ` — ${c.reason}` : ''}`);
-        }
-      }
-    }
-    lines.push('');
-    lines.push('pass the scene name as `scene` to trace_by_key to walk only these tables');
-    return lines.join('\n');
   }
   if (typeof value.ddl === 'string' && value.ddl.trim()) {
     return value.ddl.trim();
@@ -1168,16 +1064,9 @@ export function createBridge({
         tool.name === 'execute_sql_many'
           ? `${tool.description || tool.name}\n\n(PostgreSQL/MySQL/Oracle/SQLite/GaussDB via the DSH Data sources panel; sources are named with the \`datasources\` array, or one panel group with \`group\`)`
           : `${tool.description || tool.name}\n\n(PostgreSQL/MySQL/Oracle/SQLite via the DSH Data sources panel; source is chosen with the \`datasource\` argument.)`;
-      // A business question rarely means the whole graph: the saved sets say which
-      // tables the question spans, so look before walking.
-      const scenes =
-        tool.name === 'trace_by_key'
-          ? '\n\nA question about a business process (an order to its payment, a shipment to its warehouse) is usually narrower than the whole schema: call `list_scenes` first, and if one matches, pass its name as `scene` so the walk stays inside those tables. With no scene that fits, trace the whole graph.'
-          : '';
-      const description = `${base}${scenes}`;
       return service.register({
         name,
-        description,
+        description: base,
         parameters: agentParameters(tool, safeParameters(tool.inputSchema)),
         /* No budget: see PUBLISHED_TIMEOUT_MS. The deadline lives in `invoke`. */
         isConcurrencySafe: () => true,

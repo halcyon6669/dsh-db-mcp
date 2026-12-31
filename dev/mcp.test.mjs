@@ -60,8 +60,8 @@ try {
   check('initialize handshake', client.serverInfo !== null, JSON.stringify(client.serverInfo))
   const names = client.tools.map((tool) => tool.name).sort()
   check(
-    'twenty-three tools listed',
-    names.length === 23 && names.includes('test_connection') && names.includes('get_ddl') && names.includes('verify_relation') && names.includes('profile_relations'),
+    'nineteen tools listed',
+    names.length === 19 && names.includes('test_connection') && names.includes('get_ddl') && names.includes('verify_relation') && names.includes('profile_relations'),
     names.join(', '),
   )
   check(
@@ -79,10 +79,6 @@ try {
       'mine_relations',
       'trace_by_key',
       'feedback_relation',
-      'list_scenes',
-      'save_scene',
-      'delete_scene',
-      'preview_aliases',
       'set_relation_condition',
       'delete_edge',
       'execute_sql',
@@ -93,31 +89,10 @@ try {
   )
   check('list_relations is gone', !names.includes('list_relations'), names.join(', '))
 
-  // A business question should start at the saved scenes. The guidance is
-  // attached to the published tool description in src/tools.js (the DSH agent
-  // catalog), not to the raw Python server's tools this client sees.
-  const toolsSource = readFileSync(join(packageDir, 'src', 'tools.js'), 'utf8')
-  check(
-    'trace_by_key says to look at scenes first',
-    /list_scenes/.test(toolsSource) &&
-      /pass its name as `scene`/.test(toolsSource) &&
-      /trace_by_key/.test(toolsSource.slice(toolsSource.indexOf('const scenes ='))),
-  )
-
-  // The scene save route must hand the business keys through as an object. It
-  // once checked `Array.isArray(aliases)`, which silently dropped every key on
-  // its way from the panel to the store.
-  const hostSource = readFileSync(join(packageDir, 'src', 'host.js'), 'utf8')
-  check(
-    'the scene save route forwards business keys as an object',
-    /aliases:\s*[\s\S]{0,240}typeof payload\.aliases === "object"[\s\S]{0,80}!Array\.isArray\(payload\.aliases\)/.test(
-      hostSource,
-    ) && /input_alias: typeof payload\.input_alias === "string"/.test(hostSource),
-  )
-
   // Sharing is a Host-only feature: no MCP tool is added, so the Host reaches
   // the pure bundle functions through a thin stdin/stdout CLI. Check the routes
   // and the CLI wiring at source level (no extra MCP tool may appear).
+  const hostSource = readFileSync(join(packageDir, 'src', 'host.js'), 'utf8')
   check(
     'no bundle MCP tool was added',
     !names.some((name) => /bundle/i.test(name)),

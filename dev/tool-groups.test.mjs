@@ -21,7 +21,7 @@ function check(name, condition, detail) {
 
 const tool = (name, enabled = true) => ({ name, full: `mcp__db__${name}`, enabled })
 
-/* ---------------------------------------------- the real twenty-one, by name */
+/* ---------------------------------------------- the real seventeen, by name */
 
 // The names the bridge publishes today. Copying them here rather than importing
 // them keeps this file runnable without a Python child, and a rename shows up as
@@ -39,10 +39,6 @@ const PUBLISHED = [
   'set_relation_condition',
   'delete_edge',
   'trace_by_key',
-  'list_scenes',
-  'save_scene',
-  'preview_aliases',
-  'delete_scene',
   'sample_rows',
   'execute_sql',
   'execute_sql_many',
