@@ -297,7 +297,7 @@ source failed.
 panel's `maxRows` setting and every value is bounded by the hard limit
 (`DB_MCP_MAX_ROWS_HARD`, 2000) the way `execute_sql` is. That fallback is shared, not
 this tool's own: it is the same `limits.maxRows` that `execute_sql` reads and that the
-Tools page writes from its Context optimisation card's *Query rows* box. So the panel's
+Tools page writes from its Results and limits card's *Query rows* box. So the panel's
 SQL page does not rely on it — it sends its own *rows per source* number on every call,
 taken from the box under the statement (1 to 2000, default 2000). That is the page's own
 cap, and having one is the point: a fan-out can be made cheap without changing the row
@@ -466,7 +466,7 @@ the rules as `connectionRules` (`[{ key, min, max, fallback }]`), and
 A value that is not a whole number inside its bounds falls back to that key's default, and
 the refusal names the field. A `settings.json` with no `connection` section still honours an
 older `catalog` section if one is left over. The panel edits the two numbers on the Tools
-page, in the *Context optimisation* card beside the row limits, the long-text setting, the
+page, in the *Results and limits* card beside the row limits, the long-text setting, the
 statement deadline and the audit retention. See [the tools chapter](#tools) for what the two
 limits do.
 `textPolicy` is `auto` (default) or `full`: how a cell longer than 200 characters is
