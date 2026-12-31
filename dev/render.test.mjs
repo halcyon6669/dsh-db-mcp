@@ -515,10 +515,10 @@ if (panel) {
   const header = collect(panel, (node) => node.type === 'h1')
   check('main panel: title rendered', header.length === 1)
   const tabs = collect(panel, (node) => node.type === 'button' && node.props.role === 'tab')
-  check('main panel: twelve tabs', tabs.length === 12, String(tabs.length))
+  check('main panel: eleven tabs', tabs.length === 11, String(tabs.length))
   check(
     'main panel: first tab is active',
-    tabs.length === 12 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
+    tabs.length === 11 && tabs[0].props['aria-selected'] === true && tabs[1].props['aria-selected'] === false,
   )
   check(
     'main panel: the share tab is its own step',
@@ -536,7 +536,7 @@ if (panel) {
   )
   check(
     'main panel: the working tabs close the row, with share last',
-    order.join(',').endsWith('graph,scenes,trace,sql,share'),
+    order.join(',').endsWith('graph,trace,sql,share'),
     order.join(','),
   )
   check(
@@ -546,7 +546,7 @@ if (panel) {
   )
   check(
     'main panel: the tabs line up left to right',
-    tabs.length === 12 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
+    tabs.length === 11 && tabs.map((node) => texts(node).join('')).join(',') === order.map((id) => `tab.${id}`).join(','),
     tabs.map((node) => texts(node).join('')).join(','),
   )
   const back = collect(panel, (node) => node.type === 'button' && node.props.className === 'dbmcp-back')
@@ -708,154 +708,11 @@ check(
     /allVisible \? t\('sources\.selectNone'\) : fmt\(t\('sources\.selectAll'\), \{ n: visibleIds\.length \}\)/.test(source),
 )
 
-check(
-  'trace page: saving a walk as a scene sends the note the form asked for',
-  /const saveTraceAsScene = async \(name, tables, note\) => \{/.test(source) &&
-    /note: String\(note \|\| ''\)\.trim\(\),/.test(source) &&
-    /saveTraceAsScene\(traceSceneDraft\.name, traceSceneTables, traceSceneDraft\.note\)/.test(source),
-)
-check(
-  'trace page: a walk that names an existing scene says it will overwrite it',
-  /const draftOverwrite =/.test(source) &&
-    /t\('scene\.overwrites'\)/.test(source) &&
-    /draftOverwrite \? t\('scene\.overwrite'\) : t\('scene\.save'\)/.test(source),
-)
 
-/* The Scenes tab edits a membership list and nothing else. These rules are the
-   ones a future reader would break by accident — writing an edge into the scene
-   file, deleting the scene together with its joins, or hiding the panel's only
-   way to connect two members — so they are pinned in the source. */
-const sceneCard = source.slice(source.indexOf('const renderScenes = () =>'), source.indexOf('const renderTrace = () =>'))
-const sceneLogic = source.slice(source.indexOf('const loadSceneRows ='), source.indexOf('const renderScenes = () =>'))
-check('scenes page: it is its own tab between relations and the walk', /tab !== 'scenes' \? null : renderScenes\(\)/.test(source))
 check(
-  'scenes page: the tab sits between relations and the walk',
-  (() => {
-    const order = mod.__test.TABS.map((tab) => tab.id)
-    return order.indexOf('scenes') + 1 === order.indexOf('trace') && order.indexOf('scenes') - 1 === order.indexOf('graph')
-  })(),
-  mod.__test.TABS.map((tab) => tab.id).join(','),
-)
-check(
-  'scenes page: adding a join goes to the relation graph, never into the scene',
-  /const openInGraph = \(edgeId, preset\) => \{/.test(source) &&
-    /setView\(\{ mode: 'graph' \}\)/.test(source) &&
-    /setGraphForm\(preset \|\| null\)/.test(source) &&
-    /apiPost\('\/scenes\/save', \{[^}]*tables/s.test(sceneLogic) &&
-    !/apiPost\('\/relations\/propose'/.test(sceneLogic),
-)
-check(
-  'scenes page: deleting says the joins stay',
-  /t\('scene\.deleteNote'\)/.test(sceneCard) && /'scene\.deleteNote'/.test(source),
-)
-check(
-  'scenes page: the isolated group is absent when no member is stranded',
-  /const isolatedBlock = isolated\.length === 0\s*\n?\s*\? null/.test(sceneCard),
-)
-check(
-  'scenes page: a rename keeps the id so it cannot fork a second scene',
-  /scene_id: draft\.id \|\| undefined/.test(sceneLogic) && /name,/.test(sceneLogic),
-)
-check(
-  'scenes page: the rail scrolls instead of stretching the page',
-  /\.dbmcp-scene-list \{[\s\S]{0,220}max-height: 420px;[\s\S]{0,80}overflow: auto;/.test(source),
-)
-check(
-  'scenes page: a new draft is not cleared by the row it is not following',
-  /const \[sceneNew, setSceneNew\] = React\.useState\(false\)/.test(source) &&
-    /if \(sceneNew\) return/.test(sceneLogic) &&
-    /setSceneNew\(true\)/.test(source),
-)
-check(
-  'scenes page: a cleared note is sent as an empty string, so it can be removed',
-  /note: String\(draft\.note \|\| ''\)\.trim\(\),/.test(sceneLogic) &&
-    !/note: String\(draft\.note \|\| ''\)\.trim\(\) \|\| undefined/.test(sceneLogic),
-)
-check(
-  'scenes page: a join opens the row it names on the relation graph',
-  /id: `dbmcp-edge-\$\{edge\.id\}`/.test(source) &&
-    /document\.getElementById\(`dbmcp-edge-\$\{edgeId\}`\)/.test(source) &&
-    /scrollIntoView\(\{ block: 'center', behavior: 'smooth' \}\)/.test(source) &&
-    /setGraphOpen\(edgeId \|\| ''\)/.test(source),
-)
-check(
-  'scenes page: every scene button names itself for a screen reader',
-  /'aria-label': `\$\{scene\.name\} — \$\{fmt\(t\('trace\.sceneTables'\), \{ n: scene\.tableCount \}\)\}`/.test(sceneCard) &&
-    /'aria-label': `\$\{t\('scene\.removeTable'\)\}: \$\{table\}`/.test(sceneCard) &&
-    /'aria-label': `\$\{t\('scene\.addLink'\)\}: \$\{table\}`/.test(sceneCard),
-)
-check(
-  'scenes page: a stranded member says whether its joins leave the scene',
-  /t\('scene\.noJoinAtAll'\)/.test(sceneCard) &&
-    /t\('scene\.joinsOutside'\)/.test(sceneCard) &&
-    /fmt\(t\('scene\.adopt'\), \{ n: name \}\)/.test(sceneCard) &&
-    /outsideOf = \(table\) =>/.test(sceneCard),
-)
-check(
-  'scenes page: adopting a table saves the membership list, never an edge',
-  /const adoptIntoScene = async \(table\) =>/.test(sceneLogic) &&
-    /apiPost\('\/scenes\/save', \{/.test(sceneLogic) &&
-    !/adoptIntoScene[\s\S]{0,400}relations\/propose/.test(sceneLogic),
-)
-check(
-  'scenes page: a wide catalogue is capped and the rest are counted',
-  /const CATALOG_LIMIT = 20/.test(sceneCard) &&
-    /catalogue\.slice\(0, CATALOG_LIMIT\)/.test(sceneCard) &&
-    /fmt\(t\('scene\.moreTables'\), \{ n: hiddenCount \}\)/.test(sceneCard),
-)
-// The business-key rows offer a column picker for every member, so their
-// columns must be read when the scene opens — not only for the one table whose
-// candidate list was expanded. Missing that left every picker saying "checking"
-// for ever, which the Phase C screenshot pass caught.
-check(
-  'scenes page: the columns of every member are read, not only the expanded one',
-  /const sceneMemberKey = \(\(sceneEdit && sceneEdit\.tables\) \|\| \[\]\)\.map\(\(name\) => foldName\(name\)\)\.sort\(\)\.join\('\|'\)/.test(
-    sceneLogic,
-  ) &&
-    /for \(const name of \(sceneEdit && sceneEdit\.tables\) \|\| \[\]\) void loadSceneColumns\(name\)/.test(sceneLogic) &&
-    /setSceneColumns\(\{\}\)[\s\S]{0,160}\[sceneTarget\]/.test(sceneLogic),
-)
-check(
-  'scenes page: the join path wraps at narrow width instead of ellipsis',
-  /\.dbmcp-scene-link \.dbmcp-edge-path \{[\s\S]{0,220}overflow-wrap: anywhere;/.test(source) &&
-    !/\.dbmcp-scene-link \.dbmcp-edge-path \{[\s\S]{0,220}text-overflow: ellipsis/.test(source),
-)
-check(
-  'scenes page: a jumped-to join is visibly focused',
+  'graph page: a jumped-to join is visibly focused',
   /\$\{open \? ' is-focus' : ''\}/.test(source) &&
     /\.dbmcp-edge\.is-focus \{[\s\S]{0,160}outline: 2px solid var\(--dsw-alias-brand-primary\)/.test(source),
-)
-check(
-  'trace page: the save-as button steps aside once its form is open',
-  /traceSceneDraft\s*\n\s*\? null\s*\n\s*: h\(/.test(source) &&
-    /'aria-label': t\('scene\.saveAs'\)/.test(source),
-)
-
-// Batch 1: the preview tries the DRAFT, not only a saved scene. These are
-// source-level because the stub's fetch never resolves an apiPost payload.
-check(
-  'scenes page: the preview sends the draft aliases and tables, no scene_id',
-  /apiPost\('\/scenes\/preview-aliases', \{[\s\S]{0,220}aliases,[\s\S]{0,120}tables:/.test(sceneLogic) &&
-    !/preview-aliases[\s\S]{0,300}scene_id: draft\.id/.test(sceneLogic),
-)
-check(
-  'scenes page: an unsaved scene still shows the preview',
-  /const previewBlock = !draft\s*\n\s*\? null/.test(sceneCard) &&
-    !/const previewBlock = !draft \|\| !draft\.id/.test(sceneCard),
-)
-check(
-  'scenes page: a key with no column is not sent to the preview',
-  /if \(Object\.keys\(aliases\)\.length === 0\) \{[\s\S]{0,120}t\('scene\.noTrialKeys'\)/.test(sceneLogic),
-)
-check(
-  'scenes page: editing keys or members clears a stale preview and the ack',
-  /hasOwnProperty\.call\(changes, 'aliases'\) \|\| Object\.prototype\.hasOwnProperty\.call\(changes, 'tables'\)/.test(sceneLogic) &&
-    /setScenePreview\(null\)[\s\S]{0,120}setSceneZeroAck\(false\)/.test(sceneLogic),
-)
-check(
-  'scenes page: a zero hit is flagged independently of the warning',
-  /item\.zeroHits === true \|\| \(!item\.hits && !item\.warning\)/.test(sceneCard) &&
-    /zeroHits \|\| item\.hits \? String\(item\.hits \|\| 0\) : '—'/.test(sceneCard),
 )
 
 
@@ -1149,44 +1006,6 @@ check(
   /forgetSchemaOpen\(source\.id\)/.test(source) && /if \(action === 'delete'\) for \(const id of selected\) forgetSchemaOpen\(id\)/.test(source),
 )
 
-// The scene page offers join candidates from column names and types only — it
-// never reads rows. These four cases are the whole contract a reader relies on.
-const { foldName, columnFamily, typesJoin, linkCandidates } = mod.__test
-const col = (name, type) => ({ name, type })
-check('scene join: a column family is read from the type', columnFamily('character varying(16)') === 'text' && columnFamily('numeric(12,2)') === 'number' && columnFamily('') === 'any')
-check(
-  'scene join: a name matches across case and spelling',
-  linkCandidates([col('Order_No', 'varchar(16)')], [{ table: 'payment', columns: [col('order_no', 'character varying(16)')] }]).length === 1,
-)
-check(
-  'scene join: a type mismatch is never suggested',
-  linkCandidates([col('order_no', 'varchar(16)')], [{ table: 'payment', columns: [col('order_no', 'integer')] }]).length === 0,
-)
-check(
-  'scene join: no shared name means no candidate',
-  linkCandidates([col('id', 'integer')], [{ table: 'payment', columns: [col('order_no', 'varchar(16)')] }]).length === 0,
-)
-check(
-  'scene join: more than five candidates are cut to five',
-  linkCandidates(
-    Array.from({ length: 8 }, (_, index) => col(`k${index}`, 'varchar(16)')),
-    [{ table: 'other', columns: Array.from({ length: 8 }, (_, index) => col(`K${index}`, 'text')) }],
-  ).length === 5,
-)
-// `id` / `created_at` are on nearly every table: matching them would suggest a
-// join between unrelated rows. A prefixed business key stays eligible.
-const generic = ['id', 'code', 'name', 'status', 'type', 'created_at', 'updated_at']
-for (const name of generic) {
-  check(
-    `scene join: generic column ${name} is not a candidate`,
-    linkCandidates([col(name, 'varchar(32)')], [{ table: 'other', columns: [col(name.toUpperCase(), 'text')] }]).length === 0,
-  )
-}
-check(
-  'scene join: a prefixed business key is still a candidate',
-  linkCandidates([col('order_id', 'integer')], [{ table: 'other', columns: [col('ORDER_ID', 'bigint')] }]).length === 1,
-)
-check('scene join: the folded name is case-insensitive', foldName(' Order_NO ') === 'order_no')
 
 // A row carries several status words and exactly one control. The control is a
 // track switch, because a bordered pill with "read-only" on it read as one more
@@ -1491,7 +1310,7 @@ check('audit slow: over 500ms is yellow, over 1s is red', /Number\(entry\.ms \|\
 // without a code must render nothing — not an empty span, not `undefined`.
 check('audit code: a coded failure names its code beside the outcome', /typeof entry\.code === 'string' && entry\.code\.trim\(\)/.test(source) && /className: 'dbmcp-hint dbmcp-audit-code', title: codeText\(t, entry\.code\.trim\(\)\)/.test(source))
 
-// The share tab exports the whole graph + scenes as one JSON bundle and imports
+// The share tab exports the whole graph as one JSON bundle and imports
 // it back through a preview/confirm two-step; an import can be undone by id.
 check('share: the tab renders a single card driven by share state', /const renderShare = \(\) =>/.test(source) && /tab !== 'share' \? null : renderShare\(\)/.test(source))
 check('share: export downloads the bundle through the host CLI route', /apiGet\(`\/bundle\/export\?datasource=\$\{encodeURIComponent\(shareTarget\)\}`\)/.test(source) && /createObjectURL/.test(source))
@@ -1643,29 +1462,19 @@ check(
   'share: export writes the bundle to disk, not the envelope around it',
   /const bundleValue = data\.bundle && typeof data\.bundle === 'object' \? data\.bundle : data/.test(source) &&
     /new Blob\(\[JSON\.stringify\(bundleValue, null, 2\)\]/.test(source) &&
-    /edges: \(bundleValue\.edges \|\| \[\]\)\.length/.test(source) &&
-    /scenes: \(bundleValue\.scenes \|\| \[\]\)\.length/.test(source),
+    /edges: \(bundleValue\.edges \|\| \[\]\)\.length/.test(source),
 )
 check(
   'share: a file downloaded before the export shape was fixed still imports',
   /const inner = parsed\.bundle/.test(source) &&
     /parsed\.schemaVersion === undefined\) return inner/.test(source),
 )
-// The preview card already prints "will add N joins, M scenes". A notice on top
+// The preview card already prints "will add N joins". A notice on top
 // of it printed the same sentence again, so the tab said it twice.
 check(
   'share: the preview counts are printed once, in the preview card',
   /setShareNotice\(null\)[\s\S]{0,400}apiPost\('\/bundle\/preview'/.test(source) &&
     !/setShareNotice\(fmt\(t\('share\.previewDone'\)/.test(source),
-)
-// A scene is named and a datasource keeps one per name, so an arrival whose
-// name is taken is skipped rather than written as a second copy. The preview
-// has to say which names were left alone, or "0 scenes" reads as a broken import.
-check(
-  'share: scenes skipped by name are listed, not silently dropped',
-  /const sceneConflicts = plan\.sceneConflicts \|\| \[\]/.test(source) &&
-    /t\('share\.sceneConflicts'\)/.test(source) &&
-    /sceneConflicts\.map\(/.test(source),
 )
 // "There is no cached directory" and "that directory is over a week old" cannot
 // both be true, and the panel printed both at once.
@@ -1681,7 +1490,6 @@ check(
 for (const [name, start, end] of [
   ['graph', 'const graphTarget =', 'const loadGraph ='],
   ['trace', 'const traceTarget =', 'const [textPolicyDraft'],
-  ['scenes', 'const sceneTarget =', 'const loadSceneRows ='],
 ]) {
   const block = source.slice(source.indexOf(start), source.indexOf(end))
   check(`${name} page: no isDefault fallback`, block.length > 0 && !/isDefault/.test(block), block.slice(0, 160))
@@ -2626,7 +2434,6 @@ const walkedTwoSchemas = renderResult({
       reason: 'awaiting approval',
     },
   ],
-  outside: [{ table: 'sales_order', schema: 'sales', rows: 5, reason: 'outside the scene' }],
   warnings: [],
   stoppedAt: [],
 })
@@ -2639,11 +2446,6 @@ check(
 check(
   'renderer: a pending edge keeps the schema on both ends',
   walkedTwoSchemas.includes('sales.sales_order.customer_id -> sales.customer.id'),
-  walkedTwoSchemas,
-)
-check(
-  'renderer: an out-of-scene table keeps its schema',
-  walkedTwoSchemas.includes('outside the scene (not walked): sales.sales_order'),
   walkedTwoSchemas,
 )
 
@@ -2681,85 +2483,8 @@ check(
   walkedOneSchema,
 )
 
-// A scene result is read before a question is asked: the agent sees the tables,
-// the joins among them and the members with no join at all.
-const sceneListing = renderResult({
-  ok: true,
-  datasource: 'shop',
-  scenes: [
-    {
-      id: 's_a9aa88',
-      name: 'order to cash',
-      note: 'the demo path',
-      tableCount: 3,
-      tables: ['sales_order', 'order_item', 'payment'],
-      edges: [{ id: 'e_1', from: { table: 'payment', column: 'order_no' }, to: { table: 'sales_order', column: 'order_no' }, status: 'confirmed' }],
-      isolated: ['order_item'],
-    },
-  ],
-  total: 1,
-})
-check('renderer: a scene list is named and counted', sceneListing.includes('1 scene(s)') && sceneListing.includes('order to cash'), sceneListing)
-check('renderer: a scene shows its confirmed joins', sceneListing.includes('payment.order_no -> sales_order.order_no') && sceneListing.includes('[confirmed]'), sceneListing)
-check('renderer: a scene names its stranded members', sceneListing.includes('no join reaches: order_item'), sceneListing)
-check('renderer: a scene result teaches the agent how to use it', sceneListing.includes('pass the scene name as `scene` to trace_by_key'), sceneListing)
-check(
-  'renderer: an empty scene list says what to do instead',
-  renderResult({ ok: true, datasource: 'shop', scenes: [], total: 0 }).includes('trace the whole graph'),
-)
-
-// A scene may hold the same table name in two schemas. Its joins and its keys
-// have to be read per schema, or the listing says `customer -> sales_order` for
-// both books and the agent cannot tell which one a trace will walk.
-const sceneTwoSchemas = renderResult({
-  ok: true,
-  datasource: 'shop',
-  scenes: [
-    {
-      id: 's_1',
-      name: 'both books',
-      tableCount: 4,
-      tables: ['sales.sales_order', 'sales.customer', 'archive.sales_order', 'archive.customer'],
-      edges: [
-        {
-          id: 'e_1',
-          from: { table: 'sales_order', column: 'customer_id', schema: 'sales' },
-          to: { table: 'customer', column: 'id', schema: 'sales' },
-          status: 'confirmed',
-        },
-        {
-          id: 'e_2',
-          from: { table: 'sales_order', column: 'customer_id', schema: 'archive' },
-          to: { table: 'customer', column: 'id', schema: 'archive' },
-          status: 'confirmed',
-        },
-      ],
-      isolated: [],
-      stages: [{ name: 'Order', table: 'sales_order', schema: 'sales', locate: 'edge' }],
-      aliases: { order_no: [{ table: 'sales_order', column: 'order_no', schema: 'sales' }] },
-      inputAlias: 'order_no',
-      costly: [{ table: 'customer', column: 'id', schema: 'archive', rowEstimate: 9000, reason: 'no index' }],
-    },
-  ],
-  total: 1,
-})
-check(
-  'renderer: a scene reports each schema its joins live in',
-  sceneTwoSchemas.includes('sales.sales_order.customer_id -> sales.customer.id') &&
-    sceneTwoSchemas.includes('archive.sales_order.customer_id -> archive.customer.id'),
-  sceneTwoSchemas,
-)
-check(
-  'renderer: a scene spells the schema on its stages, keys and costly joins',
-  sceneTwoSchemas.includes('Order (sales.sales_order, edge)') &&
-    sceneTwoSchemas.includes('business key order_no [input]: sales.sales_order.order_no') &&
-    sceneTwoSchemas.includes('costly join: archive.customer.id'),
-  sceneTwoSchemas,
-)
-
-// Item 15: the agent-facing renderer must surface stages, weak matches, out-of-
-// scene hits and the ids of refused scans — but never the traced key value or a
-// whole sample row.
+// Item 15: the agent-facing renderer must surface confirm targets and the ids
+// of refused scans — but never the traced key value or a whole sample row.
 const staged = renderResult({
   ok: true,
   value: 'SO-SECRET-9931',
@@ -2768,17 +2493,6 @@ const staged = renderResult({
   entry: { table: 'sales_order', column: 'order_no', picked: true, candidates: [] },
   summary: { tablesHit: 2, steps: 1, depthReached: 1, needsConfirm: 2 },
   steps: [{ index: 1, depth: 0, table: 'sales_order', condition: { column: 'order_no', operator: 'in', binds: ['SO-SECRET-9931'] }, rows: 1, status: 'hit', edge: null, sample: { columns: ['order_no'], rows: [['SO-SECRET-9931']] } }],
-  stages: {
-    mode: 'scene',
-    scene: 'order to cash',
-    rows: [
-      { stage: 'Order', table: 'sales_order', locate: 'edge', found: 1, status: 'ok', display: { order_no: 'SO-SECRET-9931' } },
-      { stage: 'Payment', table: 'payment', locate: 'alias', found: 2, status: 'paid', pendingConfirm: true, amount: '42.50' },
-    ],
-    other: [],
-    weak: [{ stage: 'Refund', table: 'refund', locate: 'weak', found: 1, weak: true, matchRule: 'Order.created_at same day refund.at', inTruncated: true }],
-  },
-  outside: [{ table: 'audit_event', rows: 20, reason: 'outside the scene' }],
   confirmTargets: [
     { table: 'payment', column: 'order_no', edge: 'alias:abc123', rowEstimate: 5000000, reason: 'no index' },
     { table: 'refund', column: 'at', edge: 'weak:def456', rowEstimate: 9000000, reason: 'no index' },
@@ -2786,32 +2500,9 @@ const staged = renderResult({
   warnings: [],
   stoppedAt: [],
 })
-check('renderer: stage rows are named in business order', staged.includes('Order') && staged.includes('Payment') && staged.indexOf('Order') < staged.indexOf('Payment'), staged)
-check('renderer: a stage says how it was located', staged.includes('alias') && staged.includes('edge'), staged)
-check('renderer: a weak stage shows its match rule', staged.includes('same day') && staged.includes('weak'), staged)
-check('renderer: a pending stage is marked, not a zero', staged.includes('pending') && !/Payment[\s\S]{0,80}0 row/.test(staged), staged)
 check('renderer: refused scans list their query ids', staged.includes('alias:abc123') && staged.includes('weak:def456'), staged)
-check('renderer: out-of-scene hits are named', staged.includes('audit_event') && staged.includes('outside'), staged)
-check('renderer: a few sample cells are shown', staged.includes('42.50'), staged)
 check('renderer: the traced key never leaks into text', !staged.includes('SO-SECRET-9931'), staged)
 
-const sceneRich = renderResult({
-  ok: true,
-  datasource: 'shop',
-  total: 1,
-  scenes: [{
-    name: 'order to cash', note: 'demo', tables: ['sales_order', 'payment'], tableCount: 2,
-    edges: [],
-    isolated: [],
-    stages: [{ name: 'Order', table: 'sales_order', locate: 'alias' }],
-    aliases: { serial: [{ table: 'sales_order', column: 'order_no' }] },
-    inputAlias: 'serial',
-    weakMatch: [{ fromStage: 'Order', fromColumn: 'created_at', toColumn: 'payment.paid_at', op: 'same_day' }],
-    costly: [{ table: 'payment', column: 'paid_at', rowEstimate: 9000000, reason: 'no index' }],
-  }],
-})
-check('renderer: a scene lists its stages, keys and weak links', sceneRich.includes('Order') && sceneRich.includes('serial') && sceneRich.includes('same_day'), sceneRich)
-check('renderer: a scene names its costly joins', sceneRich.includes('payment.paid_at') && sceneRich.includes('no index'), sceneRich)
 
 // The audit card may hold entries from earlier days, so a bare clock is not enough.
 const clock = localClock('2026-11-09T11:29:38.782Z')
@@ -3812,7 +3503,7 @@ const traceLogic = source.slice(source.indexOf('const traceTarget ='), source.in
 check('trace page: it is its own tab', /tab !== 'trace' \? null : renderTrace\(\)/.test(source))
 check(
   'trace page: the tab closes the working half, before share',
-  mod.__test.TABS.map((tab) => tab.id).indexOf('trace') === 9,
+  mod.__test.TABS.map((tab) => tab.id).indexOf('trace') === 8,
   mod.__test.TABS.map((tab) => tab.id).join(','),
 )
 check(
@@ -3928,32 +3619,9 @@ check(
   /summary\.needsConfirm/.test(traceCard) && /trace\.needsConfirmSome/.test(source),
 )
 
-/* One scope (the scene dropdown) and one reading. A scene that declares stages
-   is read stage by stage unless the reader asks for the graph; everything else
-   has only the graph. The old flat list is gone. */
-check(
-  'trace page: a scene with stages reads by stage, the graph is the fallback',
-  /const canReadByStage = Boolean\(chosenScene && Array\.isArray\(chosenScene\.stages\) && chosenScene\.stages\.length > 0\)/.test(traceCard) &&
-    /const readByStage = canReadByStage && traceRead !== 'graph'/.test(traceCard) &&
-    /readByStage && trace && trace\.stages\s*\n?\s*\? renderStages\(trace\.stages\)/.test(traceCard) &&
-    /!\(readByStage && trace && trace\.stages\) && steps\.length > 0\s*\n?\s*\? traceOverview\(\)/.test(traceCard) &&
-    /renderStages\(trace\.stages\)/.test(traceCard) &&
-    !/renderTraceFlat/.test(source) &&
-    !/traceView/.test(source) &&
-    !/trace\.viewGraph/.test(source) &&
-    !/trace\.viewFlat/.test(source),
-)
-check(
-  'trace page: the stage/graph switch only exists for a scene that has stages',
-  /const readPick = canReadByStage\s*\n?\s*\? h\(/.test(traceCard) &&
-    /remember\('traceRead', setTraceRead\)\('stage'\)/.test(traceCard) &&
-    /remember\('traceRead', setTraceRead\)\('graph'\)/.test(traceCard) &&
-    /trace\.readStage/.test(source) &&
-    /trace\.readGraph/.test(source),
-)
 check(
   'trace page: the step picked in the graph is read under it, not in a second tree',
-  /const traceDetailNode = \(node, sceneOn\) =>/.test(traceCard) &&
+  /const traceDetailNode = \(node\) =>/.test(traceCard) &&
     /const traceAllNodes = \(nodes\) =>/.test(traceCard) &&
     /className: 'dbmcp-trace-detail', id: 'dbmcp-trace-detail'/.test(traceCard) &&
     /traceAllNodes\(nodes\)\.find\(\(node\) => node\.index === traceFocus\) \|\| nodes\[0\]/.test(traceCard) &&
@@ -3997,8 +3665,7 @@ check(
 )
 check(
   'trace page: a join carries its own confidence chip',
-  /const traceEdgeChip = \(edge, sceneOn\)/.test(traceCard) &&
-    /trace\.sceneClaim/.test(source) &&
+  /const traceEdgeChip = \(edge\)/.test(traceCard) &&
     /edgeStatusClass\(edge\.status\)/.test(traceCard),
 )
 check(
@@ -4010,111 +3677,17 @@ check(
   /trace\.appearsIn/.test(source) && /runTrace\(undefined, \{ table/.test(traceCard) && /candidates\.map/.test(traceCard),
 )
 check(
-  'trace page: the scene is a filter the reader can pick',
-  /trace\.sceneAll/.test(source) && /scenes\.map/.test(traceCard) && /scene: traceScene \|\| undefined/.test(traceLogic),
-)
-/* The pick is remembered in the browser and the scene can be deleted from
-   anywhere, so a remembered id outlives the scene it names. Used unchecked it
-   sent a dead id and the walk failed with `unknown scene`. Three things keep
-   that from happening: every listing re-checks the pick, a delete on the Scenes
-   page clears a pick that names it, and a refusal the listing cannot explain is
-   turned into a sentence instead of the raw id. */
-const sceneGone = source.slice(source.indexOf('const [sceneIds, setSceneIds]'), source.indexOf('const sceneTarget'))
-check(
-  'trace page: a listing decides whether the remembered scene still exists',
-  /const \[sceneIds, setSceneIds\] = React\.useState\(null\)/.test(source) &&
-    /sceneIds\.indexOf\(String\(traceScene\)\) !== -1/.test(sceneGone) &&
-    /setTraceScene\(''\)/.test(sceneGone) &&
-    /writePanel\(\{ traceScene: '' \}\)/.test(sceneGone) &&
-    /* A listing that failed knows nothing about the scenes, so it must not read
-       as "all of them are gone" — that would wipe a pick that is still good. */
-    /setSceneIds\(payload && payload\.ok === false \? null : list\.map\(\(scene\) => String\(scene\.id\)\)\)/.test(
-      traceLogic,
-    ) &&
-    /catch \{[\s\S]{0,60}setSceneIds\(null\)/.test(traceLogic) &&
-    !/catch \{[\s\S]{0,80}setSceneIds\(\[\]\)/.test(traceLogic),
-)
-check(
-  'trace page: deleting the scene a walk is scoped to clears the pick',
-  /if \(String\(traceScene\) === String\(draft\.id\)\)/.test(source) && /trace\.sceneGone/.test(source),
-)
-check(
-  'trace page: a scene is read one row per stage, in business order',
-  /const renderStages = \(stages\) =>/.test(traceCard) &&
-    /const renderStageRow = \(row, index\) =>/.test(traceCard) &&
-    /rows\.map\(renderStageRow\)/.test(traceCard) &&
-    /className: `dbmcp-stage-row\$\{row\.missed \? ' is-missed' : ''\}\$\{nested \? ' is-nested' : ''\}\$\{weak \? ' is-weak' : ''\}\$\{row\.incomplete \? ' is-incomplete' : ''\}\$\{pending \? ' is-pending' : ''\}`/.test(
-      traceCard,
-    ) &&
-    /stage\.sceneName/.test(source) &&
-    /stage\.notFound/.test(source),
-)
-check(
-  'trace page: a weak match is shown after the stages, never inside them',
-  /const weak = \(stages && stages\.weak\) \|\| \[\]/.test(traceCard) &&
-    /dbmcp-stage-other dbmcp-stage-weak/.test(traceCard) &&
-    /weak\.map\(\(row, index\) => renderStageRow\(row, rows\.length \+ other\.length \+ index\)\)/.test(traceCard) &&
-    /stage\.weakTitle/.test(source),
-)
-check(
-  'trace page: a refused query reads 待确认, never 0 rows or not-found',
-  /const pending = Boolean\(row\.pendingConfirm\)/.test(traceCard) &&
-    /row\.missed \|\| row\.incomplete \|\| pending \? ''/.test(traceCard) &&
-    /pending \? h\('span', \{ className: 'dbmcp-stage-status' \}, t\('stage\.pendingConfirm'\)\)/.test(traceCard) &&
-    /row\.missed \|\| row\.incomplete \|\| pending \|\| weak/.test(traceCard) &&
-    /'stage\.pendingConfirm'/.test(source) &&
-    /'stage\.pendingHint'/.test(source),
-)
-check(
-  'trace page: the approval bar shows with no walk steps (alias-only scene)',
+  'trace page: the approval bar shows with no walk steps',
   /trace && steps\.length === 0 && confirmTargets\.length > 0/.test(traceCard) &&
     /confirmBlock/.test(traceCard),
 )
 check(
-  'trace page: failure feedback sits behind "..." and only on real walked steps',
-  /row\.missed \|\| row\.incomplete \|\| pending \|\| weak\s*\n?\s*\? null\s*\n?\s*: h\(/.test(traceCard) &&
-    /h\('summary', \{ className: 'dbmcp-stage-morebtn' \}, '⋯'\)/.test(traceCard) &&
-    /\(row\.detail \|\| \{\}\)\.edge\s*\n?\s*\? h\(/.test(traceCard) &&
-    !/stageNeedsFeedback/.test(traceCard),
-)
-check(
-  'trace page: an opened stage reads SQL, binds, timing and negative verdicts',
-  /\(row\.detail \|\| \{\}\)\.sql/.test(traceCard) &&
-    /\(row\.detail \|\| \{\}\)\.values/.test(traceCard) &&
-    /\(row\.detail \|\| \{\}\)\.ms/.test(traceCard) &&
-    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'too_many', 'not_unique'\)/.test(traceCard) &&
-    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'missing'\)/.test(traceCard) &&
-    /judgeStep\(\(row\.detail\.edge \|\| \{\}\)\.id, 'irrelevant'\)/.test(traceCard),
-)
-const removeMemberFn = source.slice(
-  source.indexOf('const removeSceneTable = (table) =>'),
-  source.indexOf('const openInGraph ='),
-)
-check(
-  'scene: removing a member clears stages and keys that name it',
-  /const removeSceneTable = \(table\) =>/.test(source) &&
-    /const stages = \(current\.stages \|\| \[\]\)\.filter/.test(removeMemberFn) &&
-    /const aliases = \{\}/.test(removeMemberFn) &&
-    /keptEntries/.test(removeMemberFn) &&
-    /const weakMatch = \(current\.weakMatch \|\| \[\]\)\.filter/.test(removeMemberFn) &&
-    /scene\.memberRemoved/.test(source),
-)
-check(
-  'scene: removing a business key leaves weak links alone',
-  /const removeAlias = \(key\) =>/.test(source) &&
-    !/weakMatch:[\s\S]{0,120}filter\(\(item\) => foldName\(item\.fromStage\)/.test(source) &&
-    /delete aliases\[key\]/.test(source),
-)
-check(
-  'trace page: the scene dropdown is the only scope control',
-  /const \[traceRead, setTraceRead\] = React\.useState\(\(\) => String\(savedPanel\.traceRead \|\| 'stage'\)\)/.test(source) &&
-    !/traceMode/.test(source) &&
+  'trace page: no mode switch — the walk is scoped by datasource alone',
+  !/traceMode/.test(source) &&
     !/trace\.modeFree/.test(source) &&
     !/trace\.modeScene/.test(source) &&
-    /trace\.sceneAll/.test(traceCard) &&
-    /scenes\.map/.test(traceCard) &&
-    /trace\.scene/.test(source) &&
-    /scene: traceScene \|\| undefined/.test(traceLogic),
+    !/scenes\.map/.test(traceCard) &&
+    !/trace\.sceneAll/.test(source),
 )
 check(
   'copy: verdicts and fanout never leak internal words',
@@ -4145,15 +3718,6 @@ check(
   /fmt\(t\('graph\.verdictTooManyReason'\), \{ reason \}\)/.test(source) &&
     /'graph\.verdictTooManyReason': '\{reason\} \(matched too many rows\)'/.test(source) &&
     /'graph\.verdictTooManyReason': '\{reason\}（命中过多）'/.test(source),
-)
-check(
-  'trace page: a table outside the scene says so and can be folded in',
-  /trace\.outsideTitle/.test(source) &&
-    /trace\.outsideNote/.test(source) &&
-    /trace\.addToScene/.test(source) &&
-    /const name = spellName\(item\.schema, item\.table\)/.test(traceCard) &&
-    /traceAddToScene\(name\)/.test(traceCard) &&
-    /apiPost\('\/scenes\/save'/.test(traceCard),
 )
 check(
   'trace page: a node carries the values it was bound to, not a placeholder',
@@ -5720,7 +5284,7 @@ if (typeof SqlPanel !== 'function') {
   }
   check(
     'sql page: it is its own tab, between trace and share',
-    mod.__test.TABS.map((tab) => tab.id).indexOf('sql') === 10 &&
+    mod.__test.TABS.map((tab) => tab.id).indexOf('sql') === 9 &&
       mod.__test.tabLabel((key) => key, 'sql') === 'tab.sql',
     mod.__test.TABS.map((tab) => tab.id).join(','),
   )

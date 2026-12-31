@@ -1304,7 +1304,6 @@ try {
      must not be reachable from another origin — the panel is the only client. */
   const graphRoutes = [
     ['GET', '/relations?datasource=alpha'],
-    ['GET', '/scenes?datasource=alpha'],
     ['POST', '/relations/discover'],
     ['POST', '/relations/propose'],
     ['POST', '/relations/feedback'],
@@ -1316,8 +1315,6 @@ try {
     ['POST', '/relations/approve'],
     ['POST', '/relations/reject'],
     ['POST', '/relations/revoke'],
-    ['POST', '/scenes/save'],
-    ['POST', '/scenes/delete'],
     ['POST', '/trace'],
     ['POST', '/sql'],
   ]
@@ -1354,12 +1351,6 @@ try {
     noSourceEdges.status === 400,
     `${noSourceEdges.status} ${JSON.stringify(noSourceEdges.body?.error)}`,
   )
-  const noSourceScenes = await get('/scenes')
-  check(
-    'GET /scenes without a datasource is refused',
-    noSourceScenes.status === 400,
-    `${noSourceScenes.status} ${JSON.stringify(noSourceScenes.body?.error)}`,
-  )
 
   /* An id is the one thing these writes cannot invent. An empty one used to
      travel all the way down and come back as "unknown edge: " with nothing
@@ -1369,12 +1360,6 @@ try {
     'a graph write without an edge_id is refused',
     noEdgeId.status === 400 && /edge_id/.test(String(noEdgeId.body?.error || '')),
     JSON.stringify(noEdgeId.body?.error),
-  )
-  const noSceneId = await post('/scenes/delete', { datasource: 'alpha' })
-  check(
-    'a scene delete without a scene_id is refused',
-    noSceneId.status === 400 && /scene_id/.test(String(noSceneId.body?.error || '')),
-    JSON.stringify(noSceneId.body?.error),
   )
 
   /* The trace route is the one place the panel could turn into a SQL console by
@@ -1505,39 +1490,6 @@ try {
     ]),
   )
 
-  /* A scene is a table list, so the route must forward `tables` as an array and
-     nothing else that could smuggle SQL through it. */
-  const sceneSave = await post('/scenes/save', {
-    name: 'order to cash',
-    datasource: 'alpha',
-    tables: ['t_order', 't_trans'],
-    sql: 'select 1',
-  })
-  check(
-    'the scene save route forwards a table list and no SQL',
-    sceneSave.status !== 404 &&
-      !/sql|statement/.test(JSON.stringify(sceneSave.body?.error || '')),
-    JSON.stringify(sceneSave.body).slice(0, 160),
-  )
-  const sceneNoName = await post('/scenes/save', { tables: ['t_order'] })
-  check(
-    'the scene save route refuses a scene without a name',
-    sceneNoName.status !== 404 && /name|required|user_error/i.test(JSON.stringify(sceneNoName.body)),
-    JSON.stringify(sceneNoName.body).slice(0, 160),
-  )
-  /* A note has to be clearable: the store only replaces a note that was sent, so
-     the route must pass an empty string through instead of dropping it. */
-  const sceneEmptyNote = await post('/scenes/save', {
-    name: 'order to cash',
-    datasource: 'alpha',
-    tables: ['t_order'],
-    note: '',
-  })
-  check(
-    'the scene save route keeps an empty note as an empty string',
-    sceneEmptyNote.status !== 404 && !/note/.test(JSON.stringify(sceneEmptyNote.body?.error || '')),
-    JSON.stringify(sceneEmptyNote.body).slice(0, 160),
-  )
 
   /* ---- the SQL page's table-name completion ----------------------------------
      The names a completion offers are already on disk: every `list_tables` and

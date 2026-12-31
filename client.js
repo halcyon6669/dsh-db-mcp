@@ -32,7 +32,6 @@ window.__ModuleLoader__.load({
       { id: 'tools' },
       { id: 'audit' },
       { id: 'graph' },
-      { id: 'scenes' },
       { id: 'trace' },
       { id: 'sql' },
       { id: 'share' },
@@ -43,7 +42,6 @@ window.__ModuleLoader__.load({
       if (id === 'create') return t('tab.create')
       if (id === 'import') return t('tab.import')
       if (id === 'graph') return t('tab.graph')
-      if (id === 'scenes') return t('tab.scenes')
       if (id === 'trace') return t('tab.trace')
       if (id === 'sql') return t('tab.sql')
       if (id === 'runtime') return t('tab.runtime')
@@ -59,7 +57,6 @@ window.__ModuleLoader__.load({
       if (mode === 'create' || mode === 'edit') return 'create'
       if (mode === 'import') return 'import'
       if (mode === 'graph') return 'graph'
-      if (mode === 'scenes') return 'scenes'
       if (mode === 'trace') return 'trace'
       if (mode === 'sql') return 'sql'
       if (mode === 'runtime') return 'runtime'
@@ -130,7 +127,7 @@ window.__ModuleLoader__.load({
           '{name} will accept schema changes — CREATE, ALTER, DROP — in addition to writes. Statements already running are not affected.',
         'danger.overwriteTitle': 'Replace the existing {name}',
         'danger.overwriteBody':
-          'A data source called {name} already exists. Saving here does not add a second one: it replaces that source — its type, host, database and stored password. Its joins, scenes and directory cache are kept.',
+          'A data source called {name} already exists. Saving here does not add a second one: it replaces that source — its type, host, database and stored password. Its joins and directory cache are kept.',
         'action.importSelected': 'Import selected',
         'action.importing': 'Importing…',
         'state.connected': 'connected',
@@ -186,7 +183,6 @@ window.__ModuleLoader__.load({
         'tools.group.query': 'Reading rows',
         'tools.group.graph': 'Relation graph',
         'tools.group.trace': 'Following a value',
-        'tools.group.scenes': 'Scenes and aliases',
         'tools.group.other': 'Other',
       'tools.foldAll': 'Fold all',
       'tools.foldAllHint': 'Fold every group on this card',
@@ -450,7 +446,6 @@ window.__ModuleLoader__.load({
         'tab.create': 'New data source',
         'tab.import': 'Import from DBeaver',
         'tab.graph': 'Relations',
-        'tab.scenes': 'Scenes',
         'tab.trace': 'Trace',
         'tab.sql': 'SQL',
         'tab.runtime': 'Runtime',
@@ -483,27 +478,26 @@ window.__ModuleLoader__.load({
         'dsshare.savedPassword': 'Saved the password the file carried for: {names}.',
         'dsshare.needsPassword': 'Type a password locally for: {names}.',
         'share.title': 'Share a graph',
-        'share.hint': 'Export the relation graph and every scene as one JSON file. A bundle carries no passwords or connection details — only the joins and the business reading of them. Import previews the changes before writing anything.',
+        'share.hint': 'Export the relation graph as one JSON file. A bundle carries no passwords or connection details — only the joins and the business reading of them. Import previews the changes before writing anything.',
         'share.source': 'Data source',
         'share.export': 'Export a bundle',
-        'share.exportDone': 'Bundle downloaded — {edges} join(s), {scenes} scene(s).',
+        'share.exportDone': 'Bundle downloaded — {edges} join(s).',
         'share.importLabel': 'A bundle to import',
         'share.chooseFile': 'Choose a file…',
         'share.noFile': 'No file chosen yet.',
         'share.fileChosen': 'From {name}',
         'share.fileUnreadable': 'That file could not be read: {name}',
         'share.preview': 'Preview changes',
-        'share.previewDone': 'Would add {imported} join(s) and {scenes} scene(s).',
+        'share.previewDone': 'Would add {imported} join(s).',
         'share.fingerprint': 'Bundle fingerprint',
         'share.fingerprintMatch': 'same set of endpoints as this graph',
         'share.fingerprintMismatch': 'a different set of endpoints — the joins may not belong to this database',
         'share.conflicts': 'Kept the local condition for these joins',
-        'share.sceneConflicts': 'These scenes already exist here and were left alone',
         'share.stale': 'Missing tables (marked stale)',
         'share.confirm': 'Import for real',
-        'share.importDone': 'Imported — {imported} join(s), {scenes} scene(s).',
+        'share.importDone': 'Imported — {imported} join(s).',
         'share.undo': 'Undo this import',
-        'share.undoDone': 'Removed the joins and scenes from that import.',
+        'share.undoDone': 'Removed the joins from that import.',
         'share.needBundle': 'Choose a bundle file first.',
         'share.error': 'The bundle was not accepted.',
         'share.noCatalog': 'No cached catalog for this source — nothing was checked, so every join arrives pending.',
@@ -681,32 +675,6 @@ window.__ModuleLoader__.load({
         'trace.judgeWrong': 'Something is off',
         'trace.judgeMissing': 'Rows are missing',
         'trace.judgeIrrelevant': 'Not related at all',
-        'trace.scene': 'Scene',
-        'trace.sceneAll': 'Whole graph',
-        'trace.sceneTables': '{n} table(s)',
-        'trace.sceneGone': 'That scene is no longer there — it was deleted. The walk is set back to the whole graph; pick another scene, or run it again.',
-        'trace.read': 'Read as',
-        'trace.readStage': 'By stage',
-        'trace.readGraph': 'As graph',
-        'trace.readStageHint': 'One row per business stage, in the order the scene declares them.',
-        'trace.readGraphHint': 'The same walk as the depth-by-depth relation graph.',
-        'stage.notFound': 'Not found',
-        'stage.missedHint': 'This stage was not reached — the walk broke at the join before it.',
-        'stage.byEdge': 'along an approved or declared join',
-        'stage.byAlias': 'by business key',
-        'stage.weak': 'weak link',
-        'stage.weakTitle': 'Loose matches — shown, never walked',
-        'stage.avgRows': '{n} row(s) per value on average',
-        'stage.sceneName': 'Stages of {name}',
-        'stage.other': 'Other tables reached',
-        'stage.noScenes': 'No scene saved yet — a walk over the whole graph needs none; save one as a scene to read it by stage.',
-        'stage.incomplete': 'Not finished',
-        'stage.incompleteHint': 'The query ran out of time, so this stage is unfinished — not empty.',
-        'stage.pendingConfirm': 'waiting to be allowed',
-        'stage.pendingHint': 'This lookup would scan a whole table; tick it in the list below and run again to allow it.',
-        'stage.weakRule': 'matched by {rule}',
-        'stage.inTruncated': 'only the first {n} values were used',
-        'stage.binds': 'bound values',
         'trace.dirBothShort': 'Both',
         'trace.root': 'start',
         'trace.up': 'up',
@@ -715,12 +683,6 @@ window.__ModuleLoader__.load({
         'trace.manualEntry': 'Pick the entry by hand',
         'trace.showRowsN': 'Show {n} row(s)',
         'trace.hideRows': 'Fold',
-        'trace.sceneClaim': 'scene claim',
-        'trace.outsideCount': '{n} table(s) left outside the scene',
-        'trace.outsideTitle': 'Outside the scene',
-        'trace.outsideNote': 'The walk stopped at these joins because the table is not part of the scene. Add it to read further.',
-        'trace.outsideChip': 'outside',
-        'trace.addToScene': 'Add to this scene',
         'trace.legend': 'Join confidence:',
         'trace.legendFeedback': 'A ✗ reports that join as failing at runtime; it is not an approval.',
         'trace.appearsIn': 'This value lives in {n} places — start from:',
@@ -781,104 +743,6 @@ window.__ModuleLoader__.load({
         'sql.unfoldCard': 'Unfold this answer',
         'sql.unfoldCards': 'Unfold all',
         'sql.unfoldCardsHint': 'Show the answer from every source',
-        'scene.saveAs': 'Save as a scene',
-        'scene.save': 'Save scene',
-        'scene.overwrite': 'Overwrite scene',
-        'scene.overwrites': 'A scene named "{name}" already exists — saving updates it.',
-        'scene.cancel': 'Cancel',
-        'scene.name': 'Scene name',
-        'scene.namePlaceholder': 'e.g. order to cash',
-        'scene.note': 'Note',
-        'scene.notePlaceholder': 'optional',
-        'scene.needName': 'Give the scene a name.',
-        'scene.needTables': 'This walk read no table that could be saved.',
-        'scene.saved': 'Saved the scene "{name}".',
-        'scene.fromWalk': '{n} table(s) from this walk',
-        'scene.title': 'Scenes',
-        'scene.hint': 'A scene is a named set of tables. It narrows a trace to that slice — it never owns a join, so deleting one leaves every edge in the graph.',
-        'scene.new': 'New scene',
-        'scene.noSources': 'Add a data source first; scenes belong to one datasource.',
-        'scene.listEmpty': 'No scene yet for this datasource.',
-        'scene.pickHint': 'Pick a scene on the left, or make a new one.',
-        'scene.newHint': 'Name it, add the tables a question spans, then save.',
-        'scene.tablesTitle': 'Member tables',
-        'scene.tablesEmpty': 'No table yet — add the ones this scene should cover.',
-        'scene.addTable': 'Add a table',
-        'scene.searchTables': 'Search tables…',
-        'scene.removeTable': 'Remove from the scene',
-        'scene.memberRemoved': 'Removed {name} — the stages and keys that named it went too.',
-        'scene.keepOne': 'A scene needs at least one table.',
-        'scene.catalogEmpty': 'This datasource listed no table.',
-        'scene.moreTables': '{n} more — search to narrow it down',
-        'scene.linksTitle': 'Walkable joins between members',
-        'scene.linksEmpty': 'No approved or declared join between these members yet.',
-        'scene.linksHint': 'Both ends are in the scene and the join is approved or declared. Candidates and failed checks are not walked; open one on the Relations page.',
-        'scene.isolatedTitle': 'Members with no walkable join inside the scene',
-        'scene.isolatedHint': 'Each one is read and then the walk stops. The join belongs to the relation graph, never to the scene.',
-        'scene.costlyTitle': 'Joins here that would read a whole table: {n}',
-        'scene.costlyHint': 'This scene can be connected and still expensive. A walk stops at such a step and asks; the count comes from the join facts, so nothing is queried to show it.',
-        'scene.noJoinAtAll': 'Nothing approved or declared joins this table yet — inside the scene or outside it.',
-        'scene.joinsOutside': 'Its walkable joins all lead out of the scene:',
-        'scene.adopt': 'Add {n} to the scene',
-        'scene.noCandidate': 'No column of this table shares a name with another member.',
-        'scene.useCandidate': 'Use {n}',
-        'scene.sameName': 'same column name',
-        'scene.addLink': 'Add a join',
-        'scene.aliasTitle': 'Business keys',
-        'scene.aliasHint': 'One business key — a serial number, a batch id — carried by several tables under different column names. A value can then locate a table with no join at all.',
-        'scene.aliasEmpty': 'No business key yet. A scene can be read by its tables alone, but then every stage needs an approved or declared join.',
-        'scene.addAlias': 'Add a business key',
-        'scene.aliasDefault': 'Key',
-        'scene.aliasName': 'Key name',
-        'scene.aliasColumn': 'Column in {table}',
-        'scene.aliasNone': 'not carried by this table',
-        'scene.aliasInput': 'Filled by the value typed on the Trace page',
-        'scene.aliasStaleHint': 'This column is no longer in the catalog or its table left the scene.',
-        'scene.aliasRemove': 'Remove this key',
-        'scene.previewTitle': 'Try the keys against a value',
-        'scene.previewValue': 'Value to try',
-        'scene.preview': 'Try it',
-        'scene.previewEmpty': 'Nothing tried yet — a key is only proven once a real value locates a row.',
-        'scene.previewTable': 'Column',
-        'scene.previewType': 'Type',
-        'scene.previewHits': 'Hits',
-        'scene.previewSamples': 'Sample values',
-        'scene.previewMs': 'Time',
-        'scene.previewWarning': 'Warning',
-        'scene.noTrialKeys': 'Pick a column for at least one key before trying it.',
-        'scene.needValue': 'Type a value to try.',
-        'scene.zeroHitsNeedAck': 'These keys found no row: {keys}. Tick the box to save them anyway.',
-        'scene.zeroAck': 'I know these keys find nothing here — save anyway',
-        'scene.stageTitle': 'Stages',
-        'scene.stageHint': 'The order the question actually reads in — order, payment, shipment — which is not always the order a walk reaches the tables. A weak link is attached to one of these stages, so declare them first.',
-        'scene.stageEmpty': 'No stage declared. A scene can be read as one graph; stages only matter when a stage-by-stage reading is wanted.',
-        'scene.stageAdd': 'Add a stage',
-        'scene.stageName': 'Stage name',
-        'scene.stageTable': 'Table it reads',
-        'scene.stageLocate': 'How the stage is reached',
-        'scene.stageLocateEdge': 'by an approved or declared join',
-        'scene.stageLocateAlias': 'by a business key',
-        'scene.stageLocateWeak': 'by a weak link',
-        'scene.stageColumns': 'Columns to show, comma separated (at most 4)',
-        'scene.stageRemove': 'Remove this stage',
-        'scene.weakTitle': 'Weak links',
-        'scene.weakHint': 'A column pair that often holds, but is not a join: same customer on the same day, same code within the hour. A weak row is shown beside the walk and never feeds it.',
-        'scene.weakEmpty': 'No weak link declared.',
-        'scene.addWeak': 'Add a weak link',
-        'scene.weakFrom': 'From stage',
-        'scene.weakColumn': 'Its column',
-        'scene.weakTo': 'Table.column to compare',
-        'scene.weakOp': 'Match',
-        'scene.weakEq': 'equal',
-        'scene.weakDay': 'same day',
-        'scene.weakMinutes': 'within minutes',
-        'scene.weakRemove': 'Remove this weak link',
-        'scene.delete': 'Delete scene',
-        'scene.deleteConfirm': 'Delete this scene?',
-        'scene.deleteNote': 'No connection is deleted — every join stays in the relation graph.',
-        'scene.deleteCancel': 'Keep it',
-        'scene.deleted': 'Deleted the scene "{name}".',
-        'scene.dirty': 'Unsaved changes',
         'notice.discovered': 'Imported the declared foreign keys.',
         'notice.minedMany': 'Mined {n} join(s) out of the audit log; they arrive as candidates.',
         'notice.minedNone': 'The audit log held no join that is not already in the graph.',
@@ -1031,7 +895,6 @@ window.__ModuleLoader__.load({
         'code.stepLimit': 'the walk hit its step limit',
         'code.stepFailed': 'one walk step failed',
         'code.conditionFailed': 'the join condition could not be applied',
-        'code.sceneEmpty': 'the scene has no tables yet',
         'code.aliasFailed': 'the value could not be resolved by its alias',
         'code.aliasTimeout': 'resolving the alias ran past its deadline',
         'code.aliasNoColumn': 'the alias column is not in that table',
@@ -1079,7 +942,7 @@ window.__ModuleLoader__.load({
           '{name} 除写入外还将接受 schema 变更——CREATE、ALTER、DROP。已经开始的语句不受影响。',
         'danger.overwriteTitle': '覆盖已存在的 {name}',
         'danger.overwriteBody':
-          '已经有一个叫 {name} 的数据源。在这里保存不会新增第二条，而是把它替换掉——类型、主机、库名和已存口令都会变。它的关系图、场景和目录缓存会保留。',
+          '已经有一个叫 {name} 的数据源。在这里保存不会新增第二条，而是把它替换掉——类型、主机、库名和已存口令都会变。它的关系图和目录缓存会保留。',
         'action.importSelected': '导入所选',
         'action.importing': '导入中…',
         'state.connected': '已连接',
@@ -1135,7 +998,6 @@ window.__ModuleLoader__.load({
         'tools.group.query': '读取数据',
         'tools.group.graph': '关系图',
         'tools.group.trace': '按值追踪',
-        'tools.group.scenes': '场景与别名',
         'tools.group.other': '其他',
       'tools.foldAll': '折叠全部',
       'tools.foldAllHint': '把这页上的分组全部收起',
@@ -1398,7 +1260,6 @@ window.__ModuleLoader__.load({
         'tab.create': '新建数据源',
         'tab.import': '从 DBeaver 导入',
         'tab.graph': '关系图',
-        'tab.scenes': '场景',
         'tab.trace': '追踪',
         'tab.sql': 'SQL',
         'tab.runtime': '运行时诊断',
@@ -1431,27 +1292,26 @@ window.__ModuleLoader__.load({
         'dsshare.savedPassword': '已保存文件带来的口令：{names}。',
         'dsshare.needsPassword': '请为这些数据源在本地补口令：{names}。',
         'share.title': '分享关系图',
-        'share.hint': '把关系图和所有场景导出成一个 JSON 文件。包里没有口令和连接信息，只有连接关系和它们的业务读法。导入会先预览改动，确认后才落盘。',
+        'share.hint': '把关系图导出成一个 JSON 文件。包里没有口令和连接信息，只有连接关系和它们的业务读法。导入会先预览改动，确认后才落盘。',
         'share.source': '数据源',
         'share.export': '导出包',
-        'share.exportDone': '包已下载——{edges} 条连接、{scenes} 个场景。',
+        'share.exportDone': '包已下载——{edges} 条连接。',
         'share.importLabel': '要导入的包',
         'share.chooseFile': '选择文件……',
         'share.noFile': '还没选文件。',
         'share.fileChosen': '来自 {name}',
         'share.fileUnreadable': '这个文件读不出来：{name}',
         'share.preview': '预览改动',
-        'share.previewDone': '将新增 {imported} 条连接、{scenes} 个场景。',
+        'share.previewDone': '将新增 {imported} 条连接。',
         'share.fingerprint': '包指纹',
         'share.fingerprintMatch': '与当前图的端点集合一致',
         'share.fingerprintMismatch': '端点集合不同——这些连接可能不属于这个库',
         'share.conflicts': '这些连接保留了本地条件',
-        'share.sceneConflicts': '这些场景本地已经有了，原样保留',
         'share.stale': '缺失的表（标记为过期）',
         'share.confirm': '正式导入',
-        'share.importDone': '已导入——{imported} 条连接、{scenes} 个场景。',
+        'share.importDone': '已导入——{imported} 条连接。',
         'share.undo': '撤销本次导入',
-        'share.undoDone': '已移除那次导入的连接和场景。',
+        'share.undoDone': '已移除那次导入的连接。',
         'share.needBundle': '请先选一个包文件。',
         'share.error': '这个包未被接受。',
         'share.noCatalog': '这个数据源没有已缓存的目录——未作对照，所有连接都按待确认导入。',
@@ -1629,32 +1489,6 @@ window.__ModuleLoader__.load({
         'trace.judgeWrong': '不太对',
         'trace.judgeMissing': '漏了行',
         'trace.judgeIrrelevant': '根本无关',
-        'trace.scene': '场景',
-        'trace.sceneAll': '整张关系图',
-        'trace.sceneTables': '{n} 张表',
-        'trace.sceneGone': '这个场景已经不在了（已被删除）。追踪已改回整张关系图，可以另选一个场景或直接重新追踪。',
-        'trace.read': '读法',
-        'trace.readStage': '按阶段',
-        'trace.readGraph': '按关系图',
-        'trace.readStageHint': '一个业务阶段一行，顺序就是场景里声明的顺序。',
-        'trace.readGraphHint': '同一次追踪，按深度分列的关系图来读。',
-        'stage.notFound': '未找到',
-        'stage.missedHint': '这一阶段没有走到——追踪在上一条边上断了。',
-        'stage.byEdge': '沿已批准或外键声明的连接定位',
-        'stage.byAlias': '按业务键定位',
-        'stage.weak': '弱关联',
-        'stage.weakTitle': '宽松匹配——只展示，不走',
-        'stage.avgRows': '平均对应 {n} 行',
-        'stage.sceneName': '{name} 的阶段',
-        'stage.other': '其他命中的表',
-        'stage.noScenes': '还没有场景——整张关系图的追踪不需要场景；把一次追踪存成场景后就能按阶段读。',
-        'stage.incomplete': '未完成',
-        'stage.incompleteHint': '查询超时，这一阶段是未完成，不是 0 行。',
-        'stage.pendingConfirm': '待确认',
-        'stage.pendingHint': '这次查询会整表扫描；在下面的列表里勾选后重新执行即可放行。',
-        'stage.weakRule': '按 {rule} 匹配',
-        'stage.inTruncated': '只用了前 {n} 个值',
-        'stage.binds': '绑定值',
         'trace.dirBothShort': '双向',
         'trace.root': '起点',
         'trace.up': '向上',
@@ -1663,12 +1497,6 @@ window.__ModuleLoader__.load({
         'trace.manualEntry': '手动指定入口',
         'trace.showRowsN': '展开 {n} 行',
         'trace.hideRows': '收起',
-        'trace.sceneClaim': '场景声明',
-        'trace.outsideCount': '另有 {n} 张场景外的表未展开',
-        'trace.outsideTitle': '场景之外',
-        'trace.outsideNote': '走到这些连接就停了，因为那张表不在此场景里。把它纳进来才能继续读。',
-        'trace.outsideChip': '场景外',
-        'trace.addToScene': '纳入本次追踪',
         'trace.legend': '连线可信度：',
         'trace.legendFeedback': '✗ 表示这条连接在运行时出了问题，不是批准操作。',
         'trace.appearsIn': '这个值出现在 {n} 处，从这里出发：',
@@ -1729,104 +1557,6 @@ window.__ModuleLoader__.load({
         'sql.unfoldCard': '展开这个数据源的结果',
         'sql.unfoldCards': '展开全部',
         'sql.unfoldCardsHint': '把每个数据源的结果都展开',
-        'scene.saveAs': '存为场景',
-        'scene.save': '保存场景',
-        'scene.overwrite': '覆盖同名场景',
-        'scene.overwrites': '已经有名为「{name}」的场景——保存会覆盖它。',
-        'scene.cancel': '取消',
-        'scene.name': '场景名',
-        'scene.namePlaceholder': '例如：订单到收款',
-        'scene.note': '备注',
-        'scene.notePlaceholder': '可选',
-        'scene.needName': '请给场景起个名字。',
-        'scene.needTables': '这次追踪没有读到可以存成场景的表。',
-        'scene.saved': '已保存场景「{name}」。',
-        'scene.fromWalk': '本次追踪共 {n} 张表',
-        'scene.title': '场景',
-        'scene.hint': '场景就是一组有名字的表，用来把一次追踪限定在这一片——它不拥有任何连接，所以删掉场景，关系图里的边一条都不会少。',
-        'scene.new': '新建场景',
-        'scene.noSources': '先加一个数据源；场景是属于某个数据源的。',
-        'scene.listEmpty': '这个数据源还没有场景。',
-        'scene.pickHint': '从左边选一个场景，或者新建一个。',
-        'scene.newHint': '起个名字，把这一个问题会涉及的表加进来，然后保存。',
-        'scene.tablesTitle': '成员表',
-        'scene.tablesEmpty': '还没有表——把场景要覆盖的表加进来。',
-        'scene.addTable': '添加表',
-        'scene.searchTables': '搜索表…',
-        'scene.removeTable': '从场景中移除',
-        'scene.memberRemoved': '已移除 {name}——引用它的阶段和业务键也一并清掉了。',
-        'scene.keepOne': '一个场景至少要有 1 张表。',
-        'scene.catalogEmpty': '这个数据源没有列出任何表。',
-        'scene.moreTables': '还有 {n} 张——用搜索缩小范围',
-        'scene.linksTitle': '成员之间可行走的连接',
-        'scene.linksEmpty': '这些成员之间还没有已批准或目录声明的连接。',
-        'scene.linksHint': '两端都在场景里、状态为已批准或目录声明的连接。候选和未通过检查的边不会被行走；点一条可以到关系图查看。',
-        'scene.isolatedTitle': '场景里没有可行走连接的成员',
-        'scene.isolatedHint': '读到这些表，追踪就停住了。连接属于关系图，不属于场景。',
-        'scene.costlyTitle': '本场景有 {n} 条会整表扫描的连接',
-        'scene.costlyHint': '场景连接齐全也可能很贵。走到这种步骤，追踪会停下来先问你；这个数字来自边的既有事实，展示它不查询任何数据。',
-        'scene.noJoinAtAll': '这张表目前没有任何已批准或目录声明的连接——场景内外都没有。',
-        'scene.joinsOutside': '它可行走的连接都指向场景外：',
-        'scene.adopt': '把 {n} 纳入场景',
-        'scene.noCandidate': '这张表的列名和其他成员都不一样。',
-        'scene.useCandidate': '用 {n}',
-        'scene.sameName': '列名相同',
-        'scene.addLink': '添加连接',
-        'scene.aliasTitle': '业务键',
-        'scene.aliasHint': '一个业务键——流水号、批次号——分散在几张表里、列名还各不相同。有了它，一个值就能直接定位到没有外键关系的那张表。',
-        'scene.aliasEmpty': '还没有业务键。场景也可以只靠表读，但那样每个阶段都要有一条已批准或目录声明的连接。',
-        'scene.addAlias': '添加业务键',
-        'scene.aliasDefault': '键',
-        'scene.aliasName': '键名',
-        'scene.aliasColumn': '{table} 中的列',
-        'scene.aliasNone': '这张表不携带它',
-        'scene.aliasInput': '用追踪页输入的那个值填充',
-        'scene.aliasStaleHint': '这一列已不在目录里，或者它所在的表已移出场景。',
-        'scene.aliasRemove': '删除这个键',
-        'scene.previewTitle': '拿一个值试一下这些键',
-        'scene.previewValue': '要试的值',
-        'scene.preview': '试一下',
-        'scene.previewEmpty': '还没试过——一个键只有在真实的值定位到行时才算成立。',
-        'scene.previewTable': '列',
-        'scene.previewType': '类型',
-        'scene.previewHits': '命中',
-        'scene.previewSamples': '样例值',
-        'scene.previewMs': '耗时',
-        'scene.previewWarning': '提示',
-        'scene.noTrialKeys': '至少给一个键选好列，再来试。',
-        'scene.needValue': '请填一个要试的值。',
-        'scene.zeroHitsNeedAck': '这些键没有找到任何行：{keys}。确认无误请勾选后再保存。',
-        'scene.zeroAck': '我知道这些键在这里查不到行——仍然保存',
-        'scene.stageTitle': '阶段',
-        'scene.stageHint': '业务问题真正的阅读顺序——下单、付款、发货——它不一定等于遍历恰好到达这些表的顺序。弱关联要挂在一个阶段上，所以先声明阶段。',
-        'scene.stageEmpty': '还没有声明阶段。场景也可以整张图一次读完；只有需要按阶段读时才需要它。',
-        'scene.stageAdd': '添加阶段',
-        'scene.stageName': '阶段名',
-        'scene.stageTable': '读哪张表',
-        'scene.stageLocate': '怎么到达这个阶段',
-        'scene.stageLocateEdge': '靠已批准或目录声明的连接',
-        'scene.stageLocateAlias': '靠业务键',
-        'scene.stageLocateWeak': '靠弱关联',
-        'scene.stageColumns': '要显示的列，逗号分隔（最多 4 个）',
-        'scene.stageRemove': '删除这个阶段',
-        'scene.weakTitle': '弱关联',
-        'scene.weakHint': '一组经常成立、但不是 join 的列对：同一天同一个客户、一小时内同一个编码。弱关联只显示在追踪旁边，从不参与追踪。',
-        'scene.weakEmpty': '还没有声明弱关联。',
-        'scene.addWeak': '添加弱关联',
-        'scene.weakFrom': '来自阶段',
-        'scene.weakColumn': '该阶段的列',
-        'scene.weakTo': '要比对的 表.列',
-        'scene.weakOp': '匹配方式',
-        'scene.weakEq': '相等',
-        'scene.weakDay': '同一天',
-        'scene.weakMinutes': '几分钟内',
-        'scene.weakRemove': '删除这条弱关联',
-        'scene.delete': '删除场景',
-        'scene.deleteConfirm': '确定删除这个场景？',
-        'scene.deleteNote': '不会删除任何连接——每一条 join 都还在关系图里。',
-        'scene.deleteCancel': '保留',
-        'scene.deleted': '已删除场景「{name}」。',
-        'scene.dirty': '未保存的改动',
         'notice.discovered': '已导入数据库声明的外键。',
         'notice.minedMany': '已从审计日志挖掘出 {n} 条连接——它们以候选状态进入关系图。',
         'notice.minedNone': '审计日志里没有关系图中还没有的连接。',
@@ -1978,7 +1708,6 @@ window.__ModuleLoader__.load({
         'code.stepLimit': '走查碰到了步数上限',
         'code.stepFailed': '其中一个走查步骤失败了',
         'code.conditionFailed': '连接条件没能套上',
-        'code.sceneEmpty': '这个场景还没有表',
         'code.aliasFailed': '这个值没能按别名找出来',
         'code.aliasTimeout': '解析别名超过了时限',
         'code.aliasNoColumn': '别名那一列不在该表里',
@@ -2774,267 +2503,6 @@ window.__ModuleLoader__.load({
       }
       .dbmcp-schema-hidden {
         overflow-wrap: anywhere;
-      }
-      /* The scene rail. Same box as the catalogue rail beside it, but the rows are
-         buttons — a scene is picked, not opened — so the scroll box lives here and
-         the page keeps its height no matter how many scenes are saved. */
-      .dbmcp-scene-list {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        max-height: 420px;
-        overflow: auto;
-      }
-      .dbmcp-scene-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        width: 100%;
-        padding: 6px 8px;
-        border: 1px solid transparent;
-        border-radius: 8px;
-        background: var(--dbmcp-recess, var(--dsw-alias-bg-base));
-        color: var(--dsw-alias-label-primary);
-        font: inherit;
-        font-size: 13px;
-        text-align: left;
-        cursor: pointer;
-        transition: background 100ms ease, border-color 100ms ease;
-      }
-      .dbmcp-scene-row:hover {
-        background: var(--dsw-alias-bg-layer-2);
-      }
-      .dbmcp-scene-row.is-active {
-        border-color: var(--dsw-alias-brand-primary);
-        background: var(--dsw-alias-bg-layer-2);
-      }
-      .dbmcp-scene-row .dbmcp-pill {
-        flex: 0 0 auto;
-      }
-      /* A scene name is typed by the reader, so it can be long; the count pill is
-         what must stay whole. */
-      .dbmcp-scene-name {
-        min-width: 0;
-        flex: 1 1 auto;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-      .dbmcp-scene-detail {
-        display: flex;
-        flex-direction: column;
-        gap: 14px;
-        min-width: 0;
-      }
-      .dbmcp-scene-block {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        min-width: 0;
-        padding-top: 12px;
-        border-top: 1px solid var(--dsw-alias-border-l1);
-      }
-      .dbmcp-scene-members {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      .dbmcp-scene-member {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        min-width: 0;
-        padding: 5px 8px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 8px;
-        background: var(--dsw-alias-bg-layer-1);
-      }
-      .dbmcp-scene-member-name {
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 12px;
-        color: var(--dsw-alias-label-primary);
-      }
-      .dbmcp-scene-member .dbmcp-btn {
-        flex: 0 0 auto;
-      }
-      /* The catalogue picker: a search box and a wrap of candidate chips, scrolling
-         on its own so a wide schema does not push the detail panes off the page. */
-      .dbmcp-scene-picker {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-        min-width: 0;
-        padding: 10px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 10px;
-        background: var(--dsw-alias-bg-layer-1);
-      }
-      .dbmcp-scene-candidates {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        max-height: 180px;
-        overflow: auto;
-      }
-      .dbmcp-scene-links {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-      }
-      /* A join row is a link into the Relations page, so it is a button that looks
-         like the edge rows there — path on the left, status chip on the right. */
-      .dbmcp-scene-link {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 10px;
-        width: 100%;
-        min-width: 0;
-        padding: 6px 8px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 8px;
-        background: var(--dbmcp-recess, var(--dsw-alias-bg-base));
-        color: var(--dsw-alias-label-primary);
-        font: inherit;
-        text-align: left;
-        cursor: pointer;
-        transition: background 100ms ease, border-color 100ms ease;
-      }
-      .dbmcp-scene-link:hover {
-        background: var(--dsw-alias-bg-layer-2);
-        border-color: var(--dsw-alias-border-l2);
-      }
-      /* The path wraps instead of truncating: at a narrow width an ellipsis cut the
-         target column, which is the half of the join a reader came here to see. */
-      .dbmcp-scene-link .dbmcp-edge-path {
-        min-width: 0;
-        overflow-wrap: anywhere;
-        line-height: 1.35;
-      }
-      .dbmcp-scene-link .dbmcp-pill {
-        flex: 0 0 auto;
-      }
-      /* A member with no confirmed join stacks: its name and toggle on one line, then
-         what it does connect to, then the candidates the catalogue suggests. */
-      .dbmcp-scene-member.is-block {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 6px;
-      }
-      .dbmcp-scene-member-head {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 8px;
-        min-width: 0;
-      }
-      .dbmcp-scene-member-head .dbmcp-btn {
-        flex: 0 0 auto;
-      }
-      /* The adopt row: the names this table joins outside the scene, each one a
-         button that takes that table into the membership list. */
-      .dbmcp-scene-adopt {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-      }
-      .dbmcp-scene-candidate {
-        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-        font-size: 12px;
-        color: var(--dsw-alias-label-primary);
-      }
-      .dbmcp-scene-why {
-        font-size: 11px;
-        color: var(--dsw-alias-label-secondary);
-      }
-      /* Business keys: one card per key — the name and the "input" radio on the
-         first line, one column choice per member table under it. */
-      .dbmcp-scene-aliases {
-        display: flex;
-        flex-direction: column;
-        gap: 8px;
-      }
-      .dbmcp-scene-alias {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 8px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 10px;
-        background: var(--dsw-alias-bg-layer-1);
-      }
-      .dbmcp-scene-alias .dbmcp-input {
-        min-width: 120px;
-        flex: 0 1 auto;
-      }
-      .dbmcp-scene-alias-input {
-        align-items: center;
-        gap: 6px;
-        flex: 0 0 auto;
-        font-size: 12px;
-        color: var(--dsw-alias-label-secondary);
-      }
-      .dbmcp-scene-alias-cols {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-        gap: 6px;
-      }
-      /* The preview answers "does this value live in these columns", so the row
-         that found nothing is the one to look at: it is tinted, never hidden. */
-      .dbmcp-scene-preview {
-        width: 100%;
-        font-size: 12px;
-      }
-      .dbmcp-scene-preview tr.is-zero td {
-        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 8%, transparent);
-      }
-      /* Weak links: a flat row of small controls — stage, its column, the column
-         to compare, the rule, and the minutes box only for that rule. */
-      .dbmcp-scene-weak {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-      }
-      .dbmcp-scene-weak-row {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-        padding: 6px 8px;
-        border: 1px dashed var(--dsw-alias-border-l2);
-        border-radius: 8px;
-        background: var(--dsw-alias-bg-layer-1);
-      }
-      .dbmcp-scene-weak-row .dbmcp-input,
-      .dbmcp-scene-weak-row .dbmcp-select {
-        flex: 0 1 auto;
-        min-width: 110px;
-      }
-      .dbmcp-scene-weak-minutes {
-        min-width: 64px;
-        flex: 0 0 auto;
-      }
-      .dbmcp-scene-actions {
-        align-items: center;
-        flex-wrap: wrap;
-      }
-      /* Deleting a scene is a second click and a sentence about what survives it;
-         the box is tinted with the error state so it does not read as routine. */
-      .dbmcp-scene-confirm {
-        display: flex;
-        flex-direction: column;
-        gap: 6px;
-        padding: 10px;
-        border: 1px solid color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, var(--dsw-alias-border-l1));
-        border-radius: 10px;
-        background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 6%, var(--dbmcp-recess, var(--dsw-alias-bg-base)));
       }
       /* Sub-view header row: where you came from, which connection it is, and
          the identifier to hand to the agent — all on one line. */
@@ -5289,7 +4757,7 @@ window.__ModuleLoader__.load({
       .dbmcp-edge.is-rejected {
         border-left-color: var(--dsw-alias-state-error-primary);
       }
-      /* The row a link or the scene page jumped to: a ring, not a colour of its own,
+      /* The row a link jumped to: a ring, not a colour of its own,
          so it cannot be mistaken for a status. */
       .dbmcp-edge.is-focus {
         outline: 2px solid var(--dsw-alias-brand-primary);
@@ -5418,114 +4886,14 @@ window.__ModuleLoader__.load({
         gap: 8px;
         align-items: end;
       }
-      .dbmcp-trace-reads {
-        gap: 4px;
-      }
-      /* One row per business stage. Strong stages are a flat grid, a stage the
-         walk missed is greyed out, and a nested stage is indented. */}
-      .dbmcp-stage-view {
-        display: flex;
-        flex-direction: column;
-        gap: 4px;
-        margin: 8px 0;
-      }
-      .dbmcp-stage-row {
-        display: flex;
-        flex-direction: column;
-        gap: 2px;
-        padding: 6px 8px;
-        border: 1px solid var(--dsw-alias-border-l1);
-        border-radius: 4px;
-      }
-      /* Paragraphs inside a row sit on the row's own 2px rhythm: a
-         browser-default margin would turn a weak hint into a tall banner
-         with three lines floating apart. */
-      .dbmcp-stage-row p {
-        margin: 0;
-      }
-      .dbmcp-stage-row.is-nested {
-        margin-left: 16px;
-      }
-      .dbmcp-stage-row.is-missed {
-        opacity: 0.6;
-      }
-      /* A weak row is evidence, not a step: dashed on the left, and it never
-         borrows the strong row's border. An unfinished row is tinted instead of
-         greyed — "the query ran out of time" is not the same as "no rows". */
-      .dbmcp-stage-row.is-weak {
-        border-style: dashed;
-        border-left-width: 3px;
-      }
-      .dbmcp-stage-row.is-incomplete {
-        border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l1));
-        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent);
-      }
-      /* A stage waiting on a scan decision is tinted like an unfinished one,
-         but keeps its rows: the reader can still see what a cheaper column read. */
-      .dbmcp-stage-row.is-pending {
-        border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-border-l1));
-        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 6%, transparent);
-      }
       .dbmcp-stage-warning {
         color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-label-primary));
-      }
-      .dbmcp-stage-weakrule {
-        font-size: 11px;
-      }
-      .dbmcp-stage-main {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: baseline;
-        gap: 8px;
-      }
-      .dbmcp-stage-name {
-        font-weight: 600;
-      }
-      .dbmcp-stage-locate,
-      .dbmcp-stage-count,
-      .dbmcp-stage-status,
-      .dbmcp-stage-amount,
-      .dbmcp-stage-time {
-        font-size: 11px;
-        color: var(--dsw-alias-label-secondary);
-      }
-      .dbmcp-stage-feedback,
-      .dbmcp-stage-more {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        gap: 6px;
-      }
-      .dbmcp-stage-morebtn {
-        cursor: pointer;
-        padding: 0 4px;
-      }
-      .dbmcp-stage-other {
-        margin-top: 8px;
-      }
-      /* A loose match is a hint, so its box stops where its words stop: a
-         full-width dashed band reads like a step that failed. */
-      .dbmcp-stage-weak {
-        display: flex;
-        flex-direction: column;
-        align-items: flex-start;
-        gap: 4px;
-        max-width: 100%;
-      }
-      .dbmcp-stage-weak .dbmcp-stage-row {
-        max-width: 100%;
       }
       .dbmcp-trace-summary {
         display: flex;
         flex-direction: column;
         gap: 2px;
         padding: 6px 0;
-      }
-      .dbmcp-trace-save {
-        align-items: center;
-        flex-wrap: wrap;
-        gap: 8px;
-        margin: 2px 0;
       }
       /* The list of steps that need a decision. It reads as a form, not a banner:
          one row per target, each with its own tick. */
@@ -5558,33 +4926,6 @@ window.__ModuleLoader__.load({
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-      }
-      .dbmcp-scene-costly-list {
-        display: flex;
-        flex-direction: column;
-        gap: 3px;
-        list-style: none;
-        margin: 0;
-        padding: 0;
-      }
-      .dbmcp-scene-costly-list li {
-        align-items: baseline;
-        display: flex;
-        flex-wrap: wrap;
-        gap: 8px;
-      }
-      .dbmcp-trace-scene-form {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        gap: 8px;
-        align-items: end;
-        margin: 4px 0 2px;
-      }
-      /* The two field cells sit in the grid; the warning and the two buttons
-         take the full width so the form reads top-down in a narrow panel. */
-      .dbmcp-trace-scene-form > p,
-      .dbmcp-trace-scene-form > .dbmcp-inline {
-        grid-column: 1 / -1;
       }
       .dbmcp-trace-cut {
         color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 55%, var(--dsw-alias-label-primary));
@@ -5861,14 +5202,6 @@ window.__ModuleLoader__.load({
         padding-top: 8px;
         border-top: 1px solid var(--dsw-alias-border-l1);
         font-size: 12px;
-      }
-      .dbmcp-edge-chip.is-scene {
-        border-color: var(--dsw-alias-brand-primary);
-        color: color-mix(in srgb, var(--dsw-alias-brand-primary) 55%, var(--dsw-alias-label-primary));
-      }
-      .dbmcp-edge-chip.is-outside {
-        border-style: dashed;
-        color: var(--dsw-alias-label-secondary);
       }
 
       /* Narrow sidebar: two- and three-column rows have no room to sit side by
@@ -6272,7 +5605,6 @@ window.__ModuleLoader__.load({
       if (value === 'step_limit') return t('code.stepLimit')
       if (value === 'step_failed') return t('code.stepFailed')
       if (value === 'condition_failed') return t('code.conditionFailed')
-      if (value === 'scene_empty') return t('code.sceneEmpty')
       if (value === 'alias_failed') return t('code.aliasFailed')
       if (value === 'alias_timeout') return t('code.aliasTimeout')
       if (value === 'alias_no_column') return t('code.aliasNoColumn')
@@ -10224,10 +9556,6 @@ function groupTables(tables) {
       )
     }
 
-    function foldName(value) {
-      return String(value || '').trim().toLowerCase()
-    }
-
     /* A source may hold the same table name in two schemas at once, so a name
        the panel prints has to carry its schema or `customer.id` reads as one
        table appearing twice. The schema is optional on every field that can
@@ -10250,65 +9578,6 @@ function groupTables(tables) {
     function spellEdge(edge) {
       if (!edge || !edge.from || !edge.to) return ''
       return `${spellColumn(edge.from)} → ${spellColumn(edge.to)}`
-    }
-
-    /* Which family a column type belongs to. Two columns can only be joined when
-       their families match: `order_no` as varchar and as integer are different
-       questions about the same order, and a join between them would compare text
-       to a number. Unknown types fall back to `any`, because refusing to suggest a
-       join is worse than suggesting one the reader can decline. */
-    function columnFamily(type) {
-      const text = String(type || '')
-        .trim()
-        .toLowerCase()
-      if (!text) return 'any'
-      if (/(char|text|clob|string|uuid|enum|jsonb?|xml)/.test(text)) return 'text'
-      if (/(int|serial|decimal|numeric|real|double|float|money)/.test(text)) return 'number'
-      if (/(timestamp|datetime|date|time|interval)/.test(text)) return 'date'
-      if (/bool/.test(text)) return 'bool'
-      if (/(bytea|blob|binary|bit)/.test(text)) return 'binary'
-      return 'any'
-    }
-
-    function typesJoin(left, right) {
-      const a = columnFamily(left)
-      const b = columnFamily(right)
-      return a === 'any' || b === 'any' || a === b
-    }
-
-    /* A bare `id`, `code`, `created_at` and friends say nothing: nearly every
-       table has one, so matching them would suggest a join between unrelated
-       rows. A prefixed name (`order_id`, `customer_code`) does carry a hint and
-       stays eligible. */
-    const GENERIC_COLUMNS = ['id', 'code', 'name', 'status', 'type', 'created_at', 'updated_at']
-
-    /* Join candidates for one member: a column of this table whose name also
-       appears on another member, with a type that can be compared. Same name is
-       the only evidence the panel has — it never reads rows to guess a
-       relationship — so the reason says exactly that and nothing more. */
-    function linkCandidates(columns, others, limit = 5) {
-      const found = []
-      for (const column of columns || []) {
-        const name = String((column && column.name) || '').trim()
-        if (!name) continue
-        const folded = foldName(name)
-        if (GENERIC_COLUMNS.includes(folded)) continue
-        for (const other of others || []) {
-          const otherName = String((other && other.table) || '')
-          if (!otherName) continue
-          for (const partner of other.columns || []) {
-            if (foldName(partner && partner.name) !== folded) continue
-            if (!typesJoin(column.type, partner.type)) continue
-            found.push({
-              table: otherName,
-              column: String(partner.name || ''),
-              fromColumn: name,
-              reason: 'same',
-            })
-          }
-        }
-      }
-      return found.slice(0, Math.max(0, limit))
     }
 
     function normalizeImportFolderPath(value) {
@@ -11718,7 +10987,7 @@ function groupTables(tables) {
          transient evidence, not saved panel state, because it names concrete
          tables and columns from one live inspection. */
       const [graphProfile, setGraphProfile] = React.useState(null)
-      /* Sharing moves a whole graph + scenes through one JSON bundle. The text
+      /* Sharing moves a whole graph through one JSON bundle. The text
          read from a chosen file and the last preview are transient: a bundle can
          carry somebody's table names, so neither is written to the browser store. */
       const [shareBundle, setShareBundle] = React.useState('')
@@ -11774,25 +11043,6 @@ function groupTables(tables) {
       const [traceBusy, setTraceBusy] = React.useState(false)
       const [traceError, setTraceError] = React.useState(null)
       const [traceOpen, setTraceOpen] = React.useState('')
-      const [traceScene, setTraceScene] = React.useState(() => String(savedPanel.traceScene || ''))
-      /* How a walk is read. The scene dropdown already decides the scope —
-         "whole graph" is a free walk, a scene is that scene's tables — so the
-         reading is not a second mode: a scene that declares business stages is
-         read stage by stage, and the small Stage/Graph switch below only exists
-         for those scenes. Without stages there is nothing to switch to, and the
-         graph is what is left. */
-      const [traceRead, setTraceRead] = React.useState(() => String(savedPanel.traceRead || 'stage'))
-      /* keep traceRead in sync with the browser store via remember() at its call sites */
-      const [scenes, setScenes] = React.useState([])
-      /* The ids the last successful listing returned, or null while there is
-         none. A pick remembered from an earlier visit is checked against this
-         before it is trusted: the scene it names may have been deleted since. */
-      const [sceneIds, setSceneIds] = React.useState(null)
-      /* The walk just taken can be saved as a scene. The table list is the one
-         the walk actually read, so the scene records what the reader saw instead
-         of a second guess at which tables matter. The draft is transient: a name
-         is typed, the answer is stored, the form closes. */
-      const [traceSceneDraft, setTraceSceneDraft] = React.useState(null)
       /* The manual entry columns stay hidden until asked for: most walks start
          from "wherever the value lives", and two empty boxes over the form read
          as required fields. */
@@ -11923,50 +11173,6 @@ function groupTables(tables) {
       }
       const [sqlBusy, setSqlBusy] = React.useState(false)
       const [sqlError, setSqlError] = React.useState(null)
-      /* The Scenes page edits one scene at a time: `sceneEdit` is the draft on the
-         right, `scenePicked` the id of the row on the left. The draft is separate
-         from the list so typing a name does not rename the list entry until the
-         save button says so — a scene that is renamed by accident is not obvious
-         afterwards, because there is no undo. */
-      const [sceneSource, setSceneSource] = React.useState(() => String(savedPanel.sceneSource || ''))
-      const [sceneRows, setSceneRows] = React.useState([])
-      const [scenePicked, setScenePicked] = React.useState('')
-      /* A draft that is not a stored scene yet. It cannot be `scenePicked`:
-         that state is a row id, and a new scene has none until it is saved. */
-      const [sceneNew, setSceneNew] = React.useState(false)
-      const [sceneEdit, setSceneEdit] = React.useState(null)
-      const [sceneDirty, setSceneDirty] = React.useState(false)
-      const [sceneBusy, setSceneBusy] = React.useState(false)
-      const [sceneError, setSceneError] = React.useState(null)
-      /* A notice is a consequence to report, not a validation error: removing a
-         member also dropped the stages and keys that named it. */
-      const [sceneNotice, setSceneNotice] = React.useState(null)
-      const [sceneQuery, setSceneQuery] = React.useState('')
-      const [sceneCatalog, setSceneCatalog] = React.useState(null)
-      const [sceneCatalogError, setSceneCatalogError] = React.useState(null)
-      const [sceneAddOpen, setSceneAddOpen] = React.useState(false)
-      const [sceneDeleteAsk, setSceneDeleteAsk] = React.useState(false)
-      /* The edge list of the edited datasource, for the one thing the scene row
-         cannot answer: an "isolated" member may still be joined to tables that are
-         not in the scene. The scene shows that difference and offers to take the
-         other end in; the edges themselves stay where they live. */
-      const [sceneGraph, setSceneGraph] = React.useState(null)
-      /* Which member has its join candidates open, and the columns those
-         candidates are read from. One `describe_table` per member table, cached by
-         name: the catalogue is the only thing consulted, never a row. */
-      const [sceneLinkFor, setSceneLinkFor] = React.useState('')
-      const [sceneColumns, setSceneColumns] = React.useState({})
-      /* Business keys are declared on the draft and tried against the live
-         catalogue before saving: `preview_aliases` answers "does this value
-         actually live in these columns", which saving alone cannot know. The
-         zero-hit acknowledgement is why Save can be blocked without the store
-         understanding anything about types. */
-      const [scenePreview, setScenePreview] = React.useState(null)
-      const [scenePreviewValue, setScenePreviewValue] = React.useState('')
-      const [scenePreviewBusy, setScenePreviewBusy] = React.useState(false)
-      const [scenePreviewError, setScenePreviewError] = React.useState(null)
-      const [sceneZeroAck, setSceneZeroAck] = React.useState(false)
-
       /* Every /audit answer — first load, a page step, a filter change, refresh —
          goes through one mapper so a read error and the rotated-file hint survive
          all of them. A page replaces the page before it: the pager moves a window
@@ -12858,9 +12064,9 @@ function groupTables(tables) {
           /* The host answers `{ok, bundle}`; the file is the bundle, not the
              envelope. Downloading the envelope made the two halves of this page
              disagree: the file held the joins and the notice beside the button
-             counted `data.edges` — which lives one level down — and said "0 joins,
-             0 scenes". Pasted back, that same file then failed as "unknown bundle
-             schemaVersion None", so exporting and re-importing never worked. */
+             counted `data.edges` — which lives one level down. Pasted back, that
+             same file then failed as "unknown bundle schemaVersion None", so
+             exporting and re-importing never worked. */
           const bundleValue = data.bundle && typeof data.bundle === 'object' ? data.bundle : data
           const blob = new Blob([JSON.stringify(bundleValue, null, 2)], { type: 'application/json' })
           const url = URL.createObjectURL(blob)
@@ -12871,12 +12077,7 @@ function groupTables(tables) {
           link.click()
           link.remove()
           URL.revokeObjectURL(url)
-          setShareNotice(
-            fmt(t('share.exportDone'), {
-              edges: (bundleValue.edges || []).length,
-              scenes: (bundleValue.scenes || []).length,
-            }),
-          )
+          setShareNotice(fmt(t('share.exportDone'), { edges: (bundleValue.edges || []).length }))
         } catch (error) {
           setShareError(String((error && error.message) || error))
         } finally {
@@ -12974,7 +12175,7 @@ function groupTables(tables) {
       /* The Python side answers `/bundle/preview` with `{ok, plan}` and
          `/bundle/import` with `{ok, applied, importId}`; every field the panel
          shows lives one level down. Reading them off the envelope made a preview
-         of one join and one scene say "0 joins, 0 scenes" while the import below
+         of one join say "0 joins" while the import below
          it really did write them. Unwrapping in one place keeps the two routes
          from drifting apart again, and still accepts a flat answer so an older
          or newer host still renders. */
@@ -13038,7 +12239,7 @@ function groupTables(tables) {
           }
           setShareLastImport(data.importId || '')
           const done = sharePlan(data)
-          setShareNotice(fmt(t('share.importDone'), { imported: done.imported || 0, scenes: done.scenes || 0 }))
+          setShareNotice(fmt(t('share.importDone'), { imported: done.imported || 0 }))
           setSharePreview(null)
           setShareBundle('')
           await loadGraph()
@@ -13314,564 +12515,6 @@ function groupTables(tables) {
         return sources[0] ? sources[0].id : ''
       }, [traceSource, sources])
 
-      /** The scenes of this datasource. A scene is a named table list, so it can
-       * only ever narrow a walk — it never adds a join the graph does not hold. */
-      const loadScenes = React.useCallback(async () => {
-        if (!traceTarget) {
-          setScenes([])
-          setSceneIds(null)
-          return
-        }
-        try {
-          const payload = await apiGet(`/scenes?datasource=${encodeURIComponent(traceTarget)}`)
-          const list = payload && payload.ok !== false && Array.isArray(payload.scenes) ? payload.scenes : []
-          setScenes(list)
-          /* This listing is the only authority on which scenes exist, so a pick
-             it does not name is dropped. A listing that failed is no authority
-             at all — it leaves the ids unknown rather than empty, because
-             otherwise a refused or dropped call would read as "every scene is
-             gone" and wipe a pick that is still perfectly good. */
-          setSceneIds(payload && payload.ok === false ? null : list.map((scene) => String(scene.id)))
-        } catch {
-          setScenes([])
-          setSceneIds(null)
-        }
-      }, [traceTarget])
-
-      React.useEffect(() => {
-        if (tab !== 'trace') return
-        void loadScenes()
-      }, [tab, loadScenes])
-
-      /* The pick outlives the scene it names: it is remembered in the browser
-         and the scene can be deleted from the Scenes page, another window, or
-         the files on disk. Left alone, the next walk sends that dead id and the
-         service answers `unknown scene`. So the pick is checked against every
-         fresh listing and dropped when its scene is no longer in one. */
-      React.useEffect(() => {
-        if (!sceneIds) return
-        if (!traceScene) return
-        if (sceneIds.indexOf(String(traceScene)) !== -1) return
-        setTraceScene('')
-        writePanel({ traceScene: '' })
-      }, [sceneIds, traceScene])
-
-      /** The datasource the Scenes page edits: the pick, else the first one. */
-      const sceneTarget = React.useMemo(() => {
-        if (sceneSource && sources.some((item) => item.id === sceneSource)) return sceneSource
-        return sources[0] ? sources[0].id : ''
-      }, [sceneSource, sources])
-
-      /** The same listing the trace page reads, but kept for the Scenes page.
-       *
-       * Each row already carries the joins among its members and the members no
-       * join reaches — the server derives both from the relation graph, so this
-       * page never has to guess at an edge to draw one. */
-      const loadSceneRows = React.useCallback(async () => {
-        if (!sceneTarget) {
-          setSceneRows([])
-          return
-        }
-        setSceneBusy(true)
-        setSceneError(null)
-        setSceneNotice(null)
-        try {
-          const payload = await apiGet(`/scenes?datasource=${encodeURIComponent(sceneTarget)}`)
-          if (payload && payload.ok === false) {
-            setSceneRows([])
-            setSceneError(failureText(t, payload.error, t('scene.catalogEmpty')))
-            return
-          }
-          const rows = payload && payload.ok !== false && Array.isArray(payload.scenes) ? payload.scenes : []
-          setSceneRows(rows)
-          /* Re-seed the open draft from what came back, so the ids and the
-             derived fields on screen are the stored ones rather than a stale
-             copy of the row that was clicked. */
-          setScenePicked((current) => {
-            if (!current) return ''
-            return rows.some((scene) => scene.id === current) ? current : ''
-          })
-        } catch (error) {
-          setSceneRows([])
-          const body = (error && error.payload) || {}
-          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setSceneBusy(false)
-        }
-      }, [sceneTarget, t])
-
-      React.useEffect(() => {
-        if (tab !== 'scenes') return
-        void loadSceneRows()
-      }, [tab, loadSceneRows])
-
-      /* The draft follows the picked row. A rename or a table change lives in
-         `sceneEdit` until Save, and `sceneDirty` is what tells the reader that
-         leaving the row would throw that away. A draft that is still new is left
-         alone: it has no row to follow. */
-      React.useEffect(() => {
-        if (sceneNew) return
-        if (!scenePicked) {
-          setSceneEdit(null)
-          setSceneDirty(false)
-          return
-        }
-        const row = sceneRows.find((scene) => scene.id === scenePicked) || null
-        setSceneEdit(
-          row
-            ? {
-                id: row.id,
-                name: row.name || '',
-                note: row.note || '',
-                tables: (row.tables || []).slice(),
-                /* Stages and business keys travel with the draft, or picking a
-                   row would silently drop what the previous row carried. */
-                stages: (row.stages || []).slice(),
-                aliases: row.aliases || {},
-                inputAlias: row.inputAlias || '',
-                weakMatch: (row.weakMatch || []).slice(),
-              }
-            : null,
-        )
-        setSceneDirty(false)
-        setSceneDeleteAsk(false)
-        setSceneAddOpen(false)
-        setSceneLinkFor('')
-        setScenePreview(null)
-        setSceneZeroAck(false)
-        setScenePreviewError(null)
-      }, [sceneNew, scenePicked, sceneRows])
-
-      /* The edges of the edited datasource, fetched only when a scene is open and
-         an isolated member would otherwise have no explanation. A read of the same
-         relation graph the Relations page shows — never a write. */
-      const loadSceneGraph = React.useCallback(async () => {
-        if (!sceneTarget) {
-          setSceneGraph(null)
-          return
-        }
-        try {
-          const payload = await apiGet(`/relations?datasource=${encodeURIComponent(sceneTarget)}`)
-          if (payload && payload.ok === false) {
-            setSceneGraph({ edges: [], counts: null, total: 0 })
-            return
-          }
-          setSceneGraph({
-            edges: Array.isArray(payload.edges) ? payload.edges : [],
-            counts: payload.counts || null,
-            total: payload.total || 0,
-          })
-        } catch {
-          setSceneGraph({ edges: [], counts: null, total: 0 })
-        }
-      }, [sceneTarget])
-
-      const sceneHasIsolated = Boolean(sceneEdit && sceneEdit.id && sceneRows.find((scene) => scene.id === sceneEdit.id && (scene.isolated || []).length))
-      React.useEffect(() => {
-        if (tab !== 'scenes' || !sceneHasIsolated) return
-        void loadSceneGraph()
-      }, [tab, sceneHasIsolated, loadSceneGraph])
-
-      /* A business-key row offers a column picker for every member table, so the
-         columns of all of them are read as soon as a scene is open — not only of
-         the one table whose candidate list someone happened to expand. The key is
-         the member list, so a table added or removed re-reads; loadSceneColumns
-         keeps its own "already read" guard. Columns are dropped when the
-         datasource changes, because a name from another catalogue would offer
-         columns that table does not have. */
-      const sceneMemberKey = ((sceneEdit && sceneEdit.tables) || []).map((name) => foldName(name)).sort().join('|')
-      React.useEffect(() => {
-        setSceneColumns({})
-      }, [sceneTarget])
-      React.useEffect(() => {
-        if (tab !== 'scenes' || !sceneMemberKey) return
-        for (const name of (sceneEdit && sceneEdit.tables) || []) void loadSceneColumns(name)
-      }, [tab, sceneMemberKey, sceneTarget])
-
-      /** Try the draft's business keys against a value before they are saved.
-       * The catalogue is read live by the server; nothing here can run SQL. The
-       * draft is sent as-is, so a key that has not been saved yet is still tried. */
-      const previewSceneAliases = async () => {
-        const draft = sceneEdit || {}
-        const value = String(scenePreviewValue || '').trim()
-        if (!value) {
-          setScenePreviewError(t('scene.needValue'))
-          return
-        }
-        /* A key with no column picked yet is a name the user just typed — it
-           cannot locate anything, so it is not sent. What is left is the real
-           draft: aliases + members, no scene_id, so the server never reads a
-           saved scene behind the editor's back. */
-        const aliases = {}
-        for (const [name, entries] of Object.entries(draft.aliases || {})) {
-          const columns = (entries || [])
-            .filter((item) => item && String(item.table || '').trim() && String(item.column || '').trim())
-            .map((item) => ({ table: String(item.table).trim(), column: String(item.column).trim() }))
-          if (columns.length > 0) aliases[name] = columns
-        }
-        if (Object.keys(aliases).length === 0) {
-          setScenePreviewError(t('scene.noTrialKeys'))
-          setScenePreview(null)
-          return
-        }
-        setScenePreviewBusy(true)
-        setScenePreviewError(null)
-        setSceneZeroAck(false)
-        try {
-          const payload = await apiPost('/scenes/preview-aliases', {
-            datasource: sceneTarget,
-            aliases,
-            tables: Array.isArray(draft.tables) ? draft.tables : [],
-            value,
-            limit: 10,
-          })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            setScenePreviewError(failureText(t, failure, 'preview_aliases failed'))
-            setScenePreview(null)
-            return
-          }
-          setScenePreview({ value: (payload && payload.value) || value, keys: (payload && payload.keys) || [] })
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setScenePreviewError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setScenePreviewBusy(false)
-        }
-      }
-
-      /** The columns of one member table, read once and kept by name. */
-      const loadSceneColumns = React.useCallback(
-        async (table) => {
-          const name = String(table || '').trim()
-          if (!name || !sceneTarget) return
-          if (sceneColumns[name]) return
-          try {
-            const payload = await apiGet(
-              `/schema?datasource=${encodeURIComponent(sceneTarget)}&table=${encodeURIComponent(name)}`,
-            )
-            const columns = payload && Array.isArray(payload.columns) ? payload.columns : []
-            setSceneColumns((current) => (current[name] ? current : { ...current, [name]: columns }))
-          } catch {
-            setSceneColumns((current) => (current[name] ? current : { ...current, [name]: [] }))
-          }
-        },
-        [sceneTarget, sceneColumns],
-      )
-
-      /** The catalogue of the edited datasource: only table names, read through
-       * list_tables. Nothing here can run a statement. */
-      const loadSceneCatalog = React.useCallback(async () => {        if (!sceneTarget) {
-          setSceneCatalog(null)
-          return
-        }
-        try {
-          const payload = await apiGet(`/schema?datasource=${encodeURIComponent(sceneTarget)}`)
-          if (payload && payload.ok === false) {
-            setSceneCatalogError(failureText(t, payload.error, t('scene.catalogEmpty')))
-            setSceneCatalog([])
-            return
-          }
-          setSceneCatalogError(null)
-          setSceneCatalog(Array.isArray(payload.tables) ? payload.tables : [])
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setSceneCatalogError(failureText(t, body.error || body, (error && error.message) || ''))
-          setSceneCatalog([])
-        }
-      }, [sceneTarget, t])
-
-      React.useEffect(() => {
-        if (tab !== 'scenes' || !sceneAddOpen) return
-        void loadSceneCatalog()
-      }, [tab, sceneAddOpen, loadSceneCatalog])
-
-      /** Patch the draft on screen; it is only written when Save is pressed. */
-      const patchScene = (changes) => {
-        setSceneEdit((current) => (current ? { ...current, ...changes } : current))
-        setSceneDirty(true)
-        /* A preview describes the keys and members it was run against. If either
-           changes, the numbers on screen are someone else's answer — clear them
-           and the acknowledgement that went with them. */
-        if (Object.prototype.hasOwnProperty.call(changes, 'aliases') || Object.prototype.hasOwnProperty.call(changes, 'tables')) {
-          setScenePreview(null)
-          setSceneZeroAck(false)
-          setScenePreviewError(null)
-        }
-      }
-
-      /* Business-key editing keeps the draft shape the store accepts: an object
-         of key name to [{table, column}]. A key with no column yet is a key the
-         user has just named — it is written only once a column is filled in, so a
-         half-typed key cannot reach the file. */
-      const aliasEntries = (aliases, key) => ((aliases || {})[key] || []).map((item) => ({ ...item }))
-      const setAliasColumn = (key, table, column) => {
-        const current = sceneEdit || {}
-        const aliases = { ...(current.aliases || {}) }
-        const entries = aliasEntries(aliases, key).filter((item) => foldName(item.table) !== foldName(table))
-        if (String(column || '').trim()) entries.push({ table, column: String(column).trim() })
-        if (entries.length === 0) delete aliases[key]
-        else aliases[key] = entries
-        patchScene({ aliases })
-      }
-      const renameAlias = (from, to) => {
-        const current = sceneEdit || {}
-        const name = String(to || '').trim()
-        const aliases = { ...(current.aliases || {}) }
-        const entries = aliasEntries(aliases, from)
-        delete aliases[from]
-        if (name) aliases[name] = entries
-        patchScene({
-          aliases,
-          inputAlias: foldName(current.inputAlias) === foldName(from) ? name : current.inputAlias,
-        })
-      }
-      const addAlias = () => {
-        const current = sceneEdit || {}
-        const aliases = { ...(current.aliases || {}) }
-        let name = `${t('scene.aliasDefault')} ${Object.keys(aliases).length + 1}`
-        let index = 1
-        while (aliases[name]) {
-          index += 1
-          name = `${t('scene.aliasDefault')} ${Object.keys(aliases).length + index}`
-        }
-        aliases[name] = []
-        patchScene({ aliases })
-      }
-      const removeAlias = (key) => {
-        const current = sceneEdit || {}
-        const aliases = { ...(current.aliases || {}) }
-        delete aliases[key]
-        /* A weak link is keyed by stage name, never by business-key name —
-           removing a key must leave every weak link untouched. */
-        patchScene({
-          aliases,
-          inputAlias: foldName(current.inputAlias) === foldName(key) ? '' : current.inputAlias,
-        })
-      }
-
-      const startNewScene = () => {
-        setScenePicked('')
-        setSceneNew(true)
-        setSceneEdit({ id: '', name: '', note: '', tables: [], stages: [], aliases: {}, inputAlias: '', weakMatch: [] })
-        setSceneDirty(true)
-        setSceneError(null)
-        setSceneDeleteAsk(false)
-        setSceneAddOpen(true)
-      }
-
-      /** One write path for create and update: `scene_id` makes it a rename,
-       * its absence lets save_scene match the name (and update that scene). */
-      const saveSceneDraft = async () => {
-        const draft = sceneEdit || {}
-        const name = String(draft.name || '').trim()
-        if (!name) {
-          setSceneError(t('scene.needName'))
-          return
-        }
-        if (!draft.tables || draft.tables.length === 0) {
-          setSceneError(t('scene.keepOne'))
-          return
-        }
-        /* A business key that found nothing is not an error — the value may
-           simply not be in this dataset yet — but it must be acknowledged before
-           it is written down, so a typo cannot become a silent dead key. */
-        const zeroHits = ((scenePreview && scenePreview.keys) || []).filter(
-          (item) => item.alias && (item.zeroHits === true || (!item.hits && !item.warning)),
-        )
-        if (zeroHits.length > 0 && !sceneZeroAck) {
-          setSceneError(fmt(t('scene.zeroHitsNeedAck'), { keys: zeroHits.map((item) => item.alias).join('、') }))
-          return
-        }
-        setSceneBusy(true)
-        setSceneError(null)
-        try {
-          const payload = await apiPost('/scenes/save', {
-            datasource: sceneTarget,
-            scene_id: draft.id || undefined,
-            name,
-            /* An empty string, not omitted: the store treats a missing note as
-               "leave it alone", so a note could never be cleared from here. */
-            note: String(draft.note || '').trim(),
-            tables: draft.tables,
-            /* Stages and business keys are optional, but an explicit empty value
-               is how the editor clears them — the store treats a missing value as
-               "leave it alone". Aliases are an object of key name to columns. */
-            stages: Array.isArray(draft.stages) ? draft.stages : [],
-            aliases: draft.aliases && typeof draft.aliases === 'object' ? draft.aliases : {},
-            input_alias: String(draft.inputAlias || '').trim(),
-            weak_match: Array.isArray(draft.weakMatch) ? draft.weakMatch : [],
-          })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            /* A "saved" line left over from an earlier save would sit right beside
-               this refusal and read as if the write had gone through anyway. */
-            setNotice(null)
-            setSceneError(failureText(t, failure, 'save_scene failed'))
-            return
-          }
-          const saved = (payload && payload.scene) || null
-          setSceneError(null)
-          setNotice({ message: fmt(t('scene.saved'), { name }), isError: false })
-          setSceneNew(false)
-          await loadSceneRows()
-          setSceneDirty(false)
-          if (saved && saved.id) setScenePicked(saved.id)
-          /* The trace page keeps its own copy of the list. */
-          void loadScenes()
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setSceneBusy(false)
-        }
-      }
-
-      const deleteSceneDraft = async () => {
-        const draft = sceneEdit || {}
-        if (!draft.id) return
-        setSceneBusy(true)
-        setSceneError(null)
-        try {
-          const payload = await apiPost('/scenes/delete', { datasource: sceneTarget, scene_id: draft.id })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            setSceneError(failureText(t, failure, 'delete_scene failed'))
-            return
-          }
-          setNotice({ message: fmt(t('scene.deleted'), { name: draft.name }), isError: false })
-          setScenePicked('')
-          setSceneNew(false)
-          setSceneEdit(null)
-          setSceneDeleteAsk(false)
-          /* The trace page keeps its own pick, and the row just deleted may be
-             it. Clearing it here saves the reader a walk that would only fail
-             with `unknown scene`. */
-          if (String(traceScene) === String(draft.id)) {
-            setTraceScene('')
-            writePanel({ traceScene: '' })
-          }
-          await loadSceneRows()
-          void loadScenes()
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setSceneBusy(false)
-        }
-      }
-
-      /** A member is a table name; removing one edits the draft, not the store. */
-      const addSceneTable = (table) => {
-        const name = String(table || '').trim()
-        if (!name) return
-        const current = (sceneEdit && sceneEdit.tables) || []
-        if (current.some((item) => String(item).toLowerCase() === name.toLowerCase())) return
-        patchScene({ tables: current.concat(name) })
-      }
-
-      const removeSceneTable = (table) => {
-        const wanted = String(table || '').toLowerCase()
-        const current = sceneEdit || {}
-        const kept = (current.tables || []).filter((item) => String(item).toLowerCase() !== wanted)
-        /* Stages are declared over a member; a stage whose table just left the
-           scene cannot locate anything. Business keys name member columns too,
-           and a weak match points at a member column. Drop the references with
-           the member instead of leaving a save-time error the editor cannot fix
-           (there is no stage editor in this panel). */
-        const stages = (current.stages || []).filter((s) => String(s.table || '').toLowerCase() !== wanted)
-        const aliases = {}
-        for (const [name, entries] of Object.entries(current.aliases || {})) {
-          const keptEntries = (entries || []).filter((c) => String(c.table || '').toLowerCase() !== wanted)
-          if (keptEntries.length) aliases[name] = keptEntries
-        }
-        const inputAlias = aliases[current.inputAlias] ? current.inputAlias : ''
-        const weakMatch = (current.weakMatch || []).filter((w) => {
-          const targetTable = String(w.toColumn || '').split('.')[0].toLowerCase()
-          return String(w.fromStage || '').toLowerCase() !== wanted && targetTable !== wanted
-        })
-        patchScene({ tables: kept, stages, aliases, inputAlias, weakMatch })
-        setSceneNotice(fmt(t('scene.memberRemoved'), { name: table }))
-      }
-
-      /** Go to the Relations page with one join open.
-       *
-       * The scene page decides which member to connect; the graph is where that
-       * decision is written, so every "add a join" ends up here rather than in a
-       * second copy of the edge model. */
-      const openInGraph = (edgeId, preset) => {
-        remember('graphSource', setGraphSource)(sceneTarget)
-        remember('graphFilter', setGraphFilter)('all')
-        setGraphOpen(edgeId || '')
-        setGraphForm(preset || null)
-        setGraphCondition('')
-        setGraphReason('')
-        setView({ mode: 'graph' })
-        if (!edgeId || typeof document === 'undefined') return
-        /* The row is painted on the next frame, so the scroll waits for it
-           instead of guessing a delay that is right on one machine only. */
-        const settle = (left) => {
-          const host = document.getElementById(`dbmcp-edge-${edgeId}`)
-          if (host && typeof host.scrollIntoView === 'function') {
-            host.scrollIntoView({ block: 'center', behavior: 'smooth' })
-            return
-          }
-          if (left > 0) setTimeout(() => settle(left - 1), 40)
-        }
-        settle(12)
-      }
-
-      /** The join form, prefilled with the member that has no confirmed edge. The
-       * reader still fills the other end — the panel has no way to guess it. */
-      const addLinkFor = (table) => openInGraph('', { from_table: String(table || ''), from_column: '', to_table: '', to_column: '' })
-
-      /** A candidate the panel can prove from the catalogue: same column name on
-       * another member, a type that can be compared. Clicking one only fills the
-       * form — the join is still proposed and still starts out pending. */
-      const addJoinFrom = (candidate) =>
-        openInGraph('', {
-          from_table: String((sceneLinkFor && candidate && candidate.fromTable) || sceneLinkFor || ''),
-          from_column: String((candidate && candidate.fromColumn) || ''),
-          to_table: String((candidate && candidate.table) || ''),
-          to_column: String((candidate && candidate.column) || ''),
-        })
-
-      /** Take an outside table into the scene, so the join the reader just saw can
-       * be drawn between two members. It is an ordinary save of the membership
-       * list — no edge is written, and the join is untouched. */
-      const adoptIntoScene = async (table) => {
-        const draft = sceneEdit
-        const name = String(table || '').trim()
-        if (!draft || !name || !draft.id) return
-        const tables = (draft.tables || []).slice()
-        if (tables.some((item) => String(item).toLowerCase() === name.toLowerCase())) return
-        tables.push(name)
-        setSceneBusy(true)
-        setSceneError(null)
-        try {
-          const payload = await apiPost('/scenes/save', {
-            datasource: sceneTarget,
-            scene_id: draft.id,
-            name: String(draft.name || '').trim(),
-            note: String(draft.note || '').trim(),
-            tables,
-          })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            setSceneError(failureText(t, failure, 'save_scene failed'))
-            return
-          }
-          await loadSceneRows()
-          setSceneDirty(false)
-          void loadScenes()
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setSceneError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setSceneBusy(false)
-        }
-      }
-
       /** Follow one value; the panel never sends a statement, only a value.
        *
        * `confirmSlow` is the user saying yes to a full table scan the previous
@@ -13912,22 +12555,9 @@ function groupTables(tables) {
             entry_column: entryColumn || undefined,
             direction: traceDirection,
             confirm_slow: approved.length ? approved : confirmSlow === true ? true : undefined,
-            scene: traceScene || undefined,
           })
           if (payload && payload.ok === false) {
             const failure = payload.error || {}
-            /* The scene was deleted between the listing and this walk — by the
-               Scenes page in another window, or by hand. Dropping the pick and
-               re-reading the list is what makes the next press work; saying so
-               beats the bare `unknown scene: s_xxx` the service sent. */
-            if (/^unknown scene\b/.test(String(failure.message || ''))) {
-              setTraceScene('')
-              writePanel({ traceScene: '' })
-              void loadScenes()
-              setTraceError(t('trace.sceneGone'))
-              setTrace(null)
-              return
-            }
             setTraceError(failureText(t, failure, payload.message || 'trace_by_key failed'))
             setTrace(null)
             return
@@ -14403,10 +13033,8 @@ function groupTables(tables) {
               ? t('tools.group.query')
               : id === 'graph'
                 ? t('tools.group.graph')
-                : id === 'trace'
-                  ? t('tools.group.trace')
-                  : id === 'scenes'
-                    ? t('tools.group.scenes')
+                  : id === 'trace'
+                    ? t('tools.group.trace')
                     : t('tools.group.other')
 
       /* A folded group keeps its heading — the switch, the name and the count
@@ -15113,9 +13741,7 @@ function groupTables(tables) {
         // `plan`, and reading the envelope is what made this page claim "0 joins".
         const plan = sharePlan(sharePreview)
         const conflicts = plan.conflicts || []
-        const sceneConflicts = plan.sceneConflicts || []
         const stale = plan.stale || []
-        const planScenes = plan.scenes || 0
         // Literal t() calls so the i18n dead-key check can see every reason.
         // The first eight are the *import* reasons: why a sender's confirmation
         // was lowered to pending. The last three are a refresh's own reasons and
@@ -15393,20 +14019,6 @@ function groupTables(tables) {
                       ),
                     )
                   : null,
-                // A scene is named and a datasource keeps one per name, so an
-                // arrival whose name is already taken is left alone rather than
-                // written as a second copy. Saying which names were skipped is
-                // what stops "0 scenes" from reading like a broken import.
-                sceneConflicts.length
-                  ? h(
-                      'div',
-                      null,
-                      h('p', { className: 'dbmcp-label' }, t('share.sceneConflicts')),
-                      sceneConflicts.map((item, index) =>
-                        h('p', { key: index, className: 'dbmcp-hint' }, String(item.name || '—')),
-                      ),
-                    )
-                  : null,
                 stale.length
                   ? h(
                       'div',
@@ -15420,7 +14032,7 @@ function groupTables(tables) {
                 h(
                   'p',
                   { className: 'dbmcp-hint' },
-                  fmt(t('share.previewDone'), { imported: plan.imported || 0, scenes: planScenes }),
+                  fmt(t('share.previewDone'), { imported: plan.imported || 0 }),
                 ),
               )
             : null,
@@ -16946,914 +15558,6 @@ function groupTables(tables) {
         )
       }
 
-      /* Page C — the scenes.
-         A scene is a named set of tables, so this page edits a membership list and
-         nothing else. The joins a scene's members share are shown, because they are
-         what makes the set useful, but they are read from the relation graph and the
-         only way to change them is to go there: a scene that owned edges would make
-         deleting one a loss of work nobody could see. */
-      const renderScenes = () => {
-        const stored = scenePicked ? sceneRows.find((scene) => scene.id === scenePicked) || null : null
-        const draft = sceneEdit || null
-        const links = (stored && stored.edges) || []
-        const isolated = (stored && stored.isolated) || []
-        /* The one cost fact a scene states without asking the database: how many of
-           its joins would read a whole table. Derived server-side from edge facts
-           already on disk, so opening this page runs no statement. */
-        const costly = (stored && stored.costly) || []
-        const members = (draft && draft.tables) || []
-        const needle = sceneQuery.trim().toLowerCase()
-        const catalogue = (sceneCatalog || []).filter(
-          (table) =>
-            tableMatches(table, needle) &&
-            !members.some((item) => String(item).toLowerCase() === String(table.name || '').toLowerCase()),
-        )
-        /* A wide schema lists hundreds of tables; twenty chips are enough to pick from
-           and the search box is right above them for the rest. */
-        const CATALOG_LIMIT = 20
-        const shown = catalogue.slice(0, CATALOG_LIMIT)
-        const hiddenCount = catalogue.length - shown.length
-        const sourcePick = sources.length
-          ? h(
-              'select',
-              {
-                className: 'dbmcp-input dbmcp-select',
-                value: sceneTarget,
-                onChange: (event) => {
-                  remember('sceneSource', setSceneSource)(event.target.value)
-                  setScenePicked('')
-                  setSceneNew(false)
-                  setSceneEdit(null)
-                  setView({ mode: 'scenes' })
-                },
-              },
-              sources.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)),
-            )
-          : null
-
-        const railRows = sceneRows.length === 0
-          ? h('p', { className: 'dbmcp-hint' }, t('scene.listEmpty'))
-          : sceneRows.map((scene) =>
-              h(
-                'button',
-                {
-                  key: scene.id,
-                  type: 'button',
-                  className: scenePicked === scene.id ? 'dbmcp-scene-row is-active' : 'dbmcp-scene-row',
-                  'aria-label': `${scene.name} — ${fmt(t('trace.sceneTables'), { n: scene.tableCount })}`,
-                  onClick: () => {
-                    if (sceneDirty && !window.confirm(t('scene.dirty'))) return
-                    setSceneNew(false)
-                    setScenePicked(scene.id)
-                    setSceneError(null)
-                  },
-                },
-                h('span', { className: 'dbmcp-scene-name' }, scene.name),
-                h('span', { className: 'dbmcp-pill' }, fmt(t('trace.sceneTables'), { n: scene.tableCount })),
-              ),
-            )
-
-        const memberRows = members.length === 0
-          ? h('p', { className: 'dbmcp-hint' }, t('scene.tablesEmpty'))
-          : h(
-              'div',
-              { className: 'dbmcp-scene-members' },
-              members.map((table) =>
-                h(
-                  'div',
-                  { key: table, className: 'dbmcp-scene-member' },
-                  h('code', { className: 'dbmcp-scene-member-name' }, table),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dbmcp-btn is-small',
-                      'aria-label': `${t('scene.removeTable')}: ${table}`,
-                      onClick: () => removeSceneTable(table),
-                    },
-                    t('scene.removeTable'),
-                  ),
-                ),
-              ),
-            )
-
-        const picker = !sceneAddOpen
-          ? null
-          : h(
-              'div',
-              { className: 'dbmcp-scene-picker' },
-              h('input', {
-                className: 'dbmcp-input',
-                value: sceneQuery,
-                placeholder: t('scene.searchTables'),
-                'aria-label': t('scene.searchTables'),
-                onChange: (event) => setSceneQuery(event.target.value),
-              }),
-              sceneCatalogError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, sceneCatalogError) : null,
-              /* With the catalogue unread, "no tables" is a guess — the list is
-                 empty because the read failed, not because the database is bare.
-                 Only the error line is shown then. */
-              catalogue.length === 0 && !sceneCatalogError
-                ? h('p', { className: 'dbmcp-hint' }, sceneCatalog === null ? t('loading') : t('scene.catalogEmpty'))
-                : h(
-                    'div',
-                    { className: 'dbmcp-scene-candidates' },
-                    shown.map((table) =>
-                      h(
-                        'button',
-                        {
-                          key: `${table.schema || ''}.${table.name}`,
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          'aria-label': `${t('scene.addTable')}: ${table.name}`,
-                          onClick: () => addSceneTable(table.name),
-                        },
-                        table.schema ? `${table.schema}.${table.name}` : table.name,
-                      ),
-                    ),
-                  ),
-              hiddenCount > 0 ? h('p', { className: 'dbmcp-hint' }, fmt(t('scene.moreTables'), { n: hiddenCount })) : null,
-            )
-
-        const linkRows = links.length === 0
-          ? h('p', { className: 'dbmcp-hint' }, t('scene.linksEmpty'))
-          : h(
-              'div',
-              { className: 'dbmcp-scene-links' },
-              links.map((edge) =>
-                h(
-                  'button',
-                  {
-                    key: edge.id || spellEdge(edge),
-                    type: 'button',
-                    className: 'dbmcp-scene-link',
-                    'aria-label': spellEdge(edge),
-                    onClick: () => openInGraph(edge.id, null),
-                  },
-                  h(
-                    'code',
-                    { className: 'dbmcp-edge-path' },
-                    spellColumn(edge.from),
-                    h('span', { className: 'dbmcp-edge-arrow' }, ' → '),
-                    spellColumn(edge.to),
-                  ),
-                  h('span', { className: edgeStatusClass(edge.status) }, edgeStatusLabel(edge.status)),
-                ),
-              ),
-            )
-
-        /* Only members with nothing confirmed. The group disappears rather than
-           showing an empty box: "nothing left to connect" is not worth a heading.
-
-           Two things can leave a member here, and they ask for different work, so
-           they are shown apart: a table with no confirmed join at all (the reader
-           has to find one), and a table whose confirmed joins all leave the scene
-           (the join exists — the other end just is not a member yet, and taking it
-           in is one click). `isolated` itself stays exactly as the server derives
-           it; the difference is read here from the relation graph. */
-        const known = new Set(members.map((item) => foldName(item)))
-        const outsideOf = (table) => {
-          const folded = foldName(table)
-          const edges = (sceneGraph && sceneGraph.edges) || []
-          const names = []
-          for (const edge of edges) {
-            const status = String((edge && edge.status) || '')
-            if (status !== 'approved' && status !== 'declared') continue
-            const from = (edge.from && edge.from.table) || ''
-            const to = (edge.to && edge.to.table) || ''
-            if (foldName(from) === folded && !known.has(foldName(to)) && to) names.push(String(to))
-            if (foldName(to) === folded && !known.has(foldName(from)) && from) names.push(String(from))
-          }
-          const seen = new Set()
-          return names.filter((name) => {
-            const key = foldName(name)
-            if (seen.has(key)) return false
-            seen.add(key)
-            return true
-          })
-        }
-        /* The candidates for one member: its own columns against every other
-           member's. The panel reads columns, never rows, and only ever shows the
-           first few — a wall of suggestions is another way of saying nothing. */
-        const candidatesFor = (table) => {
-          const own = sceneColumns[table]
-          if (!own || own.length === 0) return []
-          const others = members
-            .filter((item) => foldName(item) !== foldName(table))
-            .map((item) => ({ table: item, columns: sceneColumns[item] || [] }))
-            .filter((item) => item.columns.length > 0)
-          return linkCandidates(own, others).map((item) => ({ ...item, fromTable: table }))
-        }
-        const isolatedBlock = isolated.length === 0
-          ? null
-          : h(
-              'div',
-              { className: 'dbmcp-scene-block' },
-              h('p', { className: 'dbmcp-label' }, t('scene.isolatedTitle')),
-              h('p', { className: 'dbmcp-hint' }, t('scene.isolatedHint')),
-              h(
-                'div',
-                { className: 'dbmcp-scene-members' },
-                isolated.map((table) => {
-                  const outside = outsideOf(table)
-                  const open = foldName(sceneLinkFor) === foldName(table)
-                  const candidates = open ? candidatesFor(table) : []
-                  const loading = open && !sceneColumns[table]
-                  return h(
-                    'div',
-                    { key: table, className: 'dbmcp-scene-member is-block' },
-                    h(
-                      'div',
-                      { className: 'dbmcp-scene-member-head' },
-                      h('code', { className: 'dbmcp-scene-member-name' }, table),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          'aria-label': `${t('scene.addLink')}: ${table}`,
-                          'aria-expanded': open ? 'true' : 'false',
-                          onClick: () => {
-                            const next = open ? '' : table
-                            setSceneLinkFor(next)
-                            if (next) {
-                              void loadSceneColumns(next)
-                              for (const item of members) if (foldName(item) !== foldName(table)) void loadSceneColumns(item)
-                            }
-                          },
-                        },
-                        open ? t('scene.cancel') : t('scene.addLink'),
-                      ),
-                    ),
-                    h(
-                      'p',
-                      { className: 'dbmcp-hint' },
-                      outside.length === 0
-                        ? t('scene.noJoinAtAll')
-                        : `${t('scene.joinsOutside')} ${outside.slice(0, 3).join('、')}${outside.length > 3 ? '…' : ''}`,
-                    ),
-                    outside.length === 0
-                      ? null
-                      : h(
-                          'div',
-                          { className: 'dbmcp-scene-adopt' },
-                          outside.slice(0, 3).map((name) =>
-                            h(
-                              'button',
-                              {
-                                key: name,
-                                type: 'button',
-                                className: 'dbmcp-btn is-small',
-                                disabled: sceneBusy,
-                                'aria-label': `${fmt(t('scene.adopt'), { n: name })}`,
-                                onClick: () => void adoptIntoScene(name),
-                              },
-                              fmt(t('scene.adopt'), { n: name }),
-                            ),
-                          ),
-                        ),
-                    loading ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
-                    open && !loading && candidates.length === 0
-                      ? h(
-                          'div',
-                          { className: 'dbmcp-scene-adopt' },
-                          h('p', { className: 'dbmcp-hint' }, t('scene.noCandidate')),
-                          h(
-                            'button',
-                            {
-                              type: 'button',
-                              className: 'dbmcp-btn is-small',
-                              'aria-label': `${t('scene.addLink')}: ${table}`,
-                              onClick: () => addLinkFor(table),
-                            },
-                            t('scene.addLink'),
-                          ),
-                        )
-                      : null,
-                    candidates.length === 0
-                      ? null
-                      : h(
-                          'div',
-                          { className: 'dbmcp-scene-candidates' },
-                          candidates.map((item) =>
-                            h(
-                              'button',
-                              {
-                                key: `${item.table}.${item.column}`,
-                                type: 'button',
-                                className: 'dbmcp-btn is-small',
-                                'aria-label': `${fmt(t('scene.useCandidate'), { n: `${item.table}.${item.column}` })}`,
-                                onClick: () => addJoinFrom(item),
-                              },
-                              h('code', { className: 'dbmcp-scene-candidate' }, `${item.table}.${item.column}`),
-                              h('span', { className: 'dbmcp-scene-why' }, t('scene.sameName')),
-                            ),
-                          ),
-                        ),
-                  )
-                }),
-              ),
-            )
-
-        /* A scene can be perfectly connected and still be expensive: a join into an
-           unindexed big table reads that table whole. The count comes from facts
-           already on the edge, so this is a label, not a query — opening the scene
-           costs nothing. */
-        const costlyBlock = costly.length === 0
-          ? null
-          : h(
-              'div',
-              { className: 'dbmcp-scene-block dbmcp-scene-costly' },
-              h('p', { className: 'dbmcp-label' }, fmt(t('scene.costlyTitle'), { n: costly.length })),
-              h('p', { className: 'dbmcp-hint' }, t('scene.costlyHint')),
-              h(
-                'ul',
-                { className: 'dbmcp-scene-costly-list' },
-                costly.slice(0, 6).map((item) =>
-                  h(
-                    'li',
-                    { key: item.edge || `${item.table}.${item.column}` },
-                    h('code', null, `${item.table}${item.column ? `.${item.column}` : ''}`),
-                    typeof item.rowEstimate === 'number'
-                      ? h('span', { className: 'dbmcp-hint' }, fmt(t('trace.confirmRows'), { n: item.rowEstimate }))
-                      : null,
-                    item.reason ? h('span', { className: 'dbmcp-hint dbmcp-edge-why' }, item.reason) : null,
-                  ),
-                ),
-              ),
-            )
-
-        /* Business keys. Each key names one real-world identifier and lists the
-           column that carries it in each table that has it — those column names
-           need not match, which is the whole point: `order_item.sku` and
-           `stock_move.sku` join by a value, not by a declared edge. A key marked
-           as the input is the one the value on the Trace page is typed into. */
-        const aliasKeys = Object.keys(draft && draft.aliases ? draft.aliases : {})
-        const stageNames = ((draft && draft.stages) || []).map((stage) => String(stage.name || '')).filter(Boolean)
-        const columnOptions = (key, table, value) => {
-          const columns = sceneColumns[table] || []
-          const current = String(value || '')
-          return h(
-            'select',
-            {
-              className: 'dbmcp-select is-small',
-              value: current,
-              disabled: columns.length === 0,
-              onChange: (event) => setAliasColumn(key, table, event.target.value),
-            },
-            h('option', { value: '' }, columns.length === 0 ? t('loading') : t('scene.aliasNone')),
-            columns.map((column) =>
-              h('option', { key: column.name, value: column.name }, column.name),
-            ),
-          )
-        }
-        const aliasColumnValue = (key, table) => {
-          const entry = ((draft.aliases || {})[key] || []).find((item) => foldName(item.table) === foldName(table))
-          return entry ? entry.column : ''
-        }
-        /* A stored column can outlive its place in the catalogue (the table was
-           renamed, the member left the scene). The server marks it `stale`; the
-           row says so instead of quietly pointing at a column nobody has. */
-        const aliasStale = (key) => ((draft.aliases || {})[key] || []).some((item) => item.stale)
-        const aliasBlock = h(
-          'div',
-          { className: 'dbmcp-scene-block' },
-          h('p', { className: 'dbmcp-label' }, t('scene.aliasTitle')),
-          h('p', { className: 'dbmcp-hint' }, t('scene.aliasHint')),
-          aliasKeys.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, t('scene.aliasEmpty'))
-            : h(
-                'div',
-                { className: 'dbmcp-scene-aliases' },
-                aliasKeys.map((key) =>
-                  h(
-                    'div',
-                    { key, className: 'dbmcp-scene-alias' },
-                    h(
-                      'div',
-                      { className: 'dbmcp-scene-member-head' },
-                      h('input', {
-                        className: 'dbmcp-input is-small',
-                        defaultValue: key,
-                        'aria-label': t('scene.aliasName'),
-                        onBlur: (event) => {
-                          const next = String(event.target.value || '').trim()
-                          if (next !== key) renameAlias(key, next)
-                        },
-                        onKeyDown: (event) => {
-                          if (event.key === 'Enter') event.target.blur()
-                        },
-                      }),
-                      h(
-                        'label',
-                        { className: 'dbmcp-inline dbmcp-scene-alias-input' },
-                        h('input', {
-                          type: 'radio',
-                          name: 'dbmcp-scene-input-alias',
-                          checked: foldName(draft.inputAlias) === foldName(key),
-                          onChange: () => patchScene({ inputAlias: key }),
-                        }),
-                        t('scene.aliasInput'),
-                      ),
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          'aria-label': `${t('scene.aliasRemove')}: ${key}`,
-                          onClick: () => removeAlias(key),
-                        },
-                        t('scene.aliasRemove'),
-                      ),
-                    ),
-                    h(
-                      'div',
-                      { className: 'dbmcp-scene-alias-cols' },
-                      members.map((table) =>
-                        h(
-                          'label',
-                          { key: table, className: 'dbmcp-cell' },
-                          h('span', { className: 'dbmcp-label' }, fmt(t('scene.aliasColumn'), { table })),
-                          columnOptions(key, table, aliasColumnValue(key, table)),
-                        ),
-                      ),
-                    ),
-                    aliasStale(key) ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, t('scene.aliasStaleHint')) : null,
-                  ),
-                ),
-              ),
-          h(
-            'div',
-            { className: 'dbmcp-inline' },
-            h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: sceneBusy, onClick: addAlias }, t('scene.addAlias')),
-          ),
-        )
-
-        /* Stages: the reading order a business question implies (order, payment,
-           shipment), independent of the order a breadth-first walk happens to
-           reach those tables. Weak links are keyed by a stage name, so without a
-           way to declare stages a weak link could never be filled in — the
-           `From stage` picker in the weak block only ever offered its own
-           placeholder. Each row here is one {name, table, locate, ...}. */
-        const stageRows = ((draft && draft.stages) || []).map((item, index) => ({ ...item, index }))
-        const patchStage = (index, changes) => {
-          const next = ((draft && draft.stages) || []).map((item, at) => (at === index ? { ...item, ...changes } : item))
-          patchScene({ stages: next })
-        }
-        const stageNameAt = (item) => String(item.name || '').trim()
-        const stageBlock = h(
-          'div',
-          { className: 'dbmcp-scene-block' },
-          h('p', { className: 'dbmcp-label' }, t('scene.stageTitle')),
-          h('p', { className: 'dbmcp-hint' }, t('scene.stageHint')),
-          stageRows.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, t('scene.stageEmpty'))
-            : h(
-                'div',
-                { className: 'dbmcp-scene-weak' },
-                stageRows.map((item) =>
-                  h(
-                    'div',
-                    { key: item.index, className: 'dbmcp-scene-weak-row' },
-                    h('input', {
-                      className: 'dbmcp-input is-small',
-                      defaultValue: String(item.name || ''),
-                      'aria-label': t('scene.stageName'),
-                      placeholder: t('scene.stageName'),
-                      onBlur: (event) => patchStage(item.index, { name: String(event.target.value || '').trim() }),
-                    }),
-                    h(
-                      'select',
-                      {
-                        className: 'dbmcp-select is-small',
-                        value: String(item.table || ''),
-                        'aria-label': t('scene.stageTable'),
-                        onChange: (event) => patchStage(item.index, { table: event.target.value }),
-                      },
-                      h('option', { value: '' }, t('scene.stageTable')),
-                      members.map((table) => h('option', { key: table, value: table }, table)),
-                    ),
-                    h(
-                      'select',
-                      {
-                        className: 'dbmcp-select is-small',
-                        value: String(item.locate || 'edge'),
-                        'aria-label': t('scene.stageLocate'),
-                        onChange: (event) => patchStage(item.index, { locate: event.target.value }),
-                      },
-                      h('option', { value: 'edge' }, t('scene.stageLocateEdge')),
-                      h('option', { value: 'alias' }, t('scene.stageLocateAlias')),
-                      h('option', { value: 'weak' }, t('scene.stageLocateWeak')),
-                    ),
-                    h('input', {
-                      className: 'dbmcp-input is-small',
-                      defaultValue: (item.displayColumns || []).join(', '),
-                      'aria-label': t('scene.stageColumns'),
-                      placeholder: t('scene.stageColumns'),
-                      /* The server keeps at most four and reads a comma list, so
-                         the box takes the same shape rather than an array editor. */
-                      onBlur: (event) =>
-                        patchStage(item.index, {
-                          displayColumns: String(event.target.value || '')
-                            .split(',')
-                            .map((piece) => piece.trim())
-                            .filter(Boolean)
-                            .slice(0, 4),
-                        }),
-                    }),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dbmcp-btn is-small',
-                        'aria-label': t('scene.stageRemove'),
-                        onClick: () => {
-                          const next = ((draft && draft.stages) || []).filter((row, at) => at !== item.index)
-                          /* A weak link points at a stage by name, and the server
-                             refuses one that names a stage the scene does not have.
-                             Dropping the stage drops the links that depended on it. */
-                          const gone = foldName(stageNameAt(item))
-                          const weakMatch = ((draft && draft.weakMatch) || []).filter(
-                            (row) => !gone || foldName(row.fromStage) !== gone,
-                          )
-                          patchScene({ stages: next, weakMatch })
-                        },
-                      },
-                      t('scene.stageRemove'),
-                    ),
-                  ),
-                ),
-              ),
-          h(
-            'div',
-            { className: 'dbmcp-inline' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dbmcp-btn is-small',
-                disabled: sceneBusy || members.length === 0,
-                onClick: () =>
-                  patchScene({
-                    stages: ((draft && draft.stages) || []).concat([
-                      { name: '', table: members[0] || '', locate: 'edge', displayColumns: [], statusLabels: {} },
-                    ]),
-                  }),
-              },
-              t('scene.stageAdd'),
-            ),
-          ),
-        )
-
-        /* The preview: the only place a key is proven. It reads a few rows to
-           show what the value would locate, which is why it runs on a button and
-           never on every keystroke. */
-        const previewRows = scenePreview && Array.isArray(scenePreview.keys) ? scenePreview.keys : []
-        const zeroHits = previewRows.filter((item) => item.alias && (item.zeroHits === true || (!item.hits && !item.warning)))
-        /* The preview belongs to the draft, so even a scene that has never been
-           saved can try its keys — the server reads the aliases sent above. */
-        const previewBlock = !draft
-          ? null
-          : h(
-              'div',
-              { className: 'dbmcp-scene-block' },
-              h('p', { className: 'dbmcp-label' }, t('scene.previewTitle')),
-              h(
-                'div',
-                { className: 'dbmcp-inline' },
-                h('input', {
-                  className: 'dbmcp-input',
-                  value: scenePreviewValue,
-                  placeholder: t('scene.previewValue'),
-                  onChange: (event) => setScenePreviewValue(event.target.value),
-                }),
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dbmcp-btn is-small',
-                    disabled: scenePreviewBusy || aliasKeys.length === 0,
-                    onClick: () => void previewSceneAliases(),
-                  },
-                  scenePreviewBusy ? t('loading') : t('scene.preview'),
-                ),
-              ),
-              scenePreviewError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, scenePreviewError) : null,
-              previewRows.length === 0
-                ? h('p', { className: 'dbmcp-hint' }, t('scene.previewEmpty'))
-                : h(
-                    'table',
-                    { className: 'dbmcp-table dbmcp-scene-preview' },
-                    h(
-                      'thead',
-                      null,
-                      h(
-                        'tr',
-                        null,
-                        h('th', null, t('scene.aliasName')),
-                        h('th', null, t('scene.previewTable')),
-                        h('th', null, t('scene.previewType')),
-                        h('th', null, t('scene.previewHits')),
-                        h('th', null, t('scene.previewSamples')),
-                        h('th', null, t('scene.previewMs')),
-                        h('th', null, t('scene.previewWarning')),
-                      ),
-                    ),
-                    h(
-                      'tbody',
-                      null,
-                      previewRows.map((item) =>
-                        h(
-                          'tr',
-                          {
-                            key: `${item.alias}.${item.schema || ''}.${item.table}.${item.column}`,
-                            className: item.alias && (item.zeroHits === true || (!item.hits && !item.warning)) ? 'is-zero' : null,
-                          },
-                          h('td', null, item.alias || ''),
-                          h('td', null, h('code', null, spellColumn(item))),
-                          h('td', null, item.type || ''),
-                          h('td', null, item.zeroHits || item.hits ? String(item.hits || 0) : '—'),
-                          h('td', null, (item.samples || []).join('、')),
-                          h('td', null, String(item.ms || 0)),
-                          h('td', null, item.warning || ''),
-                        ),
-                      ),
-                    ),
-                  ),
-              zeroHits.length === 0
-                ? null
-                : h(
-                    'label',
-                    { className: 'dbmcp-inline' },
-                    h('input', {
-                      type: 'checkbox',
-                      checked: sceneZeroAck,
-                      onChange: (event) => setSceneZeroAck(event.target.checked),
-                    }),
-                    t('scene.zeroAck'),
-                  ),
-            )
-
-        /* Weak links are read beside the walk and never feed it: a column pair
-           that often holds (same day, same hour) is evidence for a human, not a
-           join the walker may follow. */
-        const weakRows = ((draft && draft.weakMatch) || []).map((item, index) => ({ ...item, index }))
-        const patchWeak = (index, changes) => {
-          const next = ((draft && draft.weakMatch) || []).map((item, at) => (at === index ? { ...item, ...changes } : item))
-          patchScene({ weakMatch: next })
-        }
-        const weakBlock = h(
-          'div',
-          { className: 'dbmcp-scene-block' },
-          h('p', { className: 'dbmcp-label' }, t('scene.weakTitle')),
-          h('p', { className: 'dbmcp-hint' }, t('scene.weakHint')),
-          weakRows.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, t('scene.weakEmpty'))
-            : h(
-                'div',
-                { className: 'dbmcp-scene-weak' },
-                weakRows.map((item) =>
-                  h(
-                    'div',
-                    { key: item.index, className: 'dbmcp-scene-weak-row' },
-                    h(
-                      'select',
-                      {
-                        className: 'dbmcp-select is-small',
-                        value: String(item.fromStage || ''),
-                        'aria-label': t('scene.weakFrom'),
-                        onChange: (event) => patchWeak(item.index, { fromStage: event.target.value }),
-                      },
-                      h('option', { value: '' }, t('scene.weakFrom')),
-                      stageNames.map((name) => h('option', { key: name, value: name }, name)),
-                    ),
-                    h('input', {
-                      className: 'dbmcp-input is-small',
-                      defaultValue: String(item.fromColumn || ''),
-                      'aria-label': t('scene.weakColumn'),
-                      placeholder: t('scene.weakColumn'),
-                      onBlur: (event) => patchWeak(item.index, { fromColumn: String(event.target.value || '').trim() }),
-                    }),
-                    h('input', {
-                      className: 'dbmcp-input is-small',
-                      defaultValue: String(item.toColumn || ''),
-                      'aria-label': t('scene.weakTo'),
-                      placeholder: t('scene.weakTo'),
-                      onBlur: (event) => patchWeak(item.index, { toColumn: String(event.target.value || '').trim() }),
-                    }),
-                    h(
-                      'select',
-                      {
-                        className: 'dbmcp-select is-small',
-                        value: String(item.op || 'eq'),
-                        'aria-label': t('scene.weakOp'),
-                        onChange: (event) => patchWeak(item.index, { op: event.target.value }),
-                      },
-                      h('option', { value: 'eq' }, t('scene.weakEq')),
-                      h('option', { value: 'same_day' }, t('scene.weakDay')),
-                      h('option', { value: 'within_minutes' }, t('scene.weakMinutes')),
-                    ),
-                    String(item.op || 'eq') === 'within_minutes'
-                      ? h('input', {
-                          className: 'dbmcp-input is-small dbmcp-scene-weak-minutes',
-                          type: 'number',
-                          min: '1',
-                          defaultValue: String(item.minutes || 60),
-                          'aria-label': t('scene.weakMinutes'),
-                          onBlur: (event) =>
-                            patchWeak(item.index, { minutes: Number(event.target.value) > 0 ? Number(event.target.value) : 60 }),
-                        })
-                      : null,
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'dbmcp-btn is-small',
-                        'aria-label': t('scene.weakRemove'),
-                        onClick: () => {
-                          patchScene({ weakMatch: ((draft && draft.weakMatch) || []).filter((row, at) => at !== item.index) })
-                        },
-                      },
-                      t('scene.weakRemove'),
-                    ),
-                  ),
-                ),
-              ),
-          h(
-            'div',
-            { className: 'dbmcp-inline' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'dbmcp-btn is-small',
-                disabled: sceneBusy,
-                onClick: () =>
-                  patchScene({
-                    weakMatch: ((draft && draft.weakMatch) || []).concat([
-                      { fromStage: '', fromColumn: '', toColumn: '', op: 'eq' },
-                    ]),
-                  }),
-              },
-              t('scene.addWeak'),
-            ),
-          ),
-        )
-
-        const deleteBlock = !draft || !draft.id
-          ? null
-          : !sceneDeleteAsk
-            ? h(
-                'div',
-                { className: 'dbmcp-inline' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dbmcp-btn is-small is-danger',
-                    disabled: sceneBusy,
-                    onClick: () => setSceneDeleteAsk(true),
-                  },
-                  t('scene.delete'),
-                ),
-              )
-            : h(
-                'div',
-                { className: 'dbmcp-scene-confirm' },
-                h('p', { className: 'dbmcp-label' }, t('scene.deleteConfirm')),
-                h('p', { className: 'dbmcp-hint' }, t('scene.deleteNote')),
-                h(
-                  'div',
-                  { className: 'dbmcp-inline' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'dbmcp-btn is-small is-danger',
-                      disabled: sceneBusy,
-                      onClick: () => void deleteSceneDraft(),
-                    },
-                    t('scene.delete'),
-                  ),
-                  h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setSceneDeleteAsk(false) }, t('scene.deleteCancel')),
-                ),
-              )
-
-        const detail = !draft
-          ? h('p', { className: 'dbmcp-hint' }, sceneRows.length === 0 ? t('scene.newHint') : t('scene.pickHint'))
-          : h(
-              'div',
-              { className: 'dbmcp-scene-detail' },
-              h(
-                'div',
-                { className: 'dbmcp-trace-grid' },
-                h(
-                  'label',
-                  { className: 'dbmcp-cell' },
-                  h('span', { className: 'dbmcp-label' }, t('scene.name')),
-                  h('input', {
-                    className: 'dbmcp-input',
-                    value: draft.name,
-                    placeholder: t('scene.namePlaceholder'),
-                    onChange: (event) => patchScene({ name: event.target.value }),
-                  }),
-                ),
-                h(
-                  'label',
-                  { className: 'dbmcp-cell' },
-                  h('span', { className: 'dbmcp-label' }, t('scene.note')),
-                  h('input', {
-                    className: 'dbmcp-input',
-                    value: draft.note,
-                    placeholder: t('scene.notePlaceholder'),
-                    onChange: (event) => patchScene({ note: event.target.value }),
-                  }),
-                ),
-              ),
-              h(
-                'div',
-                { className: 'dbmcp-inline dbmcp-scene-actions' },
-                h(
-                  'button',
-                  {
-                    type: 'button',
-                    className: 'dbmcp-btn is-small is-primary',
-                    disabled: sceneBusy || (!sceneDirty && Boolean(draft.id)),
-                    onClick: () => void saveSceneDraft(),
-                  },
-                  t('scene.save'),
-                ),
-                sceneDirty ? h('span', { className: 'dbmcp-pill' }, t('scene.dirty')) : null,
-                deleteBlock,
-              ),
-              sceneError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, sceneError) : null,
-              sceneNotice ? h('p', { className: 'dbmcp-hint' }, sceneNotice) : null,
-              h(
-                'div',
-                { className: 'dbmcp-scene-block' },
-                h('p', { className: 'dbmcp-label' }, t('scene.tablesTitle')),
-                memberRows,
-                h(
-                  'div',
-                  { className: 'dbmcp-inline' },
-                  h(
-                    'button',
-                    { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setSceneAddOpen(!sceneAddOpen) },
-                    sceneAddOpen ? t('scene.cancel') : t('scene.addTable'),
-                  ),
-                ),
-                picker,
-              ),
-              draft.id
-                ? h(
-                    'div',
-                    { className: 'dbmcp-scene-block' },
-                    h('p', { className: 'dbmcp-label' }, t('scene.linksTitle')),
-                    h('p', { className: 'dbmcp-hint' }, t('scene.linksHint')),
-                    linkRows,
-                  )
-                : null,
-              draft.id ? aliasBlock : null,
-              previewBlock,
-              stageBlock,
-              draft.id ? weakBlock : null,
-              draft.id ? costlyBlock : null,
-              draft.id ? isolatedBlock : null,
-            )
-
-        return h(
-          Card,
-          {
-            title: t('scene.title'),
-            aside: sceneBusy ? h('span', { className: 'dbmcp-pill' }, t('graph.busy')) : h('span', { className: 'dbmcp-pill' }, String(sceneRows.length)),
-            actions: h(
-              'div',
-              { className: 'dbmcp-inline' },
-              h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: !sceneTarget, onClick: startNewScene }, t('scene.new')),
-              h('button', { type: 'button', className: 'dbmcp-btn is-small', disabled: sceneBusy || !sceneTarget, onClick: () => void loadSceneRows() }, t('action.refresh')),
-            ),
-          },
-          h('p', { className: 'dbmcp-hint' }, t('scene.hint')),
-          sources.length === 0
-            ? h('p', { className: 'dbmcp-hint' }, t('scene.noSources'))
-            : h(
-                'div',
-                { className: 'dbmcp-schema-wrap' },
-                h(
-                  'div',
-                  { className: 'dbmcp-schema' },
-                  h(
-                    'div',
-                    { className: 'dbmcp-schema-side' },
-                    sourcePick,
-                    h('div', { className: 'dbmcp-scene-list' }, railRows),
-                  ),
-                  h('div', { className: 'dbmcp-schema-main' }, detail),
-                ),
-              ),
-        )
-      }
-
       /* Page B — the trace result.
          The page takes a value and nothing else that could look like a query. The
          panel now has one page that takes a written statement — the SQL page —
@@ -17875,16 +15579,9 @@ function groupTables(tables) {
         return String(edge.to.table || '').toLowerCase() === String(table).toLowerCase() ? 'up' : 'down'
       }
 
-      /** The chip that explains how much this join is trusted.
-       *
-       * Inside a scene a hand-added or mined edge is a claim the scene makes, and
-       * saying "confirmed" there would overstate it: the database never declared
-       * that join. So the chip says what the edge actually is. */
-      const traceEdgeChip = (edge, sceneOn) => {
+      /** The chip that explains how much this join is trusted. */
+      const traceEdgeChip = (edge) => {
         if (!edge) return null
-        if (sceneOn && (edge.source === 'manual' || edge.source === 'audit_mined')) {
-          return h('span', { className: 'dbmcp-pill dbmcp-edge-chip is-scene' }, t('trace.sceneClaim'))
-        }
         return h('span', { className: edgeStatusClass(edge.status) }, edgeStatusLabel(edge.status))
       }
 
@@ -17959,7 +15656,7 @@ function groupTables(tables) {
        * it was bound to, how many rows it hit and how long it took. This is what
        * sits under the graph for whichever table the reader picked, so the shape
        * and the values are one view instead of two stacked ones. */
-      const traceDetailNode = (node, sceneOn) => {
+      const traceDetailNode = (node) => {
         const status = node.status || 'hit'
         const edge = node.edge || null
         const slow = status === 'needs_confirm'
@@ -18020,7 +15717,7 @@ function groupTables(tables) {
                   edge ? spellEdge(edge) : '',
                 ),
                 ' ',
-                traceEdgeChip(edge, sceneOn),
+                traceEdgeChip(edge),
                 edge
                   ? h(
                       'span',
@@ -18100,81 +15797,6 @@ function groupTables(tables) {
               ),
           open ? traceRows(node) : null,
         )
-      }
-
-      /** Fold a table into the scene the reader is currently using, then re-run.
-       * The scene is the only thing that decides what a walk may read, so this is
-       * the one click that turns "not read" into "read". */
-      const traceAddToScene = async (table) => {
-        const scene = scenes.find((item) => item.id === traceScene)
-        if (!scene) return
-        const tables = Array.from(new Set([...(scene.tables || []), table]))
-        setTraceBusy(true)
-        try {
-          const payload = await apiPost('/scenes/save', {
-            datasource: traceTarget,
-            scene_id: scene.id,
-            name: scene.name,
-            tables,
-            note: scene.note || undefined,
-          })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            setTraceError(failureText(t, failure, 'save_scene failed'))
-            return
-          }
-          await loadScenes()
-          await runTrace()
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setTraceError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setTraceBusy(false)
-        }
-      }
-
-      /** Save the walk just taken as a scene: the tables it actually read.
-       *
-       * A scene of the same name is updated rather than duplicated — that is
-       * `save_scene`'s own rule — so the form asks before writing over it, and
-       * the confirmation is part of the same control that saves. */
-      const saveTraceAsScene = async (name, tables, note) => {
-        const wanted = String(name || '').trim()
-        if (!wanted) {
-          setTraceError(t('scene.needName'))
-          return
-        }
-        if (!tables || tables.length === 0) {
-          setTraceError(t('scene.needTables'))
-          return
-        }
-        setTraceBusy(true)
-        setTraceError(null)
-        try {
-          const payload = await apiPost('/scenes/save', {
-            datasource: traceTarget,
-            name: wanted,
-            /* Sent as a string even when empty: an omitted note means "leave
-               the stored one alone", which is not what typing nothing means. */
-            note: String(note || '').trim(),
-            tables,
-          })
-          if (payload && payload.ok === false) {
-            const failure = payload.error || {}
-            setTraceError(failureText(t, failure, 'save_scene failed'))
-            return
-          }
-          const saved = (payload && payload.scene) || null
-          await loadScenes()
-          if (saved && saved.id) remember('traceScene', setTraceScene)(saved.id)
-          setTraceSceneDraft(null)
-          setNotice({ message: fmt(t('scene.saved'), { name: wanted }), isError: false })
-        } catch (error) {
-          const body = (error && error.payload) || {}
-          setTraceError(failureText(t, body.error || body, (error && error.message) || ''))
-        } finally {
-          setTraceBusy(false)
-        }
       }
 
       /** Clicking a box in the graph asks for that step's values, which are read
@@ -18482,129 +16104,10 @@ function groupTables(tables) {
         )
       }
 
-      /* Stage reading: human words, never the internal enum. The server sends the
-         raw status value plus its labels; a value without a label is shown as-is
-         rather than as "ok"/"too_many". */
-      const stageStatusText = (row) => {
-        if (!row || row.missed) return t('stage.notFound')
-        if (row.status !== undefined && row.status !== null && row.status !== '') return String(row.status)
-        return ''
-      }
-      const fanoutLabel = (n) => {
-        if (n === null || n === undefined) return ''
-        return fmt(t('stage.avgRows'), { n })
-      }
-      const renderStageRow = (row, index) => {
-        const nested = Boolean(row.parent)
-        const label = stageStatusText(row)
-        const weak = Boolean(row.weak || row.locate === 'weak')
-        /* A refused alias/weak lookup is waiting on a decision, not a miss and
-           not a timeout. It keeps whatever rows a cheaper column already found,
-           so it must never print "0 rows" or "not found". */
-        const pending = Boolean(row.pendingConfirm)
-        return h(
-          'div',
-          {
-            key: `${row.stage}:${index}`,
-            className: `dbmcp-stage-row${row.missed ? ' is-missed' : ''}${nested ? ' is-nested' : ''}${weak ? ' is-weak' : ''}${row.incomplete ? ' is-incomplete' : ''}${pending ? ' is-pending' : ''}`,
-          },
-          h(
-            'div',
-            { className: 'dbmcp-stage-main' },
-            h('span', { className: 'dbmcp-stage-name' }, row.stage || row.table),
-            h('span', { className: 'dbmcp-stage-locate' }, row.locate === 'alias' ? t('stage.byAlias') : row.locate === 'weak' ? t('stage.weak') : t('stage.byEdge')),
-            h('span', { className: 'dbmcp-stage-count' }, row.missed || row.incomplete || pending ? '' : fmt(t('trace.rows'), { n: row.found || 0 })),
-            pending ? h('span', { className: 'dbmcp-stage-status' }, t('stage.pendingConfirm')) : row.incomplete ? h('span', { className: 'dbmcp-stage-status' }, t('stage.incomplete')) : label ? h('span', { className: 'dbmcp-stage-status' }, label) : null,
-            row.amount !== undefined && row.amount !== null ? h('span', { className: 'dbmcp-stage-amount' }, String(row.amount)) : null,
-            row.time !== undefined && row.time !== null ? h('span', { className: 'dbmcp-stage-time' }, String(row.time)) : null,
-          ),
-          pending
-            ? h('p', { className: 'dbmcp-hint dbmcp-stage-warning' }, t('stage.pendingHint'))
-            : row.incomplete
-            ? h('p', { className: 'dbmcp-hint dbmcp-stage-warning' }, row.warning || t('stage.incompleteHint'))
-            : row.missed
-            ? h('p', { className: 'dbmcp-hint dbmcp-stage-missed' }, t('stage.missedHint'))
-            : null,
-          /* A weak row says why it is only weak — the rule text the server built
-             from fromStage/fromColumn/toColumn/op — and whether the value list it
-             matched against was cut off at the cap. */
-          weak && row.matchRule
-            ? h('p', { className: 'dbmcp-hint dbmcp-stage-weakrule' }, fmt(t('stage.weakRule'), { rule: row.matchRule }))
-            : null,
-          weak && row.inTruncated
-            ? h('p', { className: 'dbmcp-hint' }, fmt(t('stage.inTruncated'), { n: (row.inValues || []).length }))
-            : null,
-          /* Feedback belongs to real steps only: a missed stage, a weak row or
-             a stage waiting on a scan decision has no edge to judge. */
-          row.missed || row.incomplete || pending || weak
-            ? null
-            : h(
-                'details',
-                { className: 'dbmcp-stage-more' },
-                h('summary', { className: 'dbmcp-stage-morebtn' }, '⋯'),
-                h('span', { className: edgeStatusClass((((row.detail || {}).edge || {}).status) || 'approved') }, edgeStatusLabel((((row.detail || {}).edge || {}).status) || 'approved')),
-                (row.detail || {}).sql
-                  ? h('pre', { className: 'dbmcp-stage-sql' }, String(row.detail.sql))
-                  : null,
-                (row.detail || {}).values && (row.detail.values || []).length
-                  ? h('p', { className: 'dbmcp-hint' }, `${t('stage.binds')}: ${(row.detail.values || []).map(String).join(', ')}`)
-                  : null,
-                typeof (row.detail || {}).ms === 'number'
-                  ? h('p', { className: 'dbmcp-hint' }, fmt(t('trace.stepMs'), { ms: row.detail.ms }))
-                  : null,
-                (row.detail || {}).fanout ? h('p', { className: 'dbmcp-hint' }, fanoutLabel(row.detail.fanout)) : null,
-                /* Runtime failures are feedback, not a second approval: the only
-                   decision here is to flag a join that misbehaved. */
-                (row.detail || {}).edge
-                  ? h(
-                      'div',
-                      { className: 'dbmcp-inline dbmcp-trace-reasons' },
-                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'not_unique') }, t('graph.reasonNotUnique')),
-                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'wrong_column') }, t('graph.reasonWrongColumn')),
-                      h('button', { type: 'button', className: 'dbmcp-btn is-small', onClick: () => void judgeStep((row.detail.edge || {}).id, 'too_many', 'needs_condition') }, t('graph.reasonNeedsCondition')),
-                      h('button', { type: 'button', className: 'dbmcp-btn is-small is-plain', onClick: () => void judgeStep((row.detail.edge || {}).id, 'missing') }, t('trace.judgeMissing')),
-                      h('button', { type: 'button', className: 'dbmcp-btn is-small is-danger', onClick: () => void judgeStep((row.detail.edge || {}).id, 'irrelevant') }, t('trace.judgeIrrelevant')),
-                    )
-                  : null,
-              ),
-        )
-      }
-      const renderStages = (stages) => {
-        const rows = (stages && stages.rows) || []
-        const other = (stages && stages.other) || []
-        const weak = (stages && stages.weak) || []
-        return h(
-          'div',
-          { className: 'dbmcp-stage-view' },
-          h('p', { className: 'dbmcp-hint' }, fmt(t('stage.sceneName'), { name: stages.scene || '' })),
-          rows.map(renderStageRow),
-          /* A weak match never walks, so it is read after the stages as a hint
-             rather than inside them — with the rule it matched on, so nobody
-             mistakes it for a join the walk followed. */
-          weak.length > 0
-            ? h(
-                'div',
-                { className: 'dbmcp-stage-other dbmcp-stage-weak' },
-                h('p', { className: 'dbmcp-label' }, t('stage.weakTitle')),
-                weak.map((row, index) => renderStageRow(row, rows.length + other.length + index)),
-              )
-            : null,
-          other.length > 0
-            ? h(
-                'div',
-                { className: 'dbmcp-stage-other' },
-                h('p', { className: 'dbmcp-label' }, t('stage.other')),
-                other.map((row, index) => renderStageRow(row, rows.length + index)),
-              )
-            : null,
-        )
-      }
-
       const renderTrace = () => {
         const summary = (trace && trace.summary) || null
         const steps = (trace && trace.steps) || []
         const nodes = (trace && trace.nodes) || []
-        const outside = (trace && trace.outside) || []
         const pending = (trace && trace.pending) || []
         const warnings = (trace && trace.warnings) || []
         const stopped = (trace && trace.stoppedAt) || []
@@ -18682,26 +16185,6 @@ function groupTables(tables) {
                 ),
               )
             : null
-        const sceneOn = Boolean(traceScene)
-        /* What "save as a scene" records: the tables this walk actually read.
-           A table reached from two parents is still one member — but
-           `sales.customer` and `archive.customer` are two, so the name saved
-           carries the schema the walk read. */
-        const traceSceneTables = []
-        const traceSceneSeen = new Set()
-        steps.forEach((step) => {
-          const name = spellName(step && step.schema, step && step.table)
-          const key = name.toLowerCase()
-          if (!name || traceSceneSeen.has(key)) return
-          traceSceneSeen.add(key)
-          traceSceneTables.push(name)
-        })
-        /* save_scene updates a scene of the same name instead of adding a
-           second one, so the form says so before the button is pressed. */
-        const draftName = traceSceneDraft ? String(traceSceneDraft.name || '').trim().toLowerCase() : ''
-        const draftOverwrite =
-          Boolean(draftName) &&
-          scenes.some((item) => String(item.name || '').trim().toLowerCase() === draftName)
         const directions = [
           { id: 'both', label: t('trace.dirBoth') },
           { id: 'down', label: t('trace.dirDown') },
@@ -18715,58 +16198,11 @@ function groupTables(tables) {
                 value: traceTarget,
                 onChange: (event) => {
                   remember('traceSource', setTraceSource)(event.target.value)
-                  setTraceScene('')
-                  writePanel({ traceScene: '' })
                   setTrace(null)
                   setTraceError(null)
                 },
               },
               sources.map((item) => h('option', { key: item.id, value: item.id }, item.name || item.id)),
-            )
-          : null
-        const scenePick = h(
-          'select',
-          {
-            className: 'dbmcp-input dbmcp-select',
-            value: traceScene,
-            onChange: (event) => remember('traceScene', setTraceScene)(event.target.value),
-          },
-          h('option', { value: '' }, t('trace.sceneAll')),
-          scenes.map((item) =>
-            h('option', { key: item.id, value: item.id }, `${item.name} · ${fmt(t('trace.sceneTables'), { n: item.tableCount })}`),
-          ),
-        )
-        /* The scene already decides the scope, so the only other question is how
-           the answer is read — and that question only exists for a scene that
-           declares stages. A scene without them, or "whole graph", has one
-           reading, so it gets no switch at all. */
-        const chosenScene = scenes.find((item) => String(item.id) === String(traceScene)) || null
-        const canReadByStage = Boolean(chosenScene && Array.isArray(chosenScene.stages) && chosenScene.stages.length > 0)
-        const readByStage = canReadByStage && traceRead !== 'graph'
-        const readPick = canReadByStage
-          ? h(
-              'div',
-              { className: 'dbmcp-inline dbmcp-trace-reads' },
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `dbmcp-btn is-small${readByStage ? ' is-primary' : ''}`,
-                  title: t('trace.readStageHint'),
-                  onClick: () => remember('traceRead', setTraceRead)('stage'),
-                },
-                t('trace.readStage'),
-              ),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: `dbmcp-btn is-small${readByStage ? '' : ' is-primary'}`,
-                  title: t('trace.readGraphHint'),
-                  onClick: () => remember('traceRead', setTraceRead)('graph'),
-                },
-                t('trace.readGraph'),
-              ),
             )
           : null
         const dirPick = h(
@@ -18795,9 +16231,6 @@ function groupTables(tables) {
             : h(
                 'div',
                 { className: 'dbmcp-trace-form' },
-                scenes.length === 0
-                  ? h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, t('stage.noScenes'))
-                  : null,
                 h(
                   'label',
                   { className: 'dbmcp-cell' },
@@ -18819,23 +16252,9 @@ function groupTables(tables) {
                   h(
                     'label',
                     { className: 'dbmcp-cell' },
-                    h('span', { className: 'dbmcp-label' }, t('trace.scene')),
-                    scenePick,
-                  ),
-                  h(
-                    'label',
-                    { className: 'dbmcp-cell' },
                     h('span', { className: 'dbmcp-label' }, t('trace.direction')),
                     dirPick,
                   ),
-                  readPick
-                    ? h(
-                        'div',
-                        { className: 'dbmcp-cell' },
-                        h('span', { className: 'dbmcp-label' }, t('trace.read')),
-                        readPick,
-                      )
-                    : null,
                 ),
                 h(
                   'div',
@@ -18887,12 +16306,11 @@ function groupTables(tables) {
               ),
           traceError ? h('p', { className: 'dbmcp-hint dbmcp-edge-error' }, traceError) : null,
           traceBusy && !trace ? h('p', { className: 'dbmcp-hint' }, t('loading')) : null,
-          trace && steps.length === 0 && !(readByStage && trace.stages)
+          trace && steps.length === 0
             ? h('p', { className: 'dbmcp-hint' }, t('trace.nothing'))
             : null,
-          /* An alias-only scene can have no walk steps at all, yet still have a
-             refused lookup waiting on a decision. Show the same approval bar in
-             that case instead of hiding it behind a "steps > 0" gate. */
+          /* A refused lookup can wait on a decision even with no walk steps;
+             show the same approval bar instead of hiding it behind a gate. */
           trace && steps.length === 0 && confirmTargets.length > 0
             ? confirmBlock
             : null,
@@ -18939,151 +16357,30 @@ function groupTables(tables) {
                     rows: summary.rowsRead,
                     depth: summary.depthReached,
                   }),
-                  summary.outside ? ` · ${fmt(t('trace.outsideCount'), { n: summary.outside })}` : '',
                 ),
                 summary.needsConfirm
                   ? h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, fmt(t('trace.needsConfirmSome'), { n: summary.needsConfirm }))
                   : null,
                 confirmBlock,
-                h(
-                  'div',
-                  { className: 'dbmcp-inline dbmcp-trace-save' },
-                  /* The button opens the form and then steps aside: the form carries
-                     its own Cancel, and two of them read as two different actions. */
-                  traceSceneDraft
-                    ? null
-                    : h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'dbmcp-btn is-small',
-                          disabled: traceBusy || !traceTarget,
-                          'aria-label': t('scene.saveAs'),
-                          onClick: () =>
-                            setTraceSceneDraft({ name: String((entry && entry.table) || ''), note: '' }),
-                        },
-                        t('scene.saveAs'),
-                      ),
-
-                  traceSceneDraft
-                    ? h(
-                        'span',
-                        { className: 'dbmcp-hint' },
-                        fmt(t('scene.fromWalk'), { n: traceSceneTables.length }),
-                      )
-                    : null,
-                ),
-                traceSceneDraft
-                  ? h(
-                      'div',
-                      { className: 'dbmcp-trace-scene-form' },
-                      h(
-                        'label',
-                        { className: 'dbmcp-cell' },
-                        h('span', { className: 'dbmcp-label' }, t('scene.name')),
-                        h('input', {
-                          className: 'dbmcp-input',
-                          value: traceSceneDraft.name,
-                          placeholder: t('scene.namePlaceholder'),
-                          'aria-label': t('scene.name'),
-                          onChange: (event) => setTraceSceneDraft({ ...traceSceneDraft, name: event.target.value }),
-                        }),
-                      ),
-                      h(
-                        'label',
-                        { className: 'dbmcp-cell' },
-                        h('span', { className: 'dbmcp-label' }, t('scene.note')),
-                        h('input', {
-                          className: 'dbmcp-input',
-                          value: traceSceneDraft.note,
-                          placeholder: t('scene.notePlaceholder'),
-                          'aria-label': t('scene.note'),
-                          onChange: (event) => setTraceSceneDraft({ ...traceSceneDraft, note: event.target.value }),
-                        }),
-                      ),
-                      draftOverwrite
-                        ? h('p', { className: 'dbmcp-hint dbmcp-edge-why' }, fmt(t('scene.overwrites'), { name: traceSceneDraft.name }))
-                        : null,
-                      h(
-                        'div',
-                        { className: 'dbmcp-inline' },
-                        h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dbmcp-btn is-small is-primary',
-                            disabled: traceBusy,
-                            'aria-label': t('scene.save'),
-                            onClick: () => void saveTraceAsScene(traceSceneDraft.name, traceSceneTables, traceSceneDraft.note),
-                          },
-                          draftOverwrite ? t('scene.overwrite') : t('scene.save'),
-                        ),
-                        h(
-                          'button',
-                          { type: 'button', className: 'dbmcp-btn is-small', onClick: () => setTraceSceneDraft(null) },
-                          t('scene.cancel'),
-                        ),
-                      ),
-                    )
-                  : null,
               )
             : null,
-          readByStage && trace && trace.stages
-            ? renderStages(trace.stages)
-            : null,
-          !(readByStage && trace && trace.stages) && steps.length > 0
+          steps.length > 0
             ? traceOverview()
             : null,
-          !(readByStage && trace && trace.stages) && steps.length > 0
+          steps.length > 0
             ? h(
                 'div',
                 { className: 'dbmcp-trace-detail', id: 'dbmcp-trace-detail' },
                 traceDetailNode(
                   traceAllNodes(nodes).find((node) => node.index === traceFocus) || nodes[0],
-                  sceneOn,
                 ),
-              )
-            : null,
-          outside.length > 0
-            ? h(
-                'div',
-                { className: 'dbmcp-trace-aside' },
-                h('p', { className: 'dbmcp-label' }, t('trace.outsideTitle')),
-                h('p', { className: 'dbmcp-hint' }, t('trace.outsideNote')),
-                outside.map((item, index) => {
-                  /* The table is out of the scene, and on a two-schema source it
-                     is one specific copy of that name — adding "customer" would
-                     adopt whichever copy the catalogue happens to resolve. */
-                  const name = spellName(item.schema, item.table)
-                  return h(
-                    'div',
-                    { key: `${name}:${index}`, className: 'dbmcp-trace-outside' },
-                    h('div', { className: 'dbmcp-trace-node-head' },
-                      h('code', { className: 'dbmcp-trace-name' }, name),
-                      h('span', { className: 'dbmcp-pill dbmcp-edge-chip is-outside' }, t('trace.outsideChip')),
-                    ),
-                    h('p', { className: 'dbmcp-hint' }, item.reason),
-                    sceneOn
-                      ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'dbmcp-btn is-small',
-                            disabled: traceBusy,
-                            onClick: () => void traceAddToScene(name),
-                          },
-                          t('trace.addToScene'),
-                        )
-                      : null,
-                  )
-                }),
               )
             : null,
           steps.length > 0
             ? h(
                 'p',
                 { className: 'dbmcp-hint dbmcp-trace-legend' },
-                `${t('trace.legend')} ${t('graph.statusDeclared')} / ${t('graph.statusApproved')} / ${t('trace.sceneClaim')} / ${t('trace.outsideChip')} — ${t('trace.legendFeedback')}`,
+                 `${t('trace.legend')} ${t('graph.statusDeclared')} / ${t('graph.statusApproved')} — ${t('trace.legendFeedback')}`,
               )
             : null,
           stopped.length > 0
@@ -19532,7 +16829,6 @@ function groupTables(tables) {
           ),
           tab !== 'graph' ? null : renderGraph(),
           tab !== 'graph' ? null : renderCost(),
-          tab !== 'scenes' ? null : renderScenes(),
           tab !== 'trace' ? null : renderTrace(),
           tab !== 'sql' ? null : renderSql(),
           tab !== 'clients' ? null : renderClients(),
@@ -19948,11 +17244,6 @@ function groupTables(tables) {
         tableMatches,
         filterColumns,
         connectionMatches,
-        /* Scene join suggestions: pure, so the offline tests can check every case. */
-        foldName,
-        columnFamily,
-        typesJoin,
-        linkCandidates,
         localClock,
         localStamp,
         auditParams,
