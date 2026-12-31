@@ -52,6 +52,20 @@ report of each version in more detail.
   editable per-source review controls. Trace hints show candidate and verified
   edges without walking them.
 
+### Removed
+- **Scenes are removed.** `list_scenes`, `save_scene`, `delete_scene` and
+  `preview_aliases` — named per-datasource table sets, their business-order
+  stages, business keys and weak links — are gone, along with the `scene`
+  parameter of `trace_by_key` (traces are whole-graph walks again), the
+  `/scenes` host routes and the panel's Scenes tab. Bundle export and import
+  carry joins only: no scene names, stages or business keys. The trace page
+  reads the whole relation graph, and the Relations page remains the one place
+  a join is managed. (`server/scenes.py`, `server/main.py`, `server/tracing.py`,
+  `server/bundle.py`, `server/bundle_cli.py`, `src/host.js`, `src/tools.js`,
+  `client.js`, `client.parts/app.js`, `client.parts/dict.js`,
+  `client.parts/style.js`, `dev/*`, `README.md`, `README.zh.md`, `docs/*.md`,
+  `skills/db-relations-from-code/references/entry-points.md`.)
+
 ### Fixed
 - **Dependency setup no longer demands an unavailable SQLGlot release.** Removed
   the duplicate `sqlglot>=29,<30` requirement from `server/requirements.txt`;

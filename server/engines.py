@@ -887,7 +887,7 @@ def _unfinished_for(datasource: str | None) -> int:
 
 
 # A source that just timed out is very likely to time out again: the panel's own
-# retry button, a scene walk over several tables, or a burst of tool calls would
+# retry button, a walk over several tables, or a burst of tool calls would
 # each open a fresh thread and wait out the full deadline for the same answer.
 # For a short window the failure is returned immediately instead, with the time
 # left, and no thread is started. The window is per datasource and in-process: it
@@ -2116,8 +2116,9 @@ def probe(profile: dict, password: str | None, manual: bool = False) -> dict:
 
     `manual` marks the panel's own "test connection" press, and it changes exactly
     one thing: the retry window is cleared before this attempt runs. An agent's
-    tool call keeps obeying the window (that is what it is for — a scene walk must
-    not wait out the same deadline many times), but a person pressing the button is
+    tool call keeps obeying the window (that is what it is for — a multi-table
+    walk must not wait out the same deadline many times), but a person pressing
+    the button is
     asking for a fresh answer now, and the only way to tell a real failure from a
     remembered one is to try. If this attempt also times out, `connect` re-arms the
     window like any other.
@@ -3261,52 +3262,6 @@ def bind_value(value, family: str):
     return text
 
 
-def count_matching(
-    profile: dict,
-    connection,
-    table: str,
-    column: str,
-    value,
-    allowed: set,
-    limit: int = 10,
-    schema: str | None = None,
-) -> dict:
-    """How many rows hold `value` in one column, bounded — for a key preview.
-
-    `allowed` is the set of (folded table, folded column) pairs the catalogue
-    said exist; a name outside it is refused before any SQL is built, so a scene
-    file cannot turn into an injection vector. The value travels as a bind
-    parameter, never as SQL text. One row past `limit` is fetched so `truncated`
-    can say "at least this many" without a full COUNT(*).
-    """
-    kind = profile.get("kind")
-    # The scene file stores bare table names, and so does the catalogue behind
-    # `allowed`; a caller who passed `sales.customer` is asking about the same
-    # table, so the prefix is dropped before the allow-list is consulted.
-    table, schema = split_qualified(table, schema)
-    folded = (str(table or "").strip().casefold(), str(column or "").strip().casefold())
-    if folded not in allowed:
-        return {
-            "ok": False,
-            "reason": "unknown_table_or_column",
-            "table": table,
-            "column": column,
-            "hits": 0,
-            "truncated": False,
-        }
-    wanted = max(1, int(limit))
-    found = fetch_matching(profile, connection, table, column, [value], wanted, schema=schema)
-    return {
-        "ok": True,
-        "reason": None,
-        "table": table,
-        "column": column,
-        "hits": len(found["rows"]),
-        "truncated": bool(found.get("truncated")),
-        "sql": found.get("sql") or "",
-    }
-
-
 def column_family(type_name: str | None) -> str:
     """The binding family a database type belongs to: char / number / date / any.
 
@@ -3330,227 +3285,6 @@ def column_family(type_name: str | None) -> str:
     if "bool" in text:
         return "char"
     return "any"
-
-
-def sample_values(
-    profile: dict,
-    connection,
-    table: str,
-    column: str,
-    allowed: set,
-    limit: int = 10,
-    schema: str | None = None,
-) -> dict:
-    """A few real values of one column, for previewing a business-key alias.
-
-    Deliberately no DISTINCT and no COUNT(*): both would scan the whole table on
-    the exact unindexed columns aliases tend to use. We take the first non-null
-    `limit` rows (bounded by LIMIT and the statement timeout), then dedupe in
-    Python. `allowed` is the set of (folded table, folded column) pairs the
-    catalogue said exist — a name outside it is refused before any SQL is built,
-    so a scene file cannot turn into an injection vector.
-    """
-    kind = profile.get("kind")
-    table, schema = split_qualified(table, schema)
-    folded = (str(table or "").strip().casefold(), str(column or "").strip().casefold())
-    if folded not in allowed:
-        return {
-            "ok": False,
-            "reason": "unknown_table_or_column",
-            "table": table,
-            "column": column,
-            "values": [],
-            "truncated": False,
-        }
-    wanted = max(1, int(limit)) + 1
-    quoted_column = _quote(kind, column)
-    owner = schema
-    if owner is None and kind in PG_LIKE:
-        owner = table_schema(profile, connection, table)
-    target = qualified(profile, table, exact=True, schema=owner)
-    where = f"{quoted_column} IS NOT NULL"
-    sql = f"select {quoted_column} from {target} where {where}{_limit_clause(kind, wanted)}"
-    if kind == "sqlite":
-        _arm_sqlite_timeout(connection)
-    cursor = connection.cursor()
-    try:
-        cursor.execute(sql)
-        raw = [row[0] for row in cursor.fetchall()]
-    finally:
-        cursor.close()
-        if kind == "sqlite":
-            _disarm_sqlite_timeout(connection)
-    seen: set = set()
-    values: list = []
-    for value in raw:
-        # The statement already filters NULLs; a driver that still hands one
-        # back must not put an empty sample cell in the preview.
-        if value is None:
-            continue
-        marker = str(value)
-        if marker in seen:
-            continue
-        seen.add(marker)
-        values.append(_cell(value))
-        if len(values) >= limit:
-            break
-    return {
-        "ok": True,
-        "reason": None,
-        "table": table,
-        "column": column,
-        "values": values,
-        # We read one row past the cap; if the distinct values filled the cap
-        # before the rows ran out there may be more the caller did not see.
-        "truncated": len(raw) >= wanted or len(seen) >= limit,
-    }
-
-
-def scan_bounded(
-    profile: dict,
-    connection,
-    table: str,
-    limit: int,
-    schema: str | None = None,
-) -> dict:
-    """A bounded `select *` for loose (weak) matches that no index can serve.
-
-    Weak matches compare by day or by a time window, which an equality lookup
-    cannot express portably. We read at most `limit + 1` rows, under the same
-    statement timeout as every other query, and let the caller filter in Python.
-    The extra row is only there to report truncation honestly.
-    """
-    kind = profile.get("kind")
-    wanted = max(1, int(limit)) + 1
-    owner = schema
-    if owner is None and kind in PG_LIKE:
-        owner = table_schema(profile, connection, table)
-    target = qualified(profile, table, exact=True, schema=owner)
-    sql = f"select * from {target}{_limit_clause(kind, wanted)}"
-    if kind == "sqlite":
-        _arm_sqlite_timeout(connection)
-    cursor = connection.cursor()
-    try:
-        cursor.execute(sql)
-        columns, rows, more = _rows(cursor, wanted)
-    finally:
-        cursor.close()
-        if kind == "sqlite":
-            _disarm_sqlite_timeout(connection)
-    return {
-        "columns": columns,
-        "rows": rows[: max(1, int(limit))],
-        "truncated": bool(more) or len(rows) > limit,
-        "sql": sql,
-    }
-
-
-def weak_candidates(
-    profile: dict,
-    connection,
-    table: str,
-    column: str,
-    values,
-    op: str,
-    minutes: int,
-    limit: int,
-    schema: str | None = None,
-) -> dict:
-    """Bounded rows matching a loose rule, with the rule pushed into SQL.
-
-    A WHERE-less scan plus a Python filter missed a target that sat past the
-    row cap. The condition now goes into the statement with every value bound,
-    so a match at row 80 is reached and no value appears in the SQL text. The
-    same statement timeout and LIMIT+1 truncation reporting apply.
-    """
-    import datetime
-
-    kind = profile.get("kind")
-    wanted = [value for value in values if value is not None]
-    if not wanted:
-        return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
-    table, schema = split_qualified(table, schema)
-    if kind == "oracle":
-        tokens = [f":{index + 1}" for index in range(len(wanted))]
-    elif kind == "sqlite":
-        tokens = ["?"] * len(wanted)
-    else:
-        tokens = ["%s"] * len(wanted)
-
-    binds: list = []
-    pieces: list[str] = []
-    col = _quote(kind, column)
-    if op == "eq":
-        pieces.append(f"{col} in ({', '.join(tokens)})")
-        binds = [str(value) for value in wanted]
-    elif op == "same_day":
-        for value in wanted:
-            day = str(value)[:10]
-            try:
-                end = (datetime.date.fromisoformat(day) + datetime.timedelta(days=1)).isoformat()
-            except ValueError:
-                continue
-            pieces.append(f"({col} >= ? and {col} < ?)")
-            binds.extend([day, end])
-    elif op == "within_minutes":
-        window = max(0, int(minutes))
-        for value in wanted:
-            try:
-                moment = datetime.datetime.fromisoformat(str(value)[:19])
-            except ValueError:
-                continue
-            low = (moment - datetime.timedelta(minutes=window)).isoformat(sep=" ")
-            high = (moment + datetime.timedelta(minutes=window)).isoformat(sep=" ")
-            pieces.append(f"({col} >= ? and {col} <= ?)")
-            binds.extend([low, high])
-    if not pieces or not binds:
-        return {"columns": [], "rows": [], "truncated": False, "sql": "", "binds": []}
-    if kind == "oracle" and op in ("same_day", "within_minutes"):
-        # Oracle does implicit string -> TIMESTAMP conversion using NLS_DATE_FORMAT
-        # (usually DD-MON-YY), so an ISO string bind raises ORA-01843. Bind real
-        # datetime objects instead; the rules below only build ISO strings here,
-        # so conversion is safe. The target column stays bare (no function wrap),
-        # which keeps an index on it usable.
-        converted = []
-        for bind in binds:
-            text = str(bind)
-            try:
-                converted.append(datetime.datetime.fromisoformat(text) if len(text) > 10
-                                 else datetime.datetime.strptime(text, "%Y-%m-%d"))
-            except ValueError:
-                converted.append(bind)
-        binds = converted
-    # Pieces use ? internally. SQLite keeps it; PG/MySQL use %s; Oracle needs
-    # positional :N tokens so each bind is numbered in statement order.
-    where = " or ".join(pieces)
-    if kind == "oracle":
-        seat = iter(f":{index + 1}" for index in range(len(binds)))
-        where = "".join(next(seat) if ch == "?" else ch for ch in where)
-    elif kind != "sqlite":
-        where = where.replace("?", "%s")
-    cap = max(1, int(limit)) + 1
-    owner = schema
-    if owner is None and kind in PG_LIKE:
-        owner = table_schema(profile, connection, table)
-    target = qualified(profile, table, exact=True, schema=owner)
-    sql = f"select * from {target} where {where}{_limit_clause(kind, cap)}"
-    if kind == "sqlite":
-        _arm_sqlite_timeout(connection)
-    cursor = connection.cursor()
-    try:
-        cursor.execute(sql, list(binds))
-        columns, rows, more = _rows(cursor, cap)
-    finally:
-        cursor.close()
-        if kind == "sqlite":
-            _disarm_sqlite_timeout(connection)
-    return {
-        "columns": columns,
-        "rows": rows[: max(1, int(limit))],
-        "truncated": bool(more) or len(rows) > limit,
-        "sql": sql,
-        "binds": list(binds),
-    }
 
 
 # --------------------------------------------------------------------------- #

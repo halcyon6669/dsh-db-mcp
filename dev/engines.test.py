@@ -1696,178 +1696,6 @@ class WholeSchemaQuestions(unittest.TestCase):
         self.assertIsNone(result["schema"])
 
 
-class BusinessKeyLookups(unittest.TestCase):
-    """The three helpers a business key needs: family, a count, a few samples.
-
-    All three are read-only and all three take a whitelist from the catalogue, so
-    a scene file can never name a column that reaches SQL. The value always
-    travels as a bind parameter — the count case below asserts that the statement
-    text does not contain it.
-    """
-
-    def test_a_type_name_maps_to_a_binding_family(self):
-        self.assertEqual(engines.column_family("character varying(16)"), "char")
-        self.assertEqual(engines.column_family("VARCHAR2"), "char")
-        self.assertEqual(engines.column_family("numeric(12,2)"), "number")
-        self.assertEqual(engines.column_family("integer"), "number")
-        self.assertEqual(engines.column_family("timestamp without time zone"), "date")
-        self.assertEqual(engines.column_family("date"), "date")
-        self.assertEqual(engines.column_family("jsonb"), "any")
-        self.assertEqual(engines.column_family(""), "any")
-        self.assertEqual(engines.column_family(None), "any")
-
-    def test_a_value_is_bound_by_family(self):
-        self.assertEqual(engines.bind_value("1", "number"), 1)
-        self.assertEqual(engines.bind_value("1.5", "number"), 1.5)
-        self.assertEqual(engines.bind_value("007", "char"), "007", "leading zeros survive")
-        self.assertEqual(engines.bind_value("A001", "date"), "A001")
-        self.assertIsNone(engines.bind_value("not a number", "number"))
-
-    # -- a qualified name is a name plus a schema -------------------------
-
-    def test_a_qualified_table_name_splits_into_a_table_and_a_schema(self):
-        # `list_tables` prints `sales.customer`; a caller pastes that back. Taking
-        # the whole string as the table name made the catalogue search for a table
-        # literally called `sales.customer`, find nothing, and raise "table not
-        # found" for a table the previous call had just listed.
-        self.assertEqual(engines.split_qualified("sales.customer"), ("customer", "sales"))
-        self.assertEqual(engines.split_qualified("public.warehouse"), ("warehouse", "public"))
-        self.assertEqual(engines.split_qualified('"sales"."customer"'), ("customer", "sales"))
-        self.assertEqual(engines.split_qualified("customer"), ("customer", None))
-
-    def test_an_explicit_schema_beats_the_prefix(self):
-        # The argument is the caller's explicit answer, so it wins over a guess
-        # read out of the string.
-        self.assertEqual(
-            engines.split_qualified("sales.customer", "archive"), ("customer", "archive")
-        )
-
-    def test_a_dotted_name_is_left_alone_when_it_cannot_be_split(self):
-        # A table name that genuinely contains a dot has no schema half; guessing
-        # would read a table nobody named.
-        self.assertEqual(engines.split_qualified(".customer"), (".customer", None))
-        self.assertEqual(engines.split_qualified("sales."), ("sales.", None))
-
-    def test_a_qualified_name_reaches_the_catalogue_as_two_parts(self):
-        # The describe path is where the bug bit: the query must ask for
-        # table_name='customer' and table_schema='sales', not for the joined string.
-        class Recording(FakeCursor):
-            def __init__(self, **kwargs):
-                super().__init__(**kwargs)
-                self.bound: list = []
-
-            def execute(self, sql, params=None):
-                self.bound.append(params)
-                super().execute(sql, params)
-
-        cursor = Recording(description=[("id", "integer", "NO", None, None, None, None)], rows=[])
-        try:
-            engines.describe_table(profile("gauss"), FakeConnection(cursor), "sales.customer", None)
-        except engines.DbError:
-            pass
-        self.assertTrue(cursor.executed, "the catalogue must have been asked")
-        self.assertEqual(cursor.bound[0], ("customer", "sales"))
-
-    def test_a_column_outside_the_catalogue_is_refused_before_any_sql(self):
-        cursor = FakeCursor()
-        payload = engines.sample_values(
-            profile("sqlite"), FakeConnection(cursor), "t_order", "note", {("t_order", "id")}
-        )
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["reason"], "unknown_table_or_column")
-        self.assertEqual(payload["values"], [])
-        self.assertEqual(cursor.executed, [], "no statement may be built for an unknown column")
-
-    def test_a_count_outside_the_catalogue_is_refused_before_any_sql(self):
-        cursor = FakeCursor()
-        payload = engines.count_matching(
-            profile("sqlite"), FakeConnection(cursor), "t_order", "note", "x", {("t_order", "id")}
-        )
-        self.assertFalse(payload["ok"])
-        self.assertEqual(payload["reason"], "unknown_table_or_column")
-        self.assertEqual(payload["hits"], 0)
-        self.assertEqual(cursor.executed, [])
-
-    def test_the_count_binds_its_value_instead_of_printing_it(self):
-        cursor = FakeCursor(
-            description=[("id",), ("code",)], rows=[(1, "A001"), (2, "A001")], rowcount=2
-        )
-        payload = engines.count_matching(
-            profile("sqlite"),
-            FakeConnection(cursor),
-            "t_order",
-            "code",
-            "A001",
-            {("t_order", "code")},
-            limit=10,
-        )
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["hits"], 2)
-        self.assertFalse(payload["truncated"])
-        self.assertEqual(len(cursor.executed), 1)
-        self.assertIn("?", cursor.executed[0], "sqlite wants a placeholder")
-        self.assertNotIn("A001", cursor.executed[0], "the value must not be in the statement")
-
-    def test_one_row_past_the_limit_is_reported_as_truncated(self):
-        cursor = FakeCursor(
-            description=[("id",)], rows=[(1,), (2,), (3,)], rowcount=3
-        )
-        payload = engines.count_matching(
-            profile("sqlite"), FakeConnection(cursor), "t_order", "code", 1, {("t_order", "code")}, limit=2
-        )
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["hits"], 2, "the extra row proves there are more but is not counted")
-        self.assertTrue(payload["truncated"])
-
-    def test_samples_skip_nulls_and_dedupe_in_python(self):
-        cursor = FakeCursor(description=[("code",)], rows=[("A001",), ("A001",), (None,), ("A002",)])
-        payload = engines.sample_values(
-            profile("sqlite"), FakeConnection(cursor), "t_order", "code", {("t_order", "code")}, limit=10
-        )
-        self.assertTrue(payload["ok"], payload)
-        self.assertEqual(payload["values"], ["A001", "A002"])
-        statement = cursor.executed[0]
-        self.assertIn("IS NOT NULL", statement)
-        self.assertNotIn("DISTINCT", statement.upper(), "no DISTINCT: it would scan the whole table")
-
-    def test_oracle_date_ranges_bind_datetimes_not_iso_strings(self):
-        """Oracle converts ISO strings to TIMESTAMP by NLS_DATE_FORMAT (DD-MON-YY),
-        so binding '2026-01-02' to a TIMESTAMP comparison raises ORA-01843. The
-        rule helpers must bind real datetime objects on Oracle for same_day and
-        within_minutes, while leaving the target column bare so an index works.
-
-        Verified against a real Oracle Free container; this guards the shape.
-        """
-        import datetime
-
-        class BindCursor(FakeCursor):
-            def __init__(self):
-                super().__init__(description=[("paid_at",)], rows=[])
-                self.params = None
-
-            def execute(self, sql, params=None):
-                self.params = params
-                super().execute(sql, params)
-
-        for op, minutes in (("same_day", 0), ("within_minutes", 30)):
-            with self.subTest(op=op):
-                cursor = BindCursor()
-                result = engines.weak_candidates(
-                    profile("oracle"), FakeConnection(cursor), "T_TRANS", "PAID_AT",
-                    ["2026-01-02 10:00:00"], op, minutes, 50,
-                )
-                self.assertNotIn('"PAID_AT" =', result["sql"])
-                # column stays bare: a comparison, never TO_DATE(PAID_AT)
-                self.assertIn('"PAID_AT" >=', result["sql"])
-                self.assertNotIn("TO_DATE", result["sql"].upper())
-                self.assertTrue(cursor.params)
-                for bound in cursor.params:
-                    self.assertIsInstance(
-                        bound, datetime.datetime,
-                        f"Oracle date bind must be a datetime, got {bound!r}",
-                    )
-
-
 # The connection block py_opengauss appends to every diagnostic. It is echoed
 # verbatim whatever the statement did, and "connect_timeout" in it is the only
 # "timeout" a bad column, a bad table or a syntax error is ever accompanied by.
@@ -3290,7 +3118,7 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
             self._drained(("cap-a", "cap-b"))
 
     def test_a_source_that_just_timed_out_fails_fast_instead_of_waiting_again(self):
-        # The panel's retry, a scene walk over several tables, a burst of tool
+        # The panel's retry, a trace walk over several tables, a burst of tool
         # calls: each would otherwise open a fresh thread and wait out the whole
         # deadline for an answer we already know.
         import threading as _threading
@@ -3374,7 +3202,7 @@ class ConnectAndStatementTimeouts(unittest.TestCase):
             engines.forget_connect_cooldown()
 
     def test_an_automatic_connect_is_refused_by_the_window_before_any_driver(self):
-        # The window exists for the automatic path: a scene walk or a burst of tool
+        # The window exists for the automatic path: a trace walk or a burst of tool
         # calls must not each wait out the deadline for an answer already known.
         prof = profile("mysql")
         prof["id"] = "auto-a"
