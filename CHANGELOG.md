@@ -21,6 +21,8 @@ report of each version in more detail.
 
 ## [Unreleased]
 
+## [3.8.0] - 2027-01-01
+
 ### Added
 - **Connection limits are their own settings section.**
   `connection.connectTimeoutMs` (default 10000 ms, range 1000–120000) and
@@ -3195,7 +3197,8 @@ it shipped as a single unreleased tree.
 - Read-only by default; a source becomes writable only when you say so.
 - Publishing through npm trusted publishing, so no token lives in the repository.
 
-[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.7.1...HEAD
+[Unreleased]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.8.0...HEAD
+[3.8.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.7.1...v3.8.0
 [3.7.1]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.7.0...v3.7.1
 [3.7.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.6.0...v3.7.0
 [3.6.0]: https://github.com/halcyon6669/dsh-db-mcp/compare/v3.5.0...v3.6.0
